@@ -91,6 +91,11 @@ class PredictionOutcome(Base):
     within_confidence_interval = Column(Boolean)
     sharpe_contribution = Column(Float)
     evaluation_timestamp = Column(DateTime(timezone=True), nullable=False)
+    # The values above follow the market. These are written once, when the
+    # horizon has ended (src/services/horizon_outcomes.py); use them for scoring.
+    horizon_return = Column(Float)  # percent
+    horizon_correct = Column(Boolean)
+    horizon_resolved_at = Column(DateTime(timezone=True))
     created_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)
 
     # Relationships
@@ -99,6 +104,7 @@ class PredictionOutcome(Base):
     # Indexes
     __table_args__ = (
         Index('idx_outcomes_prediction', 'prediction_id'),
+        Index('idx_outcomes_horizon_resolved', 'horizon_resolved_at'),
     )
 
     def __repr__(self):

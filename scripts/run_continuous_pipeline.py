@@ -107,6 +107,8 @@ PREDICTION_HORIZONS = ('1d', '5d', '20d')
 
 FEED_FETCH_METHOD = 'fetch_all_rss_feeds'
 
+RESOLVE_INTERVAL_SECONDS = 3600
+
 # Brief pause between iterations while a backlog is still being worked off.
 BACKLOG_PAUSE_SECONDS = 2
 
@@ -156,6 +158,8 @@ PHASES: tuple[PipelinePhase, ...] = (
     PipelinePhase(10, 'Predictions', PredictionAgent, batch_key='prediction'),
     PipelinePhase(10.5, 'Auto-Processing Predictions',
                   handler='_auto_process_predictions', optional=True),
+    PipelinePhase(10.6, 'Horizon Outcomes',
+                  handler='_resolve_horizon_outcomes', optional=True),
     PipelinePhase(11, 'Trading Simulation', TradingSimulationAgent,
                   batch_key='simulation', kwargs={'lookback_days': 7}),
     PipelinePhase(12, 'Scenario Generation', ScenarioGenerationAgent,
@@ -197,6 +201,7 @@ class ContinuousPipeline:
         self._stop_requested = False
         self._last_pending: dict[str, int] = {}
         self._last_fetch: float | None = None  # monotonic time of the last feed fetch
+        self._last_resolve: float | None = None  # the same for horizon outcomes
         self.db: object | None = None
         self.started_at_utc: datetime | None = None
 
@@ -598,6 +603,23 @@ class ContinuousPipeline:
                 f"{stats['outcomes_created']} outcomes, "
                 f"{stats['simulations_created']} simulations"
             )
+        return stats
+
+    def _resolve_horizon_outcomes(self):
+        """Phase 10.6: store the returns of predictions whose horizon has ended.
+
+        Daily bars finish once a day, so checking hourly is enough.
+        """
+        started = time.monotonic()
+        if self._last_resolve is not None and started - self._last_resolve < RESOLVE_INTERVAL_SECONDS:
+            return None
+
+        from src.services.horizon_outcomes import resolve_horizon_outcomes
+
+        self._last_resolve = started
+        stats = resolve_horizon_outcomes(self.db)
+        if stats['resolved'] or stats['errors']:
+            logger.info(f"Horizon outcomes: {stats}")
         return stats
 
     def _run_phase(self, phase: PipelinePhase):

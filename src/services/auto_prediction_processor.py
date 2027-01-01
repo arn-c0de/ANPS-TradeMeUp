@@ -203,6 +203,36 @@ class AutoPredictionProcessor:
         if total_found == 0:
             return stats
 
+        simulated = set(db.scalars(select(TradingSimulation.prediction_id).where(
+            TradingSimulation.prediction_id.in_([pred.prediction_id for pred in predictions])
+        )))
+
+        # Every outcome and simulation is committed on its own. Expiring all
+        # loaded rows each time reloaded them one by one.
+        expire_on_commit, db.expire_on_commit = db.expire_on_commit, False
+        try:
+            self._process_all(db, predictions, simulated, force_recalculate, stats)
+        finally:
+            db.expire_on_commit = expire_on_commit
+
+        if stats['outcomes_created'] or stats['simulations_created']:
+            logger.info(f"✅ Auto-processed {total_found} predictions: {stats['outcomes_created']} outcomes, {stats['simulations_created']} simulations")
+            activity_logger.log_activity(
+                f"Auto-processed {total_found} predictions: {stats['outcomes_created']} outcomes, {stats['simulations_created']} simulations",
+                "INFO"
+            )
+
+        return stats
+
+    def _process_all(
+        self,
+        db: Session,
+        predictions: list[Prediction],
+        simulated: set,
+        force_recalculate: bool,
+        stats: dict
+    ) -> None:
+        """Create the missing outcome and simulation of every prediction, counting the results."""
         for pred in predictions:
             try:
                 entity = pred.entity
@@ -219,11 +249,7 @@ class AutoPredictionProcessor:
                     self._create_outcome(db, pred, entity, stats)
 
                 # Check if simulation already exists
-                existing_sim = db.scalar(select(TradingSimulation).where(
-                    TradingSimulation.prediction_id == pred.prediction_id
-                ).limit(1))
-
-                if not existing_sim or force_recalculate:
+                if pred.prediction_id not in simulated or force_recalculate:
                     logger.info(f"🧪 Creating simulation for {entity.entity_name} ({pred.horizon})...")
                     self._create_simulation(db, pred, entity, stats)
 
@@ -231,15 +257,6 @@ class AutoPredictionProcessor:
                 logger.error(f"❌ Error processing prediction {pred.prediction_id}: {e}")
                 db.rollback()
                 stats['errors'] += 1
-
-        if stats['outcomes_created'] or stats['simulations_created']:
-            logger.info(f"✅ Auto-processed {total_found} predictions: {stats['outcomes_created']} outcomes, {stats['simulations_created']} simulations")
-            activity_logger.log_activity(
-                f"Auto-processed {total_found} predictions: {stats['outcomes_created']} outcomes, {stats['simulations_created']} simulations",
-                "INFO"
-            )
-
-        return stats
 
     def process_specific_predictions(
         self,

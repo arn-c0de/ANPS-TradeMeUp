@@ -139,8 +139,14 @@ class DataQualityAgent:
 
         return None
 
-    def calculate_quality_score(self, article: RawNews) -> float:
-        """Calculate quality score for an article."""
+    def calculate_quality_score(
+        self, article: RawNews, language: tuple[str, float] | None = None
+    ) -> float:
+        """Calculate quality score for an article.
+
+        ``language`` is the result of :meth:`_detect_language`, if already known;
+        the detection is the slowest part of the assessment.
+        """
         score = 0.0
 
         # Source reliability (0-35 points)
@@ -167,7 +173,7 @@ class DataQualityAgent:
 
         # Language detection (0-10 points)
         try:
-            detected_lang, confidence = self._detect_language(article.full_text)
+            detected_lang, confidence = language or self._detect_language(article.full_text)
             if detected_lang == 'en' and confidence > 0.8:
                 score += 10
         except Exception:
@@ -187,9 +193,7 @@ class DataQualityAgent:
             Dictionary with validation results
         """
         # Fetch article
-        article = db.scalar(select(RawNews).where(
-            RawNews.news_id == news_id
-        ).limit(1))
+        article = db.get(RawNews, news_id)
 
         if not article:
             raise ValueError(f"Article {news_id} not found")
@@ -198,7 +202,8 @@ class DataQualityAgent:
         quality_issues = []
 
         # Calculate quality score
-        quality_score = self.calculate_quality_score(article)
+        language = self._detect_language(article.full_text)
+        quality_score = self.calculate_quality_score(article, language)
         validation_flags['quality_score'] = quality_score
         quality_components = []
 
@@ -214,7 +219,7 @@ class DataQualityAgent:
             quality_components.append(1.0)
 
         # 2. Language detection
-        detected_lang, lang_confidence = self._detect_language(article.full_text)
+        detected_lang, lang_confidence = language
         validation_flags['language_ok'] = (detected_lang == 'en' and lang_confidence > 0.6)
         validation_flags['detected_language'] = detected_lang
         if not validation_flags['language_ok']:
@@ -383,7 +388,7 @@ class DataQualityAgent:
 
             for article in articles:
                 try:
-                    quality_score = self._process_article_no_commit(db, str(article.news_id))
+                    quality_score = self._process_article_no_commit(db, article.news_id)
                     processed_items.append(quality_score)
                     stats['processed'] += 1
 

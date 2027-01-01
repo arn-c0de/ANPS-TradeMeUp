@@ -176,12 +176,12 @@ class PredictionPerformanceService:
 
             # Would buy/sell have worked?
             if predicted_direction == 'up':
-                strategy_result = "✅ BUY worked" if total_return > 0 else "❌ BUY failed"
+                strategy_result = "BUY worked" if total_return > 0 else "BUY failed"
             elif predicted_direction == 'down':
-                strategy_result = "✅ SELL/SHORT worked" if total_return < 0 else "❌ SELL/SHORT failed"
+                strategy_result = "SELL/SHORT worked" if total_return < 0 else "SELL/SHORT failed"
             else:  # flat
                 strategy_result = (
-                    "⚪ FLAT predicted" if actual_direction == 'flat' else "❌ FLAT wrong"
+                    "FLAT predicted" if actual_direction == 'flat' else "FLAT wrong"
                 )
 
             since_prediction = hist_data.iloc[closest_idx:]

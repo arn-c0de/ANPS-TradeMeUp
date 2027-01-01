@@ -6,11 +6,14 @@ from src.models.predictions import Prediction, PredictionOutcome
 
 
 def predictions_with_outcomes(db: Session, *criteria, limit: int | None = None) -> list[Row]:
-    """Predictions that have an outcome row, newest first.
+    """Predictions whose horizon has ended, newest first.
 
     Returns only the columns scoring needs, under the attribute names of
     Prediction, so the helpers in src/utils/prediction_math.py accept the rows.
-    ``actual_return`` is None while the outcome is unresolved.
+    ``actual_return`` is the return over the prediction's own horizon, not the
+    live value of the same name in PredictionOutcome. Limit a period with
+    ``PredictionOutcome.horizon_resolved_at``: by creation date, a 30-day window
+    holds almost no finished 20-day predictions.
 
     Loading whole objects and then their outcomes through an IN list took
     seconds for a few ten thousand predictions, and fails once the list exceeds
@@ -23,10 +26,10 @@ def predictions_with_outcomes(db: Session, *criteria, limit: int | None = None) 
             Prediction.confidence,
             Prediction.direction_probabilities,
             Prediction.expected_return,
-            PredictionOutcome.actual_return,
+            PredictionOutcome.horizon_return.label("actual_return"),
         )
         .join(PredictionOutcome, PredictionOutcome.prediction_id == Prediction.prediction_id)
-        .where(*criteria)
+        .where(PredictionOutcome.horizon_return.is_not(None), *criteria)
         .order_by(Prediction.created_at.desc())
         .limit(limit)
     ).all())

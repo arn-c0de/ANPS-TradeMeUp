@@ -4,11 +4,11 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import numpy as np
-import yfinance as yf
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from src.models.analysis import MarketRegime
+from src.services.market_data import market_data as market_data_provider
 from src.utils.json_helpers import clean_numpy_types
 from src.utils.warning_filters import silence_third_party_warnings
 
@@ -81,16 +81,14 @@ class RegimeDetectionAgent:
         """
         try:
             # Fetch S&P 500 data
-            spy = yf.Ticker('SPY')
-            spy_hist = spy.history(period=f'{lookback_days}d')
+            spy_hist = market_data_provider.get_historical_data('SPY', period=f'{lookback_days}d')
 
             if spy_hist is None or spy_hist.empty:
                 logger.warning("Failed to fetch SPY data - returning default indicators")
                 return self._get_default_indicators()
 
             # Fetch VIX data
-            vix = yf.Ticker('^VIX')
-            vix_hist = vix.history(period='30d')
+            vix_hist = market_data_provider.get_historical_data('^VIX', period='30d')
 
             current_vix = vix_hist['Close'].iloc[-1] if (vix_hist is not None and not vix_hist.empty) else 20.0
             current_spy = spy_hist['Close'].iloc[-1]

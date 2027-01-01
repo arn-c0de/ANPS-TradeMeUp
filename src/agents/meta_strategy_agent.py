@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import func, select
 
 from src.models.database import SessionLocal
-from src.models.predictions import Prediction
+from src.models.predictions import Prediction, PredictionOutcome
 from src.services.entity_queries import most_mentioned_companies
 from src.services.outcome_queries import predictions_with_outcomes
 from src.utils.prediction_math import direction_was_correct
@@ -57,7 +57,7 @@ class MetaStrategyAgent:
 
                 rows = predictions_with_outcomes(
                     db,
-                    Prediction.created_at >= cutoff,
+                    PredictionOutcome.horizon_resolved_at >= cutoff,
                     # The ensemble is never one of its own inputs.
                     Prediction.model_version != ENSEMBLE_MODEL_VERSION,
                 )

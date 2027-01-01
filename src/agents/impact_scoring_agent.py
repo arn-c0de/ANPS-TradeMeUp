@@ -326,11 +326,23 @@ class ImpactScoringAgent:
 
             all_impact_scores = []
 
+            # Keep a reference to these rows: db.get() then finds them in the
+            # session instead of querying once per article and entity.
+            news_ids = [news_id for (news_id,) in articles]
+            preloaded = [
+                db.scalars(select(model).where(model.news_id.in_(news_ids))).all()
+                for model in (RawNews, ProcessedNews, DataQualityScore)
+            ]
+            preloaded.append(db.scalars(select(Entity).where(Entity.entity_id.in_(
+                select(NewsEntityMapping.entity_id).where(NewsEntityMapping.news_id.in_(news_ids))
+            ))).all())
+            current_regime = self._get_current_regime(db)
+
             # Process all articles WITHOUT committing
             for (news_id,) in articles:
                 try:
                     # Calculate impact scores for all entities (without commit)
-                    impact_scores = self._process_article_no_commit(db, str(news_id))
+                    impact_scores = self._process_article_no_commit(db, news_id, current_regime)
 
                     if impact_scores:
                         all_impact_scores.extend(impact_scores)
@@ -391,7 +403,8 @@ class ImpactScoringAgent:
     def _process_article_no_commit(
         self,
         db: Session,
-        news_id: str
+        news_id: uuid.UUID,
+        current_regime: dict
     ) -> list[ImpactScore]:
         """
         Process article and calculate impact scores WITHOUT committing.
@@ -401,6 +414,7 @@ class ImpactScoringAgent:
         Args:
             db: Database session
             news_id: UUID of article to process
+            current_regime: Market regime to score against
 
         Returns:
             List of ImpactScore objects (not yet committed)
@@ -416,11 +430,14 @@ class ImpactScoringAgent:
                 return []
 
             impact_scores = []
+            surprise_factor = self._get_surprise_factor(db, news_id)
 
             for mapping in mappings:
                 try:
                     # Calculate impact
-                    result = self._calculate_impact(db, news_id, mapping.entity_id)
+                    result = self._calculate_impact(
+                        db, news_id, mapping.entity_id, current_regime, surprise_factor
+                    )
 
                     if result:
                         # Create impact score record
@@ -459,8 +476,10 @@ class ImpactScoringAgent:
     def _calculate_impact(
         self,
         db: Session,
-        news_id: str,
-        entity_id: str
+        news_id: uuid.UUID,
+        entity_id: str,
+        current_regime: dict,
+        surprise_factor: float
     ) -> dict | None:
         """
         Calculate impact score for a news-entity pair.
@@ -469,29 +488,27 @@ class ImpactScoringAgent:
             db: Database session
             news_id: News UUID
             entity_id: Entity ID
+            current_regime: Market regime to score against
+            surprise_factor: Surprise factor of the article
 
         Returns:
             Dictionary with impact score and breakdown, or None on error
         """
         try:
             # Fetch required data
-            news = db.scalar(select(RawNews).where(RawNews.news_id == news_id).limit(1))
+            news = db.get(RawNews, news_id)
             if not news:
                 logger.warning(f"News {news_id} not found")
                 return None
 
-            processed = db.scalar(select(ProcessedNews).where(
-                ProcessedNews.news_id == news_id
-            ).limit(1))
+            processed = db.get(ProcessedNews, news_id)
             if not processed:
                 logger.warning(f"Processed news {news_id} not found")
                 return None
 
-            quality = db.scalar(select(DataQualityScore).where(
-                DataQualityScore.news_id == news_id
-            ).limit(1))
+            quality = db.get(DataQualityScore, news_id)
 
-            entity = db.scalar(select(Entity).where(Entity.entity_id == entity_id).limit(1))
+            entity = db.get(Entity, entity_id)
             if not entity:
                 logger.warning(f"Entity {entity_id} not found")
                 return None
@@ -504,7 +521,6 @@ class ImpactScoringAgent:
                 quality_score=quality.quality_score if quality else 0.7
             )
 
-            current_regime = self._get_current_regime(db)
             regime_sensitivity = self._calculate_regime_sensitivity(current_regime)
 
             # Determine sector sensitivity from entity metadata (use metadata_ column)
@@ -524,8 +540,6 @@ class ImpactScoringAgent:
                 event_type=processed.event_type or 'other',
                 entity_id=entity_id
             )
-
-            surprise_factor = self._get_surprise_factor(db, news_id)
 
             liquidity_adjustment = self._calculate_liquidity_adjustment(entity_id)
 

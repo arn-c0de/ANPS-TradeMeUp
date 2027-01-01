@@ -924,11 +924,16 @@ class TradingSimulationEngine:
         """
         stats = self._empty_stats()
 
+        entities = {entity.entity_id: entity for entity in db.scalars(select(Entity).where(
+            Entity.entity_id.in_({prediction.entity_id for prediction in predictions})
+        ))}
+        simulations = {sim.prediction_id: sim for sim in db.scalars(select(TradingSimulation).where(
+            TradingSimulation.prediction_id.in_([p.prediction_id for p in predictions])
+        ))}
+
         for prediction in predictions:
             try:
-                entity = db.scalar(select(Entity).where(
-                    Entity.entity_id == prediction.entity_id
-                ).limit(1))
+                entity = entities.get(prediction.entity_id)
                 if not entity:
                     logger.debug(
                         "No entity %s for prediction %s",
@@ -938,10 +943,7 @@ class TradingSimulationEngine:
                     stats["skipped"] += 1
                     continue
 
-                # Looked up once and handed down, so simulate_prediction does
-                # not repeat the same query.
-                existing = self._find_simulation(db, prediction.prediction_id)
-
+                existing = simulations.get(prediction.prediction_id)
                 simulation = self.simulate_prediction(db, prediction, entity, existing=existing)
                 if not simulation:
                     logger.debug("Simulation skipped for prediction %s", prediction.prediction_id)

@@ -1,6 +1,6 @@
 """Feature engineering for prediction models."""
 import logging
-from datetime import UTC, datetime
+from datetime import datetime
 
 import pandas as pd
 from sqlalchemy import select
@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from src.models.analysis import ImpactScore, MarketRegime, SurpriseScore
 from src.models.processed_news import ProcessedNews
+from src.services.horizon_outcomes import forward_return, normalize_daily_bars
 from src.services.market_data import market_data
 from src.utils.prediction_math import FLAT_RETURN_TOLERANCE_PCT
 
@@ -37,7 +38,8 @@ class FeatureEngineer:
         self,
         entity_id: str,
         news_id: str,
-        as_of_date: datetime
+        as_of_date: datetime,
+        impact: ImpactScore | None = None
     ) -> dict:
         """
         Extract features for a single prediction.
@@ -46,6 +48,7 @@ class FeatureEngineer:
             entity_id: Entity ticker
             news_id: News article ID
             as_of_date: Date to extract features
+            impact: Impact score of the pair, looked up if omitted
 
         Returns:
             Feature dictionary
@@ -54,10 +57,11 @@ class FeatureEngineer:
 
         try:
             # 1. Impact score features
-            impact = self.db.scalar(select(ImpactScore).where(
-                ImpactScore.news_id == news_id,
-                ImpactScore.entity_id == entity_id
-            ).limit(1))
+            if impact is None:
+                impact = self.db.scalar(select(ImpactScore).where(
+                    ImpactScore.news_id == news_id,
+                    ImpactScore.entity_id == entity_id
+                ).limit(1))
 
             if impact:
                 features['impact_score'] = impact.impact_score
@@ -81,9 +85,7 @@ class FeatureEngineer:
                 features['surprise_factor'] = 1.0
 
             # 2. Sentiment features
-            processed = self.db.scalar(select(ProcessedNews).where(
-                ProcessedNews.news_id == news_id
-            ).limit(1))
+            processed = self.db.get(ProcessedNews, impact.news_id if impact else news_id)
 
             if processed and processed.sentiment:
                 features['sentiment_overall'] = processed.sentiment.get('overall', 0.0)
@@ -240,7 +242,8 @@ class FeatureEngineer:
                 features = self.extract_features_for_prediction(
                     entity_id=impact.entity_id,
                     news_id=str(impact.news_id),
-                    as_of_date=impact.created_at
+                    as_of_date=impact.created_at,
+                    impact=impact
                 )
 
                 # Add identifiers
@@ -293,16 +296,9 @@ class FeatureEngineer:
 
         frame = None
         try:
-            raw = market_data.get_historical_data(
+            frame = normalize_daily_bars(market_data.get_historical_data(
                 ticker, period=self.TRAINING_HISTORY_PERIOD, interval="1d"
-            )
-            if raw is not None and not raw.empty:
-                # get_historical_data hands back a copy, so localizing the
-                # index here cannot corrupt the shared cache.
-                index = raw.index
-                if getattr(index, "tz", None) is not None:
-                    raw.index = index.tz_convert("UTC").tz_localize(None)
-                frame = raw
+            ))
         except Exception as e:
             logger.debug(f"No price history for {ticker}: {e}")
 
@@ -318,40 +314,18 @@ class FeatureEngineer:
     ) -> float | None:
         """Realised return from ``as_of_date`` over ``horizon_days`` sessions.
 
-        No look-ahead: ``searchsorted(side='left')`` picks the first bar at or
-        after the news timestamp, so the entry close always lies in the future
-        relative to the news. News during a session is entered at that
-        session's close; news after the close is entered at the next session's.
+        Shared with the scoring of predictions, so that training labels and
+        accuracy measure the same thing.
 
         Returns None when the ticker has no usable history, or when the
         horizon has not elapsed yet - an unlabelled sample is dropped rather
         than guessed at.
         """
-        history = self._get_price_history(ticker, price_history)
-        if history is None or 'Close' not in history.columns:
+        bars = self._get_price_history(ticker, price_history)
+        if bars is None:
             return None
-
-        as_of = as_of_date
-        if getattr(as_of, "tzinfo", None) is not None:
-            as_of = as_of.astimezone(UTC).replace(tzinfo=None)
-
-        # First session at or after the news, so the entry price is one the
-        # trade could actually have been filled at.
-        entry_positions = history.index.searchsorted(as_of, side='left')
-        entry_index = int(entry_positions)
-        exit_index = entry_index + horizon_days
-
-        # exit_index out of range means the horizon has not completed yet
-        if entry_index >= len(history) or exit_index >= len(history):
-            return None
-
-        entry_price = history.iloc[entry_index]['Close']
-        exit_price = history.iloc[exit_index]['Close']
-
-        if not entry_price or entry_price <= 0 or exit_price is None:
-            return None
-
-        return float((exit_price - entry_price) / entry_price)
+        result = forward_return(bars, as_of_date, horizon_days)
+        return result.fraction if result else None
 
     def get_feature_names(self) -> list[str]:
         """Get list of feature names for models."""

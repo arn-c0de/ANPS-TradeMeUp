@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session, joinedload
 from src.models.database import engine
 from src.models.predictions import Prediction, PredictionOutcome
 from src.models.trading_simulation import TradingSimulation
+from src.services.horizon_outcomes import resolve_horizon_outcomes
 from src.services.prediction_performance_service import PredictionPerformanceService
 from src.simulations.trading_simulator import TradingSimulationEngine
 from src.utils.activity_logger import activity_logger
@@ -257,6 +258,8 @@ def main():
             logger.info("STEP 1: Backfill Prediction Outcomes")
             logger.info("=" * 80)
             outcome_stats = backfill_prediction_outcomes(db)
+            horizon_stats = resolve_horizon_outcomes(db, max_age_days=None, max_tickers=None)
+            logger.info(f"Horizon outcomes: {horizon_stats}")
             logger.info("")
 
             # Step 2: Backfill simulations

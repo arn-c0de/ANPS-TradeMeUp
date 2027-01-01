@@ -25,6 +25,7 @@ from src.models.analysis import ImpactScore
 from src.models.database import get_scoped_session
 from src.models.entities import Entity
 from src.models.predictions import Prediction
+from src.models.processed_news import ProcessedNews
 from src.utils.json_helpers import ensure_list
 from src.utils.prediction_math import FLAT_RETURN_TOLERANCE_PCT
 
@@ -481,6 +482,15 @@ class PredictionAgent:
             # Horizon coverage for the selected impacts, in one query.
             covered = self._existing_horizons_by_news(db, impact_scores)
 
+            # Keep a reference to these rows: db.get() then finds them in the
+            # session instead of querying once per impact.
+            preloaded = list(db.scalars(select(Entity).where(
+                Entity.entity_id.in_({impact.entity_id for impact in impact_scores})
+            )))
+            preloaded += db.scalars(select(ProcessedNews).where(
+                ProcessedNews.news_id.in_({impact.news_id for impact in impact_scores})
+            ))
+
             # Process all impact scores WITHOUT committing
             for impact in impact_scores:
                 try:
@@ -488,6 +498,14 @@ class PredictionAgent:
                     # reloading every prediction for this entity a second time.
                     existing_horizons = covered.get(
                         (impact.entity_id, str(impact.news_id)), set()
+                    )
+
+                    # The features describe the article, not the horizon
+                    features = feature_engineer.extract_features_for_prediction(
+                        entity_id=impact.entity_id,
+                        news_id=str(impact.news_id),
+                        as_of_date=impact.created_at,
+                        impact=impact
                     )
 
                     # Generate predictions for missing horizons
@@ -502,7 +520,8 @@ class PredictionAgent:
                             entity_id=impact.entity_id,
                             news_id=str(impact.news_id),
                             horizon=horizon,
-                            impact=impact
+                            impact=impact,
+                            features=features
                         )
 
                         if prediction:
@@ -619,7 +638,8 @@ class PredictionAgent:
         entity_id: str,
         news_id: str,
         horizon: str,
-        impact: ImpactScore
+        impact: ImpactScore,
+        features: dict | None = None
     ) -> Prediction | None:
         """
         Generate prediction for entity WITHOUT committing.
@@ -633,13 +653,14 @@ class PredictionAgent:
             news_id: News article ID
             horizon: Prediction horizon (1d, 5d, 20d)
             impact: ImpactScore object
+            features: Extracted features, computed if omitted
 
         Returns:
             Prediction object (not yet committed) or None
         """
         try:
             # Check if entity exists
-            entity = db.scalar(select(Entity).where(Entity.entity_id == entity_id).limit(1))
+            entity = db.get(Entity, entity_id)
             if not entity:
                 logger.warning(f"Entity {entity_id} not found")
                 return None
@@ -652,11 +673,13 @@ class PredictionAgent:
                 return None
 
             # Extract features
-            features = feature_engineer.extract_features_for_prediction(
-                entity_id=entity_id,
-                news_id=news_id,
-                as_of_date=impact.created_at
-            )
+            if features is None:
+                features = feature_engineer.extract_features_for_prediction(
+                    entity_id=entity_id,
+                    news_id=news_id,
+                    as_of_date=impact.created_at,
+                    impact=impact
+                )
 
             # Generate prediction
             result = self._predict_with_model(features, feature_engineer, horizon)

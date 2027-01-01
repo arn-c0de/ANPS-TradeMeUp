@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import Row, select
 from sqlalchemy.orm import Session
 
-from src.models.predictions import Prediction
+from src.models.predictions import Prediction, PredictionOutcome
 from src.services.outcome_queries import predictions_with_outcomes
 from src.utils.prediction_math import direction_was_correct
 
@@ -93,7 +93,7 @@ class ABTestingAgent:
             predictions_with_outcomes(
                 self.db,
                 Prediction.model_version == model,
-                Prediction.created_at >= cutoff,
+                PredictionOutcome.horizon_resolved_at >= cutoff,
             )
             for model in (model_a, model_b)
         )

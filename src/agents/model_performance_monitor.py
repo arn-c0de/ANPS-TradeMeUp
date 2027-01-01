@@ -6,7 +6,7 @@ import numpy as np
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from src.models.predictions import Prediction
+from src.models.predictions import Prediction, PredictionOutcome
 from src.services.outcome_queries import predictions_with_outcomes
 from src.utils.prediction_math import (
     direction_was_correct,
@@ -56,7 +56,7 @@ class ModelPerformanceMonitor:
         predictions = predictions_with_outcomes(
             self.db,
             Prediction.model_version == model_version,
-            Prediction.created_at >= cutoff,
+            PredictionOutcome.horizon_resolved_at >= cutoff,
         )
 
         if len(predictions) < 5:

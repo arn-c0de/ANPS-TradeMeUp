@@ -6,7 +6,7 @@ import numpy as np
 from sqlalchemy import select
 
 from src.models.database import SessionLocal
-from src.models.predictions import Prediction
+from src.models.predictions import Prediction, PredictionOutcome
 from src.services.outcome_queries import predictions_with_outcomes
 from src.utils.prediction_math import direction_was_correct
 
@@ -90,7 +90,7 @@ class ConfidenceCalibrationAgent:
         """
         cutoff = datetime.now(UTC) - timedelta(days=lookback_days)
 
-        predictions = predictions_with_outcomes(db, Prediction.created_at >= cutoff)
+        predictions = predictions_with_outcomes(db, PredictionOutcome.horizon_resolved_at >= cutoff)
 
         if len(predictions) < MIN_PREDICTIONS_FOR_CALIBRATION:
             logger.warning("Insufficient predictions for calibration")

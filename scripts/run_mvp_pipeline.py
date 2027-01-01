@@ -202,6 +202,9 @@ def main(limit: int | None = None):
             if auto_stats['errors'] > 0:
                 logger.warning(f"   - Errors: {auto_stats['errors']}")
 
+            from src.services.horizon_outcomes import resolve_horizon_outcomes
+            logger.info(f"Horizon outcomes: {resolve_horizon_outcomes(db)}")
+
             # ===== PHASE 9: TRADING SIMULATION =====
             activity_logger.log_phase(9, "Trading Simulation (Agent 8.5)")
             print_section("PHASE 9: Trading Simulation (Agent 8.5)")
