@@ -458,23 +458,18 @@ class PredictionAgent:
             # Find high-impact scores without predictions
             impact_scores = self._find_impact_without_predictions(db, limit)
 
-            if not impact_scores:
-                logger.info("No impact scores to process for predictions")
-                return {
-                    'processed': 0,
-                    'predictions_created': 0,
-                    'skipped_low_confidence': 0,
-                    'errors': 0
-                }
-
-            logger.info(f"Generating predictions for {len(impact_scores)} impact scores")
-
             stats = {
                 'processed': 0,
                 'predictions_created': 0,
                 'skipped_low_confidence': 0,
                 'errors': 0
             }
+
+            if not impact_scores:
+                logger.info("No impact scores to process for predictions")
+                return stats
+
+            logger.info(f"Generating predictions for {len(impact_scores)} impact scores")
 
             all_predictions = []
 

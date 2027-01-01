@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from src.models.entities import Entity, EntityRelationship
 from src.models.predictions import MarketData
+from src.services.entity_queries import most_mentioned_companies
 
 logger = logging.getLogger(__name__)
 
@@ -268,23 +269,10 @@ class CorrelationAnalysisAgent:
             Statistics dictionary
         """
         from src.models.database import get_scoped_session
-        from src.models.entities import NewsEntityMapping
 
         with get_scoped_session() as db:
             # Get top entities by mention count
-            top_entities = db.execute(select(
-                NewsEntityMapping.entity_id,
-                func.count(NewsEntityMapping.mapping_id).label('mentions')
-            ).join(
-                Entity,
-                NewsEntityMapping.entity_id == Entity.entity_id
-            ).where(
-                Entity.entity_type == 'company'
-            ).group_by(
-                NewsEntityMapping.entity_id
-            ).order_by(
-                func.count(NewsEntityMapping.mapping_id).desc()
-            ).limit(limit)).all()
+            top_entities = most_mentioned_companies(db, limit)
 
             logger.info(f"Analyzing correlations for {len(top_entities)} entities")
 
@@ -298,7 +286,7 @@ class CorrelationAnalysisAgent:
             total_relationships = 0
 
             # Note: Each entity gets its own scoped session via update_entity_relationships
-            for entity_id, mentions in top_entities:
+            for entity_id in top_entities:
                 try:
                     count = self.update_entity_relationships(entity_id)
                     stats['entities_processed'] += 1

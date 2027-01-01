@@ -306,19 +306,6 @@ class ImpactScoringAgent:
             # Find articles with entity mappings but no impact scores
             articles = self._find_articles_without_impact(db, limit)
 
-            if not articles:
-                logger.info("No articles to process for impact scoring")
-                return {
-                    'processed': 0,
-                    'total_scores': 0,
-                    'high_impact': 0,
-                    'medium_impact': 0,
-                    'low_impact': 0,
-                    'errors': 0
-                }
-
-            logger.info(f"Processing batch of {len(articles)} articles for impact scoring")
-
             stats = {
                 'processed': 0,
                 'total_scores': 0,
@@ -327,6 +314,12 @@ class ImpactScoringAgent:
                 'low_impact': 0,
                 'errors': 0
             }
+
+            if not articles:
+                logger.info("No articles to process for impact scoring")
+                return stats
+
+            logger.info(f"Processing batch of {len(articles)} articles for impact scoring")
 
             all_impact_scores = []
 

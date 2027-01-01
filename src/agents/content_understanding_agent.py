@@ -104,17 +104,17 @@ Respond ONLY with JSON."""
             # Find high-quality articles without NLP processing
             articles = self._find_unprocessed_articles(db, limit)
 
-            if not articles:
-                logger.info("No articles to process")
-                return {'processed': 0, 'errors': 0, 'by_event_type': {}}
-
-            logger.info(f"Processing batch of {len(articles)} articles for content understanding")
-
             stats = {
                 'processed': 0,
                 'errors': 0,
                 'by_event_type': {}
             }
+
+            if not articles:
+                logger.info("No articles to process")
+                return stats
+
+            logger.info(f"Processing batch of {len(articles)} articles for content understanding")
 
             processed_items = []
 

@@ -6,8 +6,8 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import func, select
 
 from src.models.database import SessionLocal
-from src.models.entities import Entity, NewsEntityMapping
 from src.models.predictions import Prediction, PredictionOutcome
+from src.services.entity_queries import most_mentioned_companies
 from src.utils.prediction_math import direction_was_correct
 
 logger = logging.getLogger(__name__)
@@ -223,18 +223,7 @@ class MetaStrategyAgent:
 
         try:
             with SessionLocal() as db:
-                top_entities = db.execute(select(
-                    NewsEntityMapping.entity_id
-                ).join(
-                    Entity,
-                    NewsEntityMapping.entity_id == Entity.entity_id
-                ).where(
-                    Entity.entity_type == 'company'
-                ).group_by(
-                    NewsEntityMapping.entity_id
-                ).order_by(
-                    func.count(NewsEntityMapping.mapping_id).desc()
-                ).limit(limit)).all()
+                top_entities = most_mentioned_companies(db, limit)
 
             logger.info(f"Creating ensemble predictions for {len(top_entities)} entities")
 
@@ -242,7 +231,7 @@ class MetaStrategyAgent:
             # re-ran a 30-day scan per entity.
             weights = self.calculate_model_weights()
 
-            for (entity_id,) in top_entities:
+            for entity_id in top_entities:
                 # An entity with no recent per-model predictions is skipped,
                 # not failed - there is simply nothing to ensemble yet.
                 if self.create_ensemble_prediction(entity_id, '1d', weights=weights):

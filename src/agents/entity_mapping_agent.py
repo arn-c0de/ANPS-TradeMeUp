@@ -484,18 +484,6 @@ Respond ONLY with JSON."""
             # Find processed articles without entity mappings
             articles = self._find_articles_without_mappings(db, limit, offset)
 
-            if not articles:
-                logger.info("No articles to process for entity mapping")
-                return {
-                    'processed': 0,
-                    'total_mappings': 0,
-                    'companies_found': 0,
-                    'sectors_found': 0,
-                    'errors': 0
-                }
-
-            logger.info(f"Processing batch of {len(articles)} articles for entity mapping")
-
             stats = {
                 'processed': 0,
                 'total_mappings': 0,
@@ -503,6 +491,12 @@ Respond ONLY with JSON."""
                 'sectors_found': 0,
                 'errors': 0
             }
+
+            if not articles:
+                logger.info("No articles to process for entity mapping")
+                return stats
+
+            logger.info(f"Processing batch of {len(articles)} articles for entity mapping")
 
             all_entities = []
             all_mappings = []
