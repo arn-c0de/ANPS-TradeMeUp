@@ -9,12 +9,10 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from src.api.routers import entities, news, predictions
 from src.config.settings import VERSION, settings
 from src.utils.redact import redact_url
+from src.utils.script_logging import configure_script_logging
 
 # Configure logging
-logging.basicConfig(
-    level=settings.log_level,
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-)
+configure_script_logging(settings.log_level)
 logger = logging.getLogger(__name__)
 
 
@@ -22,9 +20,10 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     """Application lifespan manager."""
     # Attach DB log handler once the app (and therefore DB pool) is ready
+    handler = None
     try:
         from src.utils.db_log_handler import attach_db_handler
-        attach_db_handler(source="api")
+        handler = attach_db_handler(source="api")
     except Exception as e:
         # Only the type: the message of a connection error can carry the DB URL.
         logger.warning("DB log handler not attached (%s)", type(e).__name__)
@@ -33,8 +32,13 @@ async def lifespan(app: FastAPI):
     logger.info(f"Environment: {settings.app_env}")
     logger.info(f"Database: {redact_url(settings.database_url)}")
     logger.info(f"LLM Provider: {settings.llm_provider}")
-    yield
-    logger.info("Shutting down ANPS-TradeMeUp API...")
+    try:
+        yield
+    finally:
+        logger.info("Shutting down ANPS-TradeMeUp API...")
+        if handler is not None:
+            logging.getLogger().removeHandler(handler)
+            handler.close()
 
 
 # Create FastAPI application

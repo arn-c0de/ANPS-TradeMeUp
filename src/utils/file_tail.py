@@ -4,13 +4,14 @@ from itertools import islice
 from pathlib import Path
 
 _BLOCK_SIZE = 64 * 1024
+_MAX_LINE_BYTES = 16 * 1024
 
 
 def iter_lines_reversed(path: str | Path) -> Iterator[str]:
     """Yield the lines of a UTF-8 text file from last to first, without newlines.
 
-    Only as much of the file is read as the caller consumes, so looking at the
-    newest entries costs the same however large the log has grown.
+    A line exceeding the display limit is replaced with a notice. Memory use
+    stays bounded even if the file contains a single very large line.
     """
     with open(path, "rb") as handle:
         position = handle.seek(0, 2)
@@ -26,7 +27,7 @@ def iter_lines_reversed(path: str | Path) -> Iterator[str]:
                 if lines[-1] == b"":  # newline that ends the file
                     lines.pop()
             # The first piece may continue in the previous block
-            tail = lines[0] if lines else b""
+            tail = lines[0][:_MAX_LINE_BYTES + 1] if lines else b""
             for line in reversed(lines[1:]):
                 yield _decode(line)
         if not first_block:
@@ -39,4 +40,6 @@ def tail_lines(path: str | Path, count: int) -> list[str]:
 
 
 def _decode(line: bytes) -> str:
+    if len(line) > _MAX_LINE_BYTES:
+        return "[Log line exceeds the display limit]"
     return line.decode("utf-8", errors="ignore").removesuffix("\r")

@@ -13,7 +13,9 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import inspect
 
-logging.basicConfig(level=logging.INFO)
+from src.utils.script_logging import configure_script_logging
+
+configure_script_logging()
 logger = logging.getLogger(__name__)
 
 

@@ -41,11 +41,9 @@ from src.models.entities import NewsEntityMapping
 from src.models.processed_news import ProcessedNews
 from src.models.raw_news import RawNews
 from src.utils.redact import redact_url, set_status
+from src.utils.script_logging import configure_script_logging
 
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(levelname)s - %(message)s'
-)
+configure_script_logging()
 logger = logging.getLogger(__name__)
 
 # Articles below this quality score are not worth running NLP over.

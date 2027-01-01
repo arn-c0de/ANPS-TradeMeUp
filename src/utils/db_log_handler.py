@@ -6,6 +6,7 @@ from collections import deque
 from datetime import UTC, datetime
 
 from src.utils.log_retention import prune_system_logs
+from src.utils.redact import redact_text
 
 _PY_TO_APP_LEVEL = {
     logging.DEBUG:    "DEBUG",
@@ -48,6 +49,7 @@ class DBLogHandler(logging.Handler):
         self.source = source[:50]
         self._write_count = 0
         self._buffer: deque[dict] = deque(maxlen=_MAX_BUFFERED)
+        self._buffer_lock = threading.Lock()
         self._flush_lock = threading.Lock()
         self._writer: threading.Thread | None = None
         self._stopped = threading.Event()
@@ -60,23 +62,24 @@ class DBLogHandler(logging.Handler):
                 return
 
             app_level = _PY_TO_APP_LEVEL.get(record.levelno, "INFO")
-            message   = self.format(record)[:4000]
+            message   = redact_text(self.format(record))[:4000]
             details   = None
 
             if record.exc_info:
                 import traceback
                 details = {
-                    "exception": "".join(traceback.format_exception(*record.exc_info))[:2000]
+                    "exception": redact_text("".join(traceback.format_exception(*record.exc_info)))[:2000]
                 }
 
-            self._buffer.append({
-                "timestamp": datetime.fromtimestamp(record.created, tz=UTC),
-                "level":     app_level,
-                "source":    self.source,
-                "component": record.name[:100],
-                "message":   message,
-                "details":   details,
-            })
+            with self._buffer_lock:
+                self._buffer.append({
+                    "timestamp": datetime.fromtimestamp(record.created, tz=UTC),
+                    "level":     app_level,
+                    "source":    self.source,
+                    "component": record.name[:100],
+                    "message":   message,
+                    "details":   details,
+                })
 
             if record.levelno >= logging.ERROR or self._stopped.is_set():
                 self.flush()
@@ -99,34 +102,42 @@ class DBLogHandler(logging.Handler):
         # here could deadlock on a record logged by the insert itself.
         if not self._buffer or not self._flush_lock.acquire(blocking=False):
             return
+        batch = []
         try:
             from src.models.database import SessionLocal
             from src.models.system_logs import SystemLog
 
-            while self._buffer:
-                entries = [
-                    SystemLog(**self._buffer.popleft()) for _ in range(len(self._buffer))
-                ]
-                with SessionLocal() as db:
-                    db.add_all(entries)
-                    db.commit()
+            with self._buffer_lock:
+                batch = list(self._buffer)
+                self._buffer.clear()
+            with SessionLocal() as db:
+                db.add_all([SystemLog(**entry) for entry in batch])
+                db.commit()
 
-                before = self._write_count // _PRUNE_INTERVAL
-                self._write_count += len(entries)
-                if self._write_count // _PRUNE_INTERVAL > before:
-                    prune_system_logs()
+            before = self._write_count // _PRUNE_INTERVAL
+            self._write_count += len(batch)
+            batch.clear()
+            if self._write_count // _PRUNE_INTERVAL > before:
+                prune_system_logs()
         except Exception:
-            pass  # log failures must never break the application
+            with self._buffer_lock:
+                # Keep the newest records if more arrived during the failed write.
+                available = _MAX_BUFFERED - len(self._buffer)
+                if available > 0:
+                    self._buffer.extendleft(reversed(batch[-available:]))
         finally:
             self._flush_lock.release()
 
     def close(self):
         """Stop the writer thread and write what is left."""
+        if self._stopped.is_set():
+            return
         self._stopped.set()
         writer = self._writer
         if writer is not None and writer is not threading.current_thread():
             writer.join(timeout=5)
         self.flush()
+        atexit.unregister(self.close)
         super().close()
 
 

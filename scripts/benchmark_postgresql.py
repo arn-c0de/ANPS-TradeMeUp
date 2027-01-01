@@ -37,11 +37,9 @@ from src.models.entities import Entity
 from src.models.predictions import Prediction
 from src.models.processed_news import ProcessedNews
 from src.models.trading_simulation import TradingSimulation
+from src.utils.script_logging import configure_script_logging
 
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(levelname)s - %(message)s'
-)
+configure_script_logging()
 logger = logging.getLogger(__name__)
 
 

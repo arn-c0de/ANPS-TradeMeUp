@@ -1,10 +1,12 @@
 """Activity Logger — real-time agent activity tracking and central DB log store."""
 
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from src.utils.log_retention import prune_system_logs
+from src.utils.redact import redact_log_details, redact_text
 
 # Level → normalised form used in system_logs
 _LEVEL_MAP = {
@@ -19,6 +21,10 @@ _LEVEL_MAP = {
 }
 
 _PRUNE_INTERVAL = 200      # prune check every N writes
+
+
+def _open_private_log(path, flags):
+    return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0), 0o600)
 
 
 class ActivityLogger:
@@ -42,14 +48,16 @@ class ActivityLogger:
         details:   Any | None = None,
     ):
         """Log a message to the flat files and to the system_logs DB table."""
+        message = redact_text(str(message))
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        log_entry = f"[{timestamp}] {level}: {message}\n"
+        line = message.replace("\r", "\\r").replace("\n", "\\n").replace("\x1b", "\\x1b")
+        log_entry = f"[{timestamp}] {level}: {line}\n"
 
         # ── file writes (always, non-blocking) ───────────────────────────────
         try:
-            with open(self.activity_log, "a", encoding="utf-8") as f:
+            with open(self.activity_log, "a", encoding="utf-8", opener=_open_private_log) as f:
                 f.write(log_entry)
-            with open(self.dashboard_log, "a", encoding="utf-8") as f:
+            with open(self.dashboard_log, "a", encoding="utf-8", opener=_open_private_log) as f:
                 f.write(log_entry)
         except OSError:
             pass
@@ -57,7 +65,10 @@ class ActivityLogger:
         print(log_entry.strip())
 
         # ── DB write (best-effort, never raises) ─────────────────────────────
-        self._write_to_db(level, source, component, message, details)
+        self._write_to_db(
+            level, redact_text(source), redact_text(component) if component else None,
+            message, redact_log_details(details),
+        )
 
         # ── periodic prune ───────────────────────────────────────────────────
         self._write_count += 1
