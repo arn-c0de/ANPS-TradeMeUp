@@ -255,7 +255,7 @@ start_stack() {
 # Price downloads can take minutes, so start does not wait for this.
 start_maintenance() {
     if docker compose exec -d gui \
-        sh -c 'exec /app/scripts/docker/maintain.sh >/app/logs/maintenance.log 2>&1'; then
+        sh -c 'exec sh /app/scripts/docker/maintain.sh >/app/logs/maintenance.log 2>&1'; then
         ok "model training and scoring run in the background (logs/maintenance.log)"
     else
         warn "could not start the maintenance - run ./run.sh maintain"
@@ -265,7 +265,7 @@ start_maintenance() {
 cmd_maintain() {
     require_docker
     stack_running || die "the stack is not running - start it first with ./run.sh start"
-    docker compose exec -T gui /app/scripts/docker/maintain.sh --force
+    docker compose exec -T gui sh /app/scripts/docker/maintain.sh --force
 }
 
 cmd_stop() {
