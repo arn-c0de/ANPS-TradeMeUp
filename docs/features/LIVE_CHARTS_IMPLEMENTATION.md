@@ -1,5 +1,7 @@
 # Live Market Charts - Implementation
 
+**Last updated:** 2027-01-01
+
 ## ✅ Successfully Implemented
 
 ### 📊 New Modules
@@ -23,7 +25,7 @@
      - `create_price_indicator_card()` - price indicator card with details
      - `create_heatmap()` - correlation heatmap
 
-3. **`src/gui/tabs/charts.py`** (fully refactored)
+3. **`src/gui/tabs/charts/`** (fully refactored)
    - Live Market Overview with indices (S&P 500, Dow, NASDAQ, VIX)
    - Stock symbol input with auto-update
    - Timeframe selection: 1 day (1min) up to 5 years

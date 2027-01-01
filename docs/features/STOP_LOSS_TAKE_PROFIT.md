@@ -1,5 +1,7 @@
 # Stop Loss & Take Profit Implementation
 
+**Last updated:** 2026-01-26
+
 ## Overview
 
 The TradeMeUp system now includes comprehensive stop loss and take profit calculations for all trading simulations. This feature provides realistic exit levels that adapt to market volatility, risk profiles, and stock characteristics.
@@ -371,6 +373,5 @@ class ExitStrategyCalculator:
 
 ---
 
-**Last Updated**: 2026-01-26  
 **Version**: 1.0.3  
 **Author**: TradeMeUp Development Team

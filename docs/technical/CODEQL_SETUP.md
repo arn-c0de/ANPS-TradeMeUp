@@ -1,5 +1,7 @@
 # CodeQL Setup Guide
 
+**Last updated:** 2026-01-23
+
 ## GitHub Actions (Automated)
 The CodeQL workflow is configured in `.github/workflows/codeql-analysis.yml` and will run automatically on GitHub.
 

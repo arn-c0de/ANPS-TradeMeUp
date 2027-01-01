@@ -1,7 +1,46 @@
 # Changelog
 
+**Last updated:** 2027-01-01
+
 All notable changes to this project will be documented in this file.
 
+## [1.0.6] - 2027-01-01
+
+### Security
+- `aiohttp` 3.14.3 -> 3.14.5 and `sentence-transformers` 5.4.1 -> 5.6.1, fixing
+  the open Dependabot advisories for both, including the critical
+  `trust_remote_code` bypass in local model loading
+- Removed `lightgbm`. Nothing imported it, and its out-of-bounds write
+  advisory has no patched release
+
+### Fixed
+- `GET /entities/` always returned 500 because the response model read
+  SQLAlchemy's `metadata` object instead of the JSONB column
+- Databases tab: the news list was always empty, deleting linked predictions
+  always failed, the import/export history never rendered, and exporting
+  `raw_news` or `entities` failed
+- Settings delete actions: clearing news by date range always failed, deletes
+  violated foreign keys, and a custom range ignored its end date
+- Entity relationship updates in the correlation agent failed on every row
+- The stock predictions modal always showed an error, and the predictions table
+  ran its query after the session had closed
+- The pipeline's pending-work count always came back empty
+- Naive timestamps were written to or compared with timezone-aware columns in
+  chart overlays and the Settings cutoffs
+- A failed database log handler setup now logs a warning instead of passing
+  silently
+
+### Changed
+- All database access uses SQLAlchemy 2.0-style `select()`, and the models use
+  `DeclarativeBase`
+- The extended chart callbacks are split into one module per group
+- CI lints with the full ruff rule set from `pyproject.toml`
+
+### Documentation
+- All documentation and the Docker helper scripts' output are in English, and
+  every document states when it was last updated
+- Setup guides cover `run.sh`, Redis and the required `.env` values
+- `THIRD_PARTY_LICENSES.md` matches the versions in `requirements.txt`
 
 ## [1.0.5] - 2026-07-29
 
@@ -10,6 +49,21 @@ All notable changes to this project will be documented in this file.
   prediction agent has always tried to load. Chronological train/test split,
   reports accuracy against a majority-class baseline, and warns when the model
   fails to beat it
+
+### Added (setup and observability)
+- `run.sh`, one entry point for install, start, stop, smoke checks, tests and
+  logs
+- Redis query cache for the dashboard counts; it stays optional and falls back
+  to the database
+- Billed LLM token usage is recorded and logged per pipeline iteration
+
+### Fixed (sentiment, entities and containers)
+- The analysis prompt's example values were copied into the results, giving
+  almost every article the same positive sentiment
+- Expected returns were biased upwards in both the model and heuristic paths
+- Entities were discarded whenever the market data provider was unreachable
+- Signal-decay and correlation phases only counted rows and never created any
+- The GUI's pipeline buttons failed inside the container for lack of a venv
 
 ### Fixed (training labels and correlation)
 - Training samples were labelled with `np.random.randn()`. Labels are now the

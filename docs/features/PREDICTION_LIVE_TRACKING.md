@@ -1,115 +1,117 @@
 # Prediction Live Performance Tracking
 
-## Übersicht
+**Last updated:** 2027-01-01
 
-Das System validiert jetzt automatisch jede Prediction gegen echte Marktdaten und zeigt live die Performance an.
+## Overview
+
+The system automatically validates every prediction against real market data and shows its performance live.
 
 ## Features
 
 ### 1. Live Return Tracking
-- **Return seit Prediction**: Zeigt die tatsächliche Preisentwicklung seit der Prediction
-- **24h Return**: Aktuelle 24-Stunden-Performance
-- **Echtzeit-Preis**: Aktueller Live-Preis des Assets
+- **Return since prediction**: Shows the actual price movement since the prediction was made
+- **24h return**: Current 24-hour performance
+- **Real-time price**: Current live price of the asset
 
 ### 2. Strategy Validation
-Das System überprüft automatisch, ob die empfohlene Strategie funktioniert hätte:
-- ✅ **BUY worked**: Bei UP-Prediction mit positivem Return
-- ❌ **BUY failed**: Bei UP-Prediction mit negativem Return
-- ✅ **SELL/SHORT worked**: Bei DOWN-Prediction mit negativem Return
-- ❌ **SELL/SHORT failed**: Bei DOWN-Prediction mit positivem Return
-- ⚪ **FLAT predicted**: Bei FLAT-Prediction
+The system automatically checks whether the recommended strategy would have worked:
+- ✅ **BUY worked**: UP prediction with a positive return
+- ❌ **BUY failed**: UP prediction with a negative return
+- ✅ **SELL/SHORT worked**: DOWN prediction with a negative return
+- ❌ **SELL/SHORT failed**: DOWN prediction with a positive return
+- ⚪ **FLAT predicted**: FLAT prediction
 
-### 3. Erweiterte Metriken
-- **Entry Price**: Preis zum Zeitpunkt der Prediction
-- **Current Price**: Aktueller Live-Preis
-- **High/Low Since Entry**: Höchster/niedrigster Preis seit Prediction
-- **Volatility**: Preis-Volatilität während der Prediction-Periode
-- **Days Active**: Anzahl Tage seit der Prediction
+### 3. Extended Metrics
+- **Entry Price**: Price at the time of the prediction
+- **Current Price**: Current live price
+- **High/Low Since Entry**: Highest/lowest price since the prediction
+- **Volatility**: Price volatility during the prediction period
+- **Days Active**: Number of days since the prediction
 
 ### 4. Accuracy Tracking
-- **Predicted Direction**: Was wurde vorhergesagt (UP/DOWN/FLAT)
-- **Actual Direction**: Was tatsächlich passiert ist
-- **Accuracy Status**: ✅ Correct oder ❌ Wrong
+- **Predicted Direction**: What was predicted (UP/DOWN/FLAT)
+- **Actual Direction**: What actually happened
+- **Accuracy Status**: ✅ Correct or ❌ Wrong
 
-## Technische Details
+## Technical Details
 
 ### PredictionPerformanceService
 
-Der neue Service ([prediction_performance_service.py](../../src/services/prediction_performance_service.py)) bietet:
+The service ([prediction_performance_service.py](../../src/services/prediction_performance_service.py)) provides:
 
 ```python
 from src.services import prediction_performance_service
 
-# Einzelne Prediction Performance
+# Performance of a single prediction
 performance = prediction_performance_service.get_prediction_performance(
     prediction=pred,
     entity=entity
 )
 
-# Batch Performance für mehrere Predictions
+# Batch performance for several predictions
 batch_results = prediction_performance_service.get_batch_performance(
     predictions=pred_list,
     db_session=db
 )
 
-# Gesamt-Accuracy-Statistiken
+# Overall accuracy statistics
 stats = prediction_performance_service.get_prediction_accuracy_stats(
     predictions=pred_list,
     db_session=db
 )
 ```
 
-### Datenquellen
+### Data Sources
 
-- **Marktdaten**: Yahoo Finance via `yfinance` Library
-- **Historische Preise**: OHLCV Daten seit Prediction-Zeitpunkt
-- **Live-Preise**: Real-time Quote-Daten
+- **Market data**: Yahoo Finance via the `yfinance` library
+- **Historical prices**: OHLCV data since the time of the prediction
+- **Live prices**: Real-time quote data
 
 ### Caching
 
-Der MarketDataProvider cached Preisdaten für 60 Sekunden (Standard) und nutzt bis zu 1-Stunden-alte Daten als Fallback bei API-Fehlern.
+The MarketDataProvider caches price data for 60 seconds (default) and falls back to data up to 1 hour old when the API fails.
 
 ## UI Integration
 
-### Predictions-Tabelle
+### Predictions Table
 
-Neue Spalten in der Predictions-Übersicht:
-1. **📊 Live Return**: Return seit Prediction (farbcodiert)
-2. **✓/✗ Result**: Ob Buy/Sell funktioniert hätte
-3. **📈 24h**: 24-Stunden-Performance
+Columns in the predictions overview:
+1. **📊 Live Return**: Return since the prediction (color-coded)
+2. **✓/✗ Result**: Whether the buy/sell would have worked
+3. **📈 24h**: 24-hour performance
 
-### Detail-Modal
+### Detail Modal
 
-Erweiterte Prediction-Details mit:
-- Live Performance Card (Return, Strategy Result, 24h, Days Active)
-- Preis-Details (Entry, Current, Change, High/Low)
-- Accuracy-Analyse (Predicted vs Actual Direction)
+Extended prediction details with:
+- Live performance card (Return, Strategy Result, 24h, Days Active)
+- Price details (Entry, Current, Change, High/Low)
+- Accuracy analysis (Predicted vs Actual Direction)
 
-## Fehlerbehandlung
+## Error Handling
 
-- **Keine Marktdaten verfügbar**: Zeigt "N/A" statt Fehler
-- **API-Fehler**: Nutzt gecachte Daten wenn verfügbar
-- **Ticker nicht gefunden**: Warning-Log, keine UI-Blockierung
-- **Geschlossener Markt**: Nutzt letzten verfügbaren Schlusskurs
+- **No market data available**: Shows "N/A" instead of an error
+- **API error**: Uses cached data when available
+- **Ticker not found**: Logs a warning, does not block the UI
+- **Market closed**: Uses the last available closing price
 
-## Performance-Überlegungen
+## Performance Considerations
 
-- **API-Rate-Limits**: yfinance hat keine offizielle Rate-Limit-Dokumentation, aber sollte sparsam genutzt werden
-- **Caching**: Reduziert API-Calls erheblich
-- **Batch-Processing**: Wenn möglich, mehrere Predictions auf einmal verarbeiten
-- **Async Loading**: UI zeigt "⏳ Loading..." während Daten geladen werden
+- **API rate limits**: yfinance has no official rate limit documentation, so use it sparingly
+- **Caching**: Reduces API calls considerably
+- **Batch processing**: Process several predictions at once where possible
+- **Async loading**: The UI shows "⏳ Loading..." while data is being loaded
 
-## Zukunft Enhancements
+## Future Enhancements
 
-Mögliche zukünftige Features:
-- [ ] Chart-Overlay mit Prediction-Marker
-- [ ] Historical Performance-Tracking über Zeit
-- [ ] Confidence vs Actual-Return Correlation-Analyse
-- [ ] Auto-Alert bei großen Abweichungen
-- [ ] Portfolio-Simulation basierend auf Predictions
-- [ ] Export von Performance-Reports
+Possible future features:
+- [ ] Chart overlay with prediction markers
+- [ ] Historical performance tracking over time
+- [ ] Correlation analysis of confidence vs actual return
+- [ ] Automatic alerts on large deviations
+- [ ] Portfolio simulation based on predictions
+- [ ] Export of performance reports
 
-## Beispiel-Output
+## Example Output
 
 ```python
 {
@@ -133,24 +135,20 @@ Mögliche zukünftige Features:
 
 ## Testing
 
-Um die Funktionalität zu testen:
+To test the functionality:
 
 1. **Start the dashboard**: `python scripts/runtime/run_dashboard.py`
-2. **Predictions Tab öffnen**: Navigiere zu "Predictions"
-3. **Live-Daten prüfen**: Tabelle zeigt automatisch Live-Performance
-4. **Details öffnen**: Klicke "Details" für erweiterte Performance-Metriken
+2. **Open the Predictions tab**: Navigate to "Predictions"
+3. **Check the live data**: The table shows live performance automatically
+4. **Open the details**: Click "Details" for extended performance metrics
 
-## Bekannte Limitierungen
+## Known Limitations
 
-- **Nur US-Märkte**: yfinance fokussiert sich auf US-Börsen (NYSE, NASDAQ)
-- **Delayed Data**: Einige Daten können 15-20 Minuten verzögert sein
-- **Weekend/Holidays**: Keine Echtzeit-Updates wenn Märkte geschlossen
-- **API-Stabilität**: yfinance ist ein inoffizielles API-Wrapper
+- **US markets only**: yfinance focuses on US exchanges (NYSE, NASDAQ)
+- **Delayed data**: Some data can be delayed by 15-20 minutes
+- **Weekends/holidays**: No real-time updates while markets are closed
+- **API stability**: yfinance is an unofficial API wrapper
 
 ## Dependencies
 
-```txt
-yfinance==1.0
-pandas>=1.5.0
-tenacity>=8.0.0  # Für Retry-Logic
-```
+This feature uses `yfinance`, `pandas` and `tenacity` (retry logic). The pinned versions are in [`requirements.txt`](../../requirements.txt).

@@ -1,5 +1,7 @@
 # Contributing to ANPS-TradeMeUp
 
+**Last updated:** 2026-01-26
+
 Thank you for your interest in contributing to ANPS-TradeMeUp! This document provides guidelines and information for contributors.
 
 ## How to Contribute

@@ -1,5 +1,7 @@
 # Trading Simulation System
 
+**Last updated:** 2026-04-28
+
 ## Overview
 
 Trading simulations are part of the current PostgreSQL-backed application flow. They operate on predictions and market data and are exposed through the GUI and pipeline code.
