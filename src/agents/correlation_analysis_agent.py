@@ -1,6 +1,7 @@
 """Agent 5.6: Correlation Analysis Agent - Analyze entity correlations and relationships."""
 import logging
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 
 import numpy as np
 from sqlalchemy import delete, func, select
@@ -56,36 +57,37 @@ class CorrelationAnalysisAgent:
         if cache_key in self._correlation_cache:
             return self._correlation_cache[cache_key]
 
+        bars = self._load_bars(db, {entity_1, entity_2}, lookback_days)
+        correlation = self._correlate(bars.get(entity_1, []), bars.get(entity_2, []))
+        if correlation is None:
+            logger.debug(f"No usable correlation for {entity_1}/{entity_2}")
+            return None
+        self._correlation_cache[cache_key] = correlation
+        return correlation
+
+    @staticmethod
+    def _load_bars(db: Session, tickers, lookback_days: int) -> dict[str, list]:
+        """Load (timestamp, close) bars for all ``tickers`` in one query."""
         cutoff = datetime.now(UTC) - timedelta(days=lookback_days)
-
-        # Fetch price data for both entities. The column is `ticker`;
-        # filtering on a non-existent `entity_id` raised AttributeError and
-        # made every correlation calculation fail.
-        data_1 = db.scalars(select(MarketData).where(
-            MarketData.ticker == entity_1,
+        bars: dict[str, list] = {}
+        for bar in db.execute(select(
+            MarketData.ticker, MarketData.timestamp, MarketData.close
+        ).where(
+            MarketData.ticker.in_(tickers),
             MarketData.timestamp >= cutoff
-        ).order_by(MarketData.timestamp)).all()
+        ).order_by(MarketData.timestamp)):
+            bars.setdefault(bar.ticker, []).append(bar)
+        return bars
 
-        data_2 = db.scalars(select(MarketData).where(
-            MarketData.ticker == entity_2,
-            MarketData.timestamp >= cutoff
-        ).order_by(MarketData.timestamp)).all()
-
+    def _correlate(self, data_1: list, data_2: list) -> float | None:
+        """Correlate the returns of two bar series; None if that is undefined."""
         if len(data_1) < 20 or len(data_2) < 20:
-            logger.warning(f"Insufficient data for correlation: {entity_1}, {entity_2}")
             return None
 
-        # Calculate returns, skipping bars with a non-positive close so a bad
-        # tick cannot raise ZeroDivisionError mid-series.
-        returns_1 = self._close_to_returns(data_1)
-        returns_2 = self._close_to_returns(data_2)
-
-        # Align data (take minimum length)
-        min_len = min(len(returns_1), len(returns_2))
-        returns_1 = returns_1[:min_len]
-        returns_2 = returns_2[:min_len]
-
-        if min_len < 20:
+        # Pair the series by timestamp. Cutting both to the same length compared
+        # different days as soon as one ticker had a gap or a shorter history.
+        returns_1, returns_2 = self._aligned_returns(data_1, data_2)
+        if len(returns_1) < 20:
             return None
 
         # Calculate correlation
@@ -93,28 +95,36 @@ class CorrelationAnalysisAgent:
             correlation = np.corrcoef(returns_1, returns_2)[0, 1]
             if np.isnan(correlation):
                 # A constant series has zero variance, so corrcoef is undefined
-                logger.debug(f"Undefined correlation for {entity_1}/{entity_2} (flat series)")
                 return None
-            self._correlation_cache[cache_key] = float(correlation)
             return float(correlation)
         except Exception as e:
             logger.error(f"Error calculating correlation: {e}")
             return None
 
     @staticmethod
-    def _close_to_returns(bars: list) -> list[float]:
-        """Convert a series of bars into simple close-to-close returns."""
-        returns = []
-        for previous, current in zip(bars, bars[1:]):
-            if previous.close and previous.close > 0 and current.close is not None:
-                returns.append((current.close - previous.close) / previous.close)
-        return returns
+    def _aligned_returns(bars_1: list, bars_2: list) -> tuple[list[float], list[float]]:
+        """Close-to-close returns of both series over their common timestamps.
+
+        Bars without a positive close are ignored, so a bad tick can neither
+        raise ZeroDivisionError nor shift one series against the other.
+        """
+        closes_1, closes_2 = (
+            {bar.timestamp: bar.close for bar in bars if bar.close and bar.close > 0}
+            for bars in (bars_1, bars_2)
+        )
+        common = sorted(closes_1.keys() & closes_2.keys())
+        returns_1, returns_2 = (
+            [closes[end] / closes[start] - 1.0 for start, end in pairwise(common)]
+            for closes in (closes_1, closes_2)
+        )
+        return returns_1, returns_2
 
     def analyze_entity_relationships(
         self,
         db: Session,
         entity_id: str,
-        min_correlation: float = 0.5
+        min_correlation: float = 0.5,
+        bars: dict[str, list] | None = None
     ) -> list[dict]:
         """
         Analyze relationships for a specific entity.
@@ -123,6 +133,7 @@ class CorrelationAnalysisAgent:
             db: Database session
             entity_id: Entity to analyze
             min_correlation: Minimum correlation threshold
+            bars: Preloaded 90-day bars per ticker; loaded here when omitted
 
         Returns:
             List of related entities with correlation scores
@@ -133,15 +144,14 @@ class CorrelationAnalysisAgent:
             Entity.entity_type == 'company'
         )).all()
 
+        if bars is None:
+            bars = self._load_bars(db, self._company_ids(db) | {entity_id}, 90)
+
         relationships = []
+        entity_bars = bars.get(entity_id, [])
 
         for other_entity in all_entities:
-            correlation = self.calculate_price_correlation(
-                db,
-                entity_id,
-                other_entity.entity_id,
-                lookback_days=90
-            )
+            correlation = self._correlate(entity_bars, bars.get(other_entity.entity_id, []))
 
             if correlation is not None and abs(correlation) >= min_correlation:
                 relationships.append({
@@ -156,12 +166,20 @@ class CorrelationAnalysisAgent:
 
         return relationships
 
-    def update_entity_relationships(self, entity_id: str) -> int:
+    @staticmethod
+    def _company_ids(db: Session) -> set[str]:
+        """IDs of all companies, i.e. everything that can be correlated."""
+        return set(db.scalars(select(Entity.entity_id).where(Entity.entity_type == 'company')))
+
+    def update_entity_relationships(
+        self, entity_id: str, bars: dict[str, list] | None = None
+    ) -> int:
         """
         Update entity relationship records in database.
 
         Args:
             entity_id: Entity to update relationships for
+            bars: Preloaded 90-day bars per ticker; loaded here when omitted
 
         Returns:
             Number of relationships updated
@@ -171,7 +189,9 @@ class CorrelationAnalysisAgent:
         with get_scoped_session() as db:
             logger.info(f"Updating relationships for {entity_id}")
 
-            relationships = self.analyze_entity_relationships(db, entity_id, min_correlation=0.4)
+            relationships = self.analyze_entity_relationships(
+                db, entity_id, min_correlation=0.4, bars=bars
+            )
 
             # Replace this entity's existing correlation relationships (other
             # relationship types, e.g. supply chain, are left alone)
@@ -276,6 +296,12 @@ class CorrelationAnalysisAgent:
 
             logger.info(f"Analyzing correlations for {len(top_entities)} entities")
 
+            # Every entity is compared against the same companies, so their
+            # prices are loaded once per batch instead of twice per pair.
+            bars = self._load_bars(db, self._company_ids(db), 90) if top_entities else {}
+            if top_entities and not bars:
+                logger.warning("No market data stored - correlations cannot be calculated")
+
             stats = {
                 'entities_processed': 0,
                 'total_relationships': 0,
@@ -288,7 +314,7 @@ class CorrelationAnalysisAgent:
             # Note: Each entity gets its own scoped session via update_entity_relationships
             for entity_id in top_entities:
                 try:
-                    count = self.update_entity_relationships(entity_id)
+                    count = self.update_entity_relationships(entity_id, bars)
                     stats['entities_processed'] += 1
                     total_relationships += count
 

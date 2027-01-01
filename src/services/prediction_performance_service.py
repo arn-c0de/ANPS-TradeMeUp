@@ -11,10 +11,12 @@ from sqlalchemy.orm import Session
 
 from src.models.entities import Entity
 from src.models.predictions import Prediction, PredictionOutcome
+from src.services.market_data import period_covering
 from src.utils.prediction_math import (
     get_actual_direction,
     get_expected_return_pct,
     get_predicted_direction,
+    is_within_return_interval,
 )
 from src.utils.warning_filters import silence_third_party_warnings
 
@@ -112,7 +114,7 @@ class PredictionPerformanceService:
             now = datetime.now(UTC)
             created_at = prediction.created_at if prediction.created_at.tzinfo else prediction.created_at.replace(tzinfo=UTC)
             days_since_prediction = (now - created_at).days
-            period = f"{max(days_since_prediction + 5, 7)}d"  # Add buffer days
+            period = period_covering(days_since_prediction + 5)  # Add buffer days
 
             logger.debug(f"Fetching {period} historical data for {ticker}")
             # Get historical data
@@ -140,8 +142,10 @@ class PredictionPerformanceService:
             if getattr(hist_index, "tz", None) is not None:
                 hist_index = hist_index.tz_convert("UTC").tz_localize(None)
 
-            # Get closest available date (market might be closed on prediction date)
-            closest_idx = hist_index.get_indexer([prediction_date], method='nearest')[0]
+            # Last session at or before the prediction. 'nearest' picked the
+            # *next* day's close for anything predicted after 12h into the
+            # session day, measuring the return from a price of the future.
+            closest_idx = hist_index.get_indexer([prediction_date], method='pad')[0]
 
             if closest_idx < 0 or closest_idx >= len(hist_data):
                 logger.warning(f"❌ Could not find historical price near prediction date {prediction_date} for {ticker} - Insufficient historical data")
@@ -193,6 +197,7 @@ class PredictionPerformanceService:
                 'predicted_direction': predicted_direction,
                 'actual_direction': actual_direction,
                 'is_correct': is_correct,
+                'within_confidence_interval': is_within_return_interval(prediction, total_return),
                 'strategy_result': strategy_result,
                 'days_since_prediction': days_since_prediction,
                 'timestamp': datetime.now(UTC),
@@ -266,7 +271,12 @@ class PredictionPerformanceService:
             }
 
         correct = sum(1 for r in results.values() if r['is_correct'])
-        positive_returns = sum(1 for r in results.values() if r['total_return_pct'] > 0)
+        # A short call wins when the price falls.
+        winning_calls = sum(
+            1 for r in results.values()
+            if (r['predicted_direction'] == 'up' and r['total_return_pct'] > 0)
+            or (r['predicted_direction'] == 'down' and r['total_return_pct'] < 0)
+        )
         avg_return = sum(r['total_return_pct'] for r in results.values()) / len(results)
 
         return {
@@ -274,7 +284,7 @@ class PredictionPerformanceService:
             'correct': correct,
             'accuracy': (correct / len(results)) * 100 if results else 0,
             'avg_return': avg_return,
-            'win_rate': (positive_returns / len(results)) * 100 if results else 0,
+            'win_rate': (winning_calls / len(results)) * 100 if results else 0,
             'by_direction': self._stats_by_direction(results)
         }
 
@@ -329,6 +339,9 @@ class PredictionPerformanceService:
             actual_return_value = _convert_to_python_type(performance_data.get('total_return_pct', 0))
             is_correct_value = bool(performance_data.get('is_correct', False))
 
+            # None when the prediction stores no p05/p95 interval
+            within_interval = performance_data.get('within_confidence_interval')
+
             # Ensure we have a valid float
             if actual_return_value is None:
                 actual_return_value = 0.0
@@ -348,7 +361,16 @@ class PredictionPerformanceService:
 
             logger.info(f"💾 Saving to DB: prediction_id={prediction_id}, actual_return={actual_return_value}, is_correct={is_correct_value}")
 
-            # Check if outcome already exists
+            # Serialize saves for this prediction across the GUI and worker processes.
+            locked_prediction = db_session.scalar(
+                select(Prediction.prediction_id)
+                .where(Prediction.prediction_id == prediction_id)
+                .with_for_update()
+            )
+            if locked_prediction is None:
+                db_session.rollback()
+                return False
+
             existing = db_session.scalar(select(PredictionOutcome).where(
                 PredictionOutcome.prediction_id == prediction_id
             ).limit(1))
@@ -364,7 +386,7 @@ class PredictionPerformanceService:
                         actual_return=actual_return_value,
                         error=error_value,
                         direction_correct=is_correct_value,
-                        within_confidence_interval=True,
+                        within_confidence_interval=within_interval,
                         sharpe_contribution=0.0,
                         evaluation_timestamp=_convert_to_python_type(performance_data.get('timestamp', datetime.now(UTC)))
                     )
@@ -379,7 +401,7 @@ class PredictionPerformanceService:
                     actual_return=actual_return_value,
                     error=error_value,
                     direction_correct=is_correct_value,
-                    within_confidence_interval=True,  # TODO: implement proper check
+                    within_confidence_interval=within_interval,
                     sharpe_contribution=0,  # TODO: calculate
                     evaluation_timestamp=_convert_to_python_type(performance_data.get('timestamp', datetime.now(UTC))),
                     created_at=datetime.now(UTC)
@@ -392,7 +414,7 @@ class PredictionPerformanceService:
             return True
 
         except Exception as e:
-            logger.error(f"Error saving prediction performance: {e}", exc_info=True)
+            logger.error("Error saving prediction performance (%s)", type(e).__name__)
             db_session.rollback()
             return False
 
@@ -452,9 +474,9 @@ class PredictionPerformanceService:
                     return {"status": "error", "error": "Failed to save performance"}
 
             except Exception as e:
-                logger.error(f"Error calculating and saving performance: {e}", exc_info=True)
+                logger.error("Error calculating and saving performance (%s)", type(e).__name__)
                 db.rollback()
-                return {"status": "error", "error": str(e)}
+                return {"status": "error", "error": "Failed to calculate or save performance"}
 
 
 # Global instance

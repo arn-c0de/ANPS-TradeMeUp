@@ -17,8 +17,9 @@ logger = logging.getLogger(__name__)
 class FeatureEngineer:
     """Feature engineering for ML models."""
 
-    # Cap on rows pulled into a training dataset (MVP limit).
-    MAX_TRAINING_SAMPLES = 100
+    # Cap on rows pulled into a training dataset. Has to exceed the 200 samples
+    # below which the training script calls a model unreliable.
+    MAX_TRAINING_SAMPLES = 1000
 
     # History window fetched per ticker when labelling training samples.
     TRAINING_HISTORY_PERIOD = "1y"
@@ -112,7 +113,9 @@ class FeatureEngineer:
             if surprise and surprise.surprise_normalized is not None:
                 features['has_surprise'] = 1
                 features['surprise_magnitude'] = abs(surprise.surprise_normalized)
-                features['surprise_direction'] = 1 if surprise.surprise_normalized > 0 else -1
+                features['surprise_direction'] = (
+                    (surprise.surprise_normalized > 0) - (surprise.surprise_normalized < 0)
+                )
             else:
                 features['has_surprise'] = 0
                 features['surprise_magnitude'] = 0.0
@@ -126,7 +129,7 @@ class FeatureEngineer:
             if regime:
                 reg_data = regime.regime or {}
                 features['regime_volatility_high'] = 1 if reg_data.get('volatility') == 'high' else 0
-                features['regime_trend_bear'] = 1 if reg_data.get('trend') == 'bear' else 0
+                features['regime_trend_bear'] = 1 if reg_data.get('trend') in ('bear', 'strong_bear') else 0
                 features['regime_risk_off'] = 1 if reg_data.get('risk_appetite') == 'risk_off' else 0
 
                 # VIX level
@@ -203,22 +206,24 @@ class FeatureEngineer:
         impact_scores = self.db.scalars(select(ImpactScore).where(
             ImpactScore.created_at >= start_date,
             ImpactScore.created_at <= end_date
-        )).all()
+        ).order_by(ImpactScore.created_at.desc())).all()
 
         logger.info(f"Found {len(impact_scores)} impact scores to process")
-
-        if len(impact_scores) > self.MAX_TRAINING_SAMPLES:
-            logger.warning(
-                "Truncating to the first %d of %d impact scores (MVP limit)",
-                self.MAX_TRAINING_SAMPLES,
-                len(impact_scores),
-            )
 
         # One price history per ticker for the whole build, rather than one
         # lookup per sample.
         price_history: dict[str, pd.DataFrame | None] = {}
 
-        for impact in impact_scores[:self.MAX_TRAINING_SAMPLES]:
+        # Newest first. Impacts whose horizon is still open have no label and must
+        # not use up the limit.
+        for impact in impact_scores:
+            if len(data) >= self.MAX_TRAINING_SAMPLES:
+                logger.warning(
+                    "Stopping at the newest %d labelled samples of %d impact scores",
+                    self.MAX_TRAINING_SAMPLES,
+                    len(impact_scores),
+                )
+                break
             try:
                 # Label first: a sample without a realised outcome is not
                 # training data, and computing features for it is wasted work.

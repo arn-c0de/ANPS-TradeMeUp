@@ -2,12 +2,20 @@
 import json
 import logging
 import re
+from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
-from threading import Lock
+from threading import Lock, local
 from urllib.parse import urlparse
 
 import requests
-from tenacity import retry, stop_after_attempt, wait_exponential
+from tenacity import (
+    retry,
+    retry_if_exception,
+    retry_if_not_exception_type,
+    stop_after_attempt,
+    wait_exponential,
+)
 
 from src.config.settings import settings
 from src.utils.redact import redact_url
@@ -22,6 +30,15 @@ DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
 
 # Rough characters-per-token ratio used for prompt budgeting.
 CHARS_PER_TOKEN = 4
+
+# Requests in flight when LLM_CONCURRENCY is 0. A local Ollama server answers one
+# request at a time unless OLLAMA_NUM_PARALLEL says otherwise, so queueing more
+# there only eats into their timeout.
+DEFAULT_CLOUD_CONCURRENCY = 4
+DEFAULT_OLLAMA_CONCURRENCY = 1
+
+# Client errors worth another attempt: timeout, conflict, rate limit.
+RETRYABLE_CLIENT_ERRORS = frozenset({408, 409, 429})
 
 OPENAI_EMBEDDING_MODEL = "text-embedding-3-small"
 LOCAL_EMBEDDING_MODEL = "all-mpnet-base-v2"
@@ -95,13 +112,29 @@ def normalize_openai_base_url(base_url: str | None) -> str:
 
     parsed = urlparse(normalized)
     if parsed.scheme not in {"http", "https"}:
-        logger.warning(
-            "Ignoring invalid OPENAI_BASE_URL without http(s) scheme: %s",
-            normalized,
-        )
+        logger.warning("Ignoring invalid OPENAI_BASE_URL without http(s) scheme")
         return DEFAULT_OPENAI_BASE_URL
 
     return normalized
+
+
+def _is_worth_retrying(exc: BaseException) -> bool:
+    """False for requests the provider will reject again, such as a bad API key."""
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+    if not isinstance(status, int):
+        return True
+    return not 400 <= status < 500 or status in RETRYABLE_CLIENT_ERRORS
+
+
+# Current Claude models think before they answer, and that counts towards
+# max_tokens. Without the extra room a long analysis ends before its answer.
+ANTHROPIC_THINKING_ALLOWANCE = 8192
+
+
+class UnusableReplyError(ValueError):
+    """The model answered, but without text to work with. Retrying does not help."""
 
 
 class LLMService:
@@ -128,7 +161,7 @@ class LLMService:
         # process; `last_usage` describes the most recent call, so a caller
         # can attribute cost to the record it just produced.
         self.usage = TokenUsage()
-        self.last_usage: dict | None = None
+        self.last_usage = None
         self._usage_lock = Lock()
 
         logger.info(f"Initialized LLM service with provider: {self.provider}")
@@ -170,7 +203,7 @@ class LLMService:
                             try:
                                 parsed = urlparse(proxy_url)
                                 if parsed.port in invalid_proxy_ports:
-                                    logger.warning(f"Invalid proxy configuration detected: {proxy_url} (port {parsed.port} is discard port)")
+                                    logger.warning("Invalid proxy configuration: %s uses the discard port", redact_url(proxy_url))
                                     logger.warning("Disabling proxy usage. Set correct proxy or unset HTTP_PROXY/HTTPS_PROXY if no proxy needed.")
                                     use_proxy = False
                                     break
@@ -178,7 +211,10 @@ class LLMService:
                                 pass
 
                     if use_proxy:
-                        logger.info(f"Proxy detected: HTTP_PROXY={http_proxy}, HTTPS_PROXY={https_proxy}")
+                        logger.info(
+                            "Proxy detected: HTTP_PROXY=%s, HTTPS_PROXY=%s",
+                            redact_url(http_proxy), redact_url(https_proxy),
+                        )
 
                 # Configure httpx client - disable proxy if invalid, otherwise trust_env
                 if use_proxy:
@@ -195,7 +231,7 @@ class LLMService:
                 logger.error("OpenAI library not installed. Run: pip install openai")
                 raise
             except Exception as e:
-                logger.error(f"Failed to initialize OpenAI client: {e}")
+                logger.error("Failed to initialize OpenAI client (%s)", type(e).__name__)
                 raise
 
         elif self.provider == "anthropic":
@@ -215,6 +251,26 @@ class LLMService:
 
         else:
             raise ValueError(f"Unknown LLM provider: {self.provider}")
+
+    # Kept per thread: with parallel calls a shared value would attribute one
+    # article's tokens to another.
+    _thread_state = local()
+
+    @property
+    def last_usage(self) -> dict | None:
+        """Billed tokens of the calling thread's most recent call."""
+        return getattr(self._thread_state, "last_usage", None)
+
+    @last_usage.setter
+    def last_usage(self, value: dict | None) -> None:
+        self._thread_state.last_usage = value
+
+    @property
+    def concurrency(self) -> int:
+        """How many requests to keep in flight."""
+        if settings.llm_concurrency:
+            return settings.llm_concurrency
+        return DEFAULT_OLLAMA_CONCURRENCY if self.provider == "ollama" else DEFAULT_CLOUD_CONCURRENCY
 
     def _record_usage(self, prompt_tokens, completion_tokens) -> dict:
         """Record one call's billed tokens and return them."""
@@ -262,10 +318,17 @@ class LLMService:
             else:
                 logger.warning("Ollama server responded but may not be fully ready")
         except Exception as e:
-            logger.error(f"Failed to connect to Ollama (host: {redact_url(self.ollama_base_url)}): {e}")
+            logger.error("Failed to connect to Ollama at %s (%s)", redact_url(self.ollama_base_url), type(e).__name__)
             logger.error("Make sure Ollama is running: ollama serve")
 
-    @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=10))
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=1, min=2, max=10),
+        # The same prompt gets the same refusal, and every attempt is billed
+        retry=retry_if_not_exception_type(UnusableReplyError)
+        & retry_if_exception(_is_worth_retrying),
+        reraise=True,  # the actual error, not a bare RetryError
+    )
     def generate(
         self,
         prompt: str,
@@ -297,11 +360,11 @@ class LLMService:
             elif self.provider == "openai":
                 return self._generate_openai(prompt, system_prompt, temp, tokens, json_mode)
             elif self.provider == "anthropic":
-                return self._generate_anthropic(prompt, system_prompt, temp, tokens)
+                return self._generate_anthropic(prompt, system_prompt, tokens)
             # Falling through returned None, which callers then tried to parse.
             raise ValueError(f"Unknown LLM provider: {self.provider}")
         except Exception as e:
-            logger.error(f"Error generating text with {self.provider}: {e}")
+            logger.error("Error generating text with %s (%s)", self.provider, type(e).__name__)
             raise
 
     def _generate_ollama(
@@ -323,9 +386,11 @@ class LLMService:
         payload = {
             "model": self.model,
             "prompt": full_prompt,
-            "temperature": temperature,
             "stream": False,
+            # Sampling parameters are only read from "options"; at the top
+            # level Ollama ignores them and uses the model's default.
             "options": {
+                "temperature": temperature,
                 "num_predict": max_tokens
             }
         }
@@ -382,7 +447,7 @@ class LLMService:
             return response.choices[0].message.content
         except Exception as e:
             error_msg = str(e)
-            logger.error(f"OpenAI API error: {error_msg}")
+            logger.error("OpenAI API error (%s)", type(e).__name__)
 
             # Provide helpful error messages
             if "Connection error" in error_msg or "10061" in error_msg:
@@ -398,18 +463,20 @@ class LLMService:
         self,
         prompt: str,
         system_prompt: str | None,
-        temperature: float,
         max_tokens: int
     ) -> str:
-        """Generate text using Anthropic Claude."""
+        """Generate text using Anthropic Claude.
+
+        Takes no temperature: current models reject it with a 400.
+        """
+        request_kwargs = {"system": system_prompt} if system_prompt else {}
         message = self.anthropic_client.messages.create(
             model=self.model,
-            max_tokens=max_tokens,
-            temperature=temperature,
-            system=system_prompt if system_prompt else "",
+            max_tokens=max_tokens + ANTHROPIC_THINKING_ALLOWANCE,
             messages=[
                 {"role": "user", "content": prompt}
-            ]
+            ],
+            **request_kwargs,
         )
 
         usage = getattr(message, "usage", None)
@@ -418,7 +485,14 @@ class LLMService:
             getattr(usage, "output_tokens", 0),
         )
 
-        return message.content[0].text
+        # A reply can start with thinking blocks, and a refused or cut-off one
+        # may hold no text at all.
+        text = "".join(block.text for block in message.content if block.type == "text")
+        if message.stop_reason == "refusal" or not text:
+            raise UnusableReplyError(
+                f"Claude returned no usable text (stop_reason: {message.stop_reason})"
+            )
+        return text
 
     def generate_json(
         self,
@@ -451,11 +525,12 @@ class LLMService:
             json_prompt, system_prompt, temperature, json_mode=json_mode
         )
 
+        # Callers index into the result, so a bare list or string is no answer
         parsed = self._parse_json_response(response)
-        if parsed is not None:
+        if isinstance(parsed, dict):
             return parsed
 
-        logger.error(f"Failed to parse JSON from response: {response[:500]}")
+        logger.error("Failed to parse JSON from LLM response")
         raise ValueError("Could not parse valid JSON from LLM response")
 
     def supports_json_mode(self) -> bool:
@@ -518,7 +593,12 @@ class LLMService:
         return self.get_embedding_with_model(text)[0]
 
     def get_embedding_with_model(self, text: str) -> tuple[list[float], str]:
-        """Embed ``text`` and report which model produced the vector.
+        """Embed one text; see :meth:`get_embeddings_with_model`."""
+        embeddings, model = self.get_embeddings_with_model([text])
+        return embeddings[0], model
+
+    def get_embeddings_with_model(self, texts: list[str]) -> tuple[list[list[float]], str]:
+        """Embed ``texts`` in one request and report which model was used.
 
         The two available models live in different vector spaces
         (text-embedding-3-small is 1536-dimensional, all-mpnet-base-v2 is
@@ -527,16 +607,17 @@ class LLMService:
         should persist it alongside.
 
         Returns:
-            (embedding vector, model name)
+            (one embedding vector per text, model name)
         """
         # Use OpenAI embeddings if available
         if self.provider == "openai" and hasattr(self, 'openai_client'):
             try:
                 response = self.openai_client.embeddings.create(
                     model=OPENAI_EMBEDDING_MODEL,
-                    input=text[:8191]  # OpenAI has max input length
+                    input=[text[:8191] for text in texts]  # OpenAI has max input length
                 )
-                return response.data[0].embedding, OPENAI_EMBEDDING_MODEL
+                ordered = sorted(response.data, key=lambda item: item.index)
+                return [item.embedding for item in ordered], OPENAI_EMBEDDING_MODEL
             except Exception as e:
                 logger.warning(
                     "Failed to get embedding from OpenAI (%s). Falling back to %s, "
@@ -549,8 +630,8 @@ class LLMService:
         # Fallback: use sentence-transformers on CPU
         try:
             model = _get_local_embedding_model()
-            embedding = model.encode(text, convert_to_numpy=True, device=LOCAL_EMBEDDING_DEVICE)
-            return embedding.tolist(), LOCAL_EMBEDDING_MODEL
+            embeddings = model.encode(texts, convert_to_numpy=True, device=LOCAL_EMBEDDING_DEVICE)
+            return embeddings.tolist(), LOCAL_EMBEDDING_MODEL
         except ImportError:
             logger.error("sentence-transformers not installed. Run: pip install sentence-transformers")
             raise
@@ -570,6 +651,27 @@ class LLMService:
         """
         # Rough approximation: ~4 characters per token
         return len(text) // CHARS_PER_TOKEN
+
+
+def map_llm_calls(call: Callable, items: Iterable, concurrency: int) -> list:
+    """Run ``call`` for every item with up to ``concurrency`` in flight.
+
+    Results keep the order of ``items``. A failed call yields its exception
+    instead of a result, so one bad article cannot lose the whole batch.
+    ``call`` runs on worker threads and must not use a database session.
+    """
+    def attempt(item):
+        try:
+            return call(item)
+        except Exception as exc:
+            return exc
+
+    items = list(items)
+    workers = min(concurrency, len(items))
+    if workers <= 1:
+        return [attempt(item) for item in items]
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="llm") as pool:
+        return list(pool.map(attempt, items))
 
 
 def truncate_for_prompt(text: str, max_tokens: int) -> str:

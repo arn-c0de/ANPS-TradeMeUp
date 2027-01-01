@@ -36,6 +36,7 @@ engine = create_engine(
     max_overflow=30,  # Increased from 20
     pool_timeout=30,  # Add timeout to prevent indefinite waiting
     pool_recycle=3600,  # Recycle connections after 1 hour
+    hide_parameters=True,  # SQL parameters can contain private article and account data
     echo=settings.log_level == "DEBUG"
 )
 

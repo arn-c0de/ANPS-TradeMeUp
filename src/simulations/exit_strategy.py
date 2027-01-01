@@ -387,6 +387,11 @@ class ExitStrategyCalculator:
             result["stop_loss_price"] = entry_price + sl_distance
             result["take_profit_price"] = entry_price - tp_distance
 
+        # Wide targets on a short can pass zero; keep both levels tradeable
+        floor = entry_price * 0.01
+        result["stop_loss_price"] = max(result["stop_loss_price"], floor)
+        result["take_profit_price"] = max(result["take_profit_price"], floor)
+
         # Recalculate risk/reward
         result["risk_reward_ratio"] = _risk_reward_ratio(
             entry_price, result["stop_loss_price"], result["take_profit_price"]

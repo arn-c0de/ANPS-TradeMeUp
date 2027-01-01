@@ -29,17 +29,17 @@ class SurpriseQuantificationAgent:
     # Patterns to extract financial metrics
     METRIC_PATTERNS = {
         'eps': [
-            r'EPS[:\s]+\$?([\d.]+)',
-            r'earnings per share[:\s]+\$?([\d.]+)',
-            r'reported[:\s]+\$?([\d.]+)[:\s]+per share',
+            r'EPS[:\s]+\$?(\d+(?:\.\d+)?)',
+            r'earnings per share[:\s]+\$?(\d+(?:\.\d+)?)',
+            r'reported[:\s]+\$?(\d+(?:\.\d+)?)[:\s]+per share',
         ],
         'revenue': [
-            r'revenue[:\s]+\$?([\d.]+)\s*(billion|million|B|M)',
-            r'sales[:\s]+\$?([\d.]+)\s*(billion|million|B|M)',
+            r'revenue[:\s]+\$?(\d+(?:\.\d+)?)\s*(billion|million|B|M)\b',
+            r'sales[:\s]+\$?(\d+(?:\.\d+)?)\s*(billion|million|B|M)\b',
         ],
         'guidance': [
-            r'guidance[:\s]+\$?([\d.]+)',
-            r'forecast[:\s]+\$?([\d.]+)',
+            r'guidance[:\s]+\$?(\d+(?:\.\d+)?)',
+            r'forecast[:\s]+\$?(\d+(?:\.\d+)?)',
         ]
     }
 
@@ -207,15 +207,10 @@ class SurpriseQuantificationAgent:
         Returns:
             Dictionary with surprise details
         """
-        if expected == 0:
-            return {
-                'surprise_raw': 0,
-                'surprise_normalized': 0,
-                'magnitude': 'none'
-            }
-
         surprise_raw = actual - expected
-        surprise_pct = (surprise_raw / abs(expected)) * 100
+        # Only the percentage is undefined for a break-even consensus; the
+        # surprise itself is still real.
+        surprise_pct = (surprise_raw / abs(expected)) * 100 if expected != 0 else None
 
         # Normalize by historical std
         std = self.HISTORICAL_STD.get(metric_name, 0.1)
@@ -515,7 +510,7 @@ class SurpriseQuantificationAgent:
 
             return {
                 'total_surprises': total_surprises,
-                'by_metric': {metric: count for metric, count in by_metric},
+                'by_metric': dict(by_metric),
                 'avg_surprise_magnitude': float(avg_surprise) if avg_surprise else 0.0,
                 'top_surprises': [
                     {

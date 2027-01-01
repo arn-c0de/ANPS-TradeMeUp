@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from src.models.database import get_scoped_session
 from src.models.processed_news import ProcessedNews
 from src.models.raw_news import RawNews
-from src.services.llm_service import llm_service, truncate_for_prompt
+from src.services.llm_service import llm_service, map_llm_calls, truncate_for_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -64,10 +64,7 @@ class ContentUnderstandingAgent:
 
     def _get_fallback_prompt(self) -> str:
         """Fallback prompt if file not found."""
-        return """You are a financial news analyst. Analyze the following article:
-
-Title: {title}
-Content: {content}
+        return """You are a financial news analyst. Analyze the article at the end.
 
 Provide analysis in JSON format:
 {{
@@ -83,13 +80,17 @@ Provide analysis in JSON format:
 Event types: earnings, m_and_a, regulation, macro, crisis, product, personnel, legal, guidance, other
 Sentiment: -1 (negative) to +1 (positive)
 
+Title: {title}
+Content: {content}
+
 Respond ONLY with JSON."""
 
     def process_batch(self, limit: int = 30) -> dict:
         """
         Process batch of unprocessed articles with optimized database operations.
 
-        PERFORMANCE: Single transaction for entire batch (30x faster)
+        PERFORMANCE: LLM calls run in parallel with no transaction open, then
+        everything is stored in a single transaction
         SAFETY: Isolated session with automatic cleanup
         STABILITY: Continues processing even if individual items fail
 
@@ -99,57 +100,47 @@ Respond ONLY with JSON."""
         Returns:
             Statistics dictionary
         """
-        # Use scoped session for isolation
+        stats = {
+            'processed': 0,
+            'errors': 0,
+            'by_event_type': {}
+        }
+
         with get_scoped_session() as db:
-            # Find high-quality articles without NLP processing
             articles = self._find_unprocessed_articles(db, limit)
+            db.expunge_all()  # keep the loaded articles usable after the commit
 
-            stats = {
-                'processed': 0,
-                'errors': 0,
-                'by_event_type': {}
-            }
-
-            if not articles:
-                logger.info("No articles to process")
-                return stats
-
-            logger.info(f"Processing batch of {len(articles)} articles for content understanding")
-
-            processed_items = []
-
-            # Process all articles WITHOUT committing
-            for article in articles:
-                try:
-                    # Analyze article (may call LLM)
-                    processed = self._process_article_no_commit(db, article)
-
-                    if processed:
-                        processed_items.append(processed)
-                        stats['processed'] += 1
-
-                        # Count by event type
-                        event_type = processed.event_type or 'unknown'
-                        stats['by_event_type'][event_type] = \
-                            stats['by_event_type'].get(event_type, 0) + 1
-
-                except Exception as e:
-                    # Log error but CONTINUE processing other articles
-                    logger.error(f"Error processing article {article.news_id}: {e}")
-                    stats['errors'] += 1
-                    continue
-
-            # ✅ CRITICAL: Bulk save all processed items
-            # This is MUCH faster than individual adds
-            if processed_items:
-                db.bulk_save_objects(processed_items)
-                logger.info(f"Bulk saved {len(processed_items)} items")
-
-            # ✅ SINGLE COMMIT for entire batch
-            # (Happens automatically in context manager on success)
-
-            logger.info(f"Content understanding complete. Stats: {stats}")
+        if not articles:
+            logger.info("No articles to process")
             return stats
+
+        logger.info(f"Processing batch of {len(articles)} articles for content understanding")
+
+        results = map_llm_calls(self._analyze_article, articles, self.llm.concurrency)
+
+        analyzed = []
+        for article, analysis in zip(articles, results, strict=True):
+            if isinstance(analysis, Exception):
+                logger.error(f"Error processing article {article.news_id}: {analysis}")
+                stats['errors'] += 1
+            else:
+                analyzed.append((article, analysis))
+
+        if not analyzed:
+            return stats
+
+        self._add_embeddings(analyzed)
+
+        with get_scoped_session() as db:
+            for article, analysis in analyzed:
+                db.merge(self._to_record(article, analysis))
+                stats['processed'] += 1
+                event_type = analysis.get('event_type') or 'unknown'
+                stats['by_event_type'][event_type] = \
+                    stats['by_event_type'].get(event_type, 0) + 1
+
+        logger.info(f"Content understanding complete. Stats: {stats}")
+        return stats
 
     def _find_unprocessed_articles(self, db: Session, limit: int) -> list[RawNews]:
         """
@@ -179,87 +170,49 @@ Respond ONLY with JSON."""
 
         return articles
 
-    def _process_article_no_commit(
-        self,
-        db: Session,
-        article: RawNews
-    ) -> ProcessedNews | None:
-        """
-        Process single article WITHOUT committing to database.
+    def _add_embeddings(self, analyzed: list[tuple[RawNews, dict]]) -> None:
+        """Embed all analyzed articles in one request and note the model used.
 
-        This allows batching multiple articles into a single transaction.
-
-        Args:
-            db: Database session
-            article: Article to process
-
-        Returns:
-            ProcessedNews object (not yet committed) or None on error
+        The analyses are already paid for, so a failure here only leaves them
+        without an embedding.
         """
         try:
-            # Call LLM for analysis
-            logger.debug(f"Analyzing article {article.news_id}")
-            analysis = self._analyze_article(db, article)
-
-            # Check if already exists
-            existing = db.scalar(select(ProcessedNews).where(
-                ProcessedNews.news_id == str(article.news_id)
-            ).limit(1))
-
-            if existing:
-                # Update existing record
-                existing.summary_short = analysis.get('summary_short')
-                existing.summary_medium = analysis.get('summary_medium')
-                existing.key_facts = analysis.get('key_facts', [])
-                existing.sentiment = analysis.get('sentiment', {})
-                existing.event_type = analysis.get('event_type')
-                existing.event_subtype = analysis.get('event_subtype')
-                existing.confidence = analysis.get('confidence', 0.0)
-                existing.embedding = analysis.get('embedding', [])
-                existing.llm_metadata = analysis.get('llm_metadata', {})
-                existing.processing_timestamp = datetime.now(UTC)
-
-                logger.info(
-                    f"Updated article {article.news_id}: "
-                    f"event_type={existing.event_type}, "
-                    f"sentiment={existing.sentiment.get('overall', 0):.2f}"
-                )
-
-                return existing
-            else:
-                # Create new record
-                processed = ProcessedNews(
-                    news_id=str(article.news_id),
-                    summary_short=analysis.get('summary_short'),
-                    summary_medium=analysis.get('summary_medium'),
-                    key_facts=analysis.get('key_facts', []),
-                    sentiment=analysis.get('sentiment', {}),
-                    event_type=analysis.get('event_type'),
-                    event_subtype=analysis.get('event_subtype'),
-                    confidence=analysis.get('confidence', 0.0),
-                    embedding=analysis.get('embedding', []),
-                    llm_metadata=analysis.get('llm_metadata', {}),
-                    processing_timestamp=datetime.now(UTC)
-                )
-
-                logger.info(
-                    f"Processed article {article.news_id}: "
-                    f"event_type={processed.event_type}, "
-                    f"sentiment={processed.sentiment.get('overall', 0):.2f}"
-                )
-
-                return processed
-
+            embeddings, model = self.llm.get_embeddings_with_model([
+                truncate_for_prompt(article.full_text or article.title, EMBEDDING_INPUT_TOKENS)
+                for article, _ in analyzed
+            ])
         except Exception as e:
-            logger.error(f"Error processing article {article.news_id}: {e}", exc_info=True)
-            return None
+            logger.error(f"Storing {len(analyzed)} articles without embeddings: {e}")
+            return
 
-    def _analyze_article(self, db: Session, article: RawNews) -> dict:
+        for (_, analysis), embedding in zip(analyzed, embeddings, strict=True):
+            analysis['embedding'] = embedding
+            # Recorded so mixed embedding spaces stay identifiable: the
+            # OpenAI and local models have different dimensions.
+            analysis['llm_metadata']['embedding_model'] = model
+
+    @staticmethod
+    def _to_record(article: RawNews, analysis: dict) -> ProcessedNews:
+        """Build the database row for one analysis."""
+        return ProcessedNews(
+            news_id=article.news_id,
+            summary_short=analysis.get('summary_short'),
+            summary_medium=analysis.get('summary_medium'),
+            key_facts=analysis.get('key_facts', []),
+            sentiment=analysis.get('sentiment', {}),
+            event_type=analysis.get('event_type'),
+            event_subtype=analysis.get('event_subtype'),
+            confidence=analysis.get('confidence', 0.0),
+            embedding=analysis.get('embedding', []),
+            llm_metadata=analysis.get('llm_metadata', {}),
+            processing_timestamp=datetime.now(UTC)
+        )
+
+    def _analyze_article(self, article: RawNews) -> dict:
         """
-        Analyze article using LLM.
+        Analyze article using LLM. Runs on a worker thread, without a database.
 
         Args:
-            db: Database session (for fetching related data if needed)
             article: Article to analyze
 
         Returns:
@@ -295,21 +248,11 @@ Respond ONLY with JSON."""
                 if 'sentiment' not in analysis:
                     analysis['sentiment'] = {'overall': 0.0, 'confidence': 0.0}
 
-            # Generate embedding
-            logger.debug(f"Generating embedding for article {article.news_id}")
-            embedding, embedding_model = self.llm.get_embedding_with_model(
-                truncate_for_prompt(article.full_text, EMBEDDING_INPUT_TOKENS)
-            )
-
             # Add metadata
-            analysis['embedding'] = embedding
             analysis['news_id'] = str(article.news_id)
             analysis['llm_metadata'] = {
                 'provider': self.llm.provider,
                 'model': self.llm.model,
-                # Recorded so mixed embedding spaces stay identifiable: the
-                # OpenAI and local models have different dimensions.
-                'embedding_model': embedding_model,
                 'temperature': 0.1,
                 'token_usage': call_usage,
                 'timestamp': datetime.now(UTC).isoformat()
@@ -323,14 +266,6 @@ Respond ONLY with JSON."""
             logger.warning(f"Creating fallback analysis for article {article.news_id}")
 
             # Return minimal valid analysis
-            embedding_model = None
-            try:
-                embedding, embedding_model = self.llm.get_embedding_with_model(
-                    truncate_for_prompt(article.full_text, EMBEDDING_INPUT_TOKENS)
-                )
-            except Exception:
-                embedding = []
-
             return {
                 'news_id': str(article.news_id),
                 'summary_short': article.title[:200],
@@ -340,11 +275,9 @@ Respond ONLY with JSON."""
                 'event_type': 'other',
                 'event_subtype': None,
                 'confidence': 0.0,
-                'embedding': embedding,
                 'llm_metadata': {
                     'provider': self.llm.provider,
                     'model': self.llm.model,
-                    'embedding_model': embedding_model,
                     'error': str(e),
                     'fallback': True,
                     'timestamp': datetime.now(UTC).isoformat()
@@ -384,6 +317,6 @@ Respond ONLY with JSON."""
 
             return {
                 'total_processed': total_processed,
-                'by_event_type': {et: count for et, count in by_event_type},
+                'by_event_type': dict(by_event_type),
                 'average_sentiment': float(avg_sentiment) if avg_sentiment else 0.0
             }

@@ -6,10 +6,18 @@ import numpy as np
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from src.models.predictions import Prediction, PredictionOutcome
-from src.utils.prediction_math import direction_was_correct, get_expected_return_pct
+from src.models.predictions import Prediction
+from src.services.outcome_queries import predictions_with_outcomes
+from src.utils.prediction_math import (
+    direction_was_correct,
+    get_expected_return_pct,
+    get_predicted_direction,
+)
 
 logger = logging.getLogger(__name__)
+
+# Position taken when following a predicted direction.
+DIRECTION_SIGN = {'up': 1, 'down': -1, 'flat': 0}
 
 
 class ModelPerformanceMonitor:
@@ -45,13 +53,11 @@ class ModelPerformanceMonitor:
         cutoff = datetime.now(UTC) - timedelta(days=lookback_days)
 
         # Fetch predictions with outcomes
-        predictions = self.db.scalars(select(Prediction).join(
-            PredictionOutcome,
-            Prediction.prediction_id == PredictionOutcome.prediction_id
-        ).where(
+        predictions = predictions_with_outcomes(
+            self.db,
             Prediction.model_version == model_version,
-            Prediction.created_at >= cutoff
-        )).all()
+            Prediction.created_at >= cutoff,
+        )
 
         if len(predictions) < 5:
             return {
@@ -64,14 +70,11 @@ class ModelPerformanceMonitor:
         returns = []
         squared_errors = []
 
-        outcomes = self._outcomes_by_prediction(predictions)
-
         for pred in predictions:
-            outcome = outcomes.get(pred.prediction_id)
-            if not outcome or outcome.actual_return is None:
+            if pred.actual_return is None:
                 continue
 
-            actual_return = outcome.actual_return
+            actual_return = pred.actual_return
 
             if direction_was_correct(pred, actual_return):
                 correct_predictions += 1
@@ -79,7 +82,9 @@ class ModelPerformanceMonitor:
             # Return prediction error, both sides in percent
             predicted_return = get_expected_return_pct(pred)
             squared_errors.append((predicted_return - actual_return) ** 2)
-            returns.append(actual_return)
+            # Return of following the call: a correct "down" earns the decline,
+            # and "flat" takes no position.
+            returns.append(actual_return * DIRECTION_SIGN.get(get_predicted_direction(pred), 0))
 
         # Divide by the number actually scored. Using len(predictions) counted
         # every prediction still lacking an outcome as a miss, biasing accuracy
@@ -134,11 +139,14 @@ class ModelPerformanceMonitor:
         # Compare metrics
         accuracy_drop = historical_metrics['accuracy'] - recent_metrics['accuracy']
         rmse_increase = recent_metrics['rmse'] - historical_metrics['rmse']
+        # RMSE is in percentage points, so "5% worse" has to be relative.
+        historical_rmse = historical_metrics['rmse']
+        rmse_increase_ratio = rmse_increase / historical_rmse if historical_rmse > 0 else 0.0
 
         # Thresholds for degradation
-        degradation_detected = (
+        degradation_detected = bool(
             accuracy_drop > 0.1 or  # >10% accuracy drop
-            rmse_increase > 0.05    # >5% RMSE increase
+            rmse_increase_ratio > 0.05    # >5% RMSE increase
         )
 
         return {
@@ -192,29 +200,25 @@ class ModelPerformanceMonitor:
         by_horizon = {}
 
         for horizon in horizons:
-            predictions = self.db.scalars(select(Prediction).join(
-                PredictionOutcome,
-                Prediction.prediction_id == PredictionOutcome.prediction_id
-            ).where(
+            predictions = predictions_with_outcomes(
+                self.db,
                 Prediction.model_version == model_version,
-                Prediction.horizon == horizon
-            ).limit(100)).all()
+                Prediction.horizon == horizon,
+                limit=100,
+            )
 
             if len(predictions) < 5:
                 by_horizon[horizon] = {'error': 'insufficient_data'}
                 continue
 
-            outcomes = self._outcomes_by_prediction(predictions)
-
             scored = 0
             correct = 0
             for pred in predictions:
-                outcome = outcomes.get(pred.prediction_id)
-                if not outcome or outcome.actual_return is None:
+                if pred.actual_return is None:
                     continue
 
                 scored += 1
-                if direction_was_correct(pred, outcome.actual_return):
+                if direction_was_correct(pred, pred.actual_return):
                     correct += 1
 
             by_horizon[horizon] = {
@@ -226,21 +230,6 @@ class ModelPerformanceMonitor:
             }
 
         return by_horizon
-
-    def _outcomes_by_prediction(self, predictions: list[Prediction]) -> dict:
-        """Fetch all outcomes for ``predictions`` in a single query.
-
-        Looking each outcome up inside the loop issued one query per
-        prediction, on top of the join that already selected them.
-        """
-        if not predictions:
-            return {}
-
-        prediction_ids = [pred.prediction_id for pred in predictions]
-        rows = self.db.scalars(select(PredictionOutcome).where(
-            PredictionOutcome.prediction_id.in_(prediction_ids)
-        )).all()
-        return {row.prediction_id: row for row in rows}
 
     def process_batch(self, limit: int = 5) -> dict:
         """

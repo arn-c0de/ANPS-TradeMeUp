@@ -8,10 +8,12 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from scripts.backfill_all_agents import PHASES
 from src.agents.entity_mapping_agent import EntityMappingAgent
 from src.agents.impact_scoring_agent import ImpactScoringAgent
 from src.agents.prediction_agent import PredictionAgent
 from src.agents.surprise_quantification_agent import SurpriseQuantificationAgent
+from src.models.database import SessionLocal
 from src.utils.activity_logger import activity_logger
 from src.utils.script_logging import configure_script_logging
 
@@ -19,8 +21,11 @@ configure_script_logging()
 logger = logging.getLogger(__name__)
 
 
-def backfill_phase(agent, phase_name: str, batch_size: int = 100):
+def backfill_phase(agent, phase_key: str, phase_name: str, batch_size: int = 100):
     """Run backfill for a single phase"""
+    count_pending = next(p.count_pending for p in PHASES if p.key == phase_key)
+    with SessionLocal() as db:
+        pending = count_pending(db)
     logger.info("\n" + "="*70)
     logger.info(f"📦 PHASE: {phase_name.upper()}")
     logger.info("="*70)
@@ -57,6 +62,15 @@ def backfill_phase(agent, phase_name: str, batch_size: int = 100):
                 logger.info(f"\n✅ {phase_name} complete! No more items to process.")
                 break
 
+            # Some items never yield a record (an article without a surprise, say)
+            # and would come back in every batch.
+            previous = pending
+            with SessionLocal() as db:
+                pending = count_pending(db)
+            if pending == 0 or pending >= previous:
+                logger.info(f"\n✅ {phase_name} complete. {pending} items without a result.")
+                break
+
             # Safety: max 100 batches to prevent infinite loops
             if batch_num >= 100:
                 logger.warning("⚠️ Reached max batches (100), stopping to prevent runaway")
@@ -66,7 +80,7 @@ def backfill_phase(agent, phase_name: str, batch_size: int = 100):
 
         except Exception as e:
             logger.error(f"❌ Error in batch #{batch_num}: {e}", exc_info=True)
-            activity_logger.log_activity(f"{phase_name} batch #{batch_num} failed: {str(e)}", "ERROR")
+            activity_logger.log_activity(f"{phase_name} batch #{batch_num} failed: {e!s}", "ERROR")
             break
 
     duration = (datetime.now() - start_time).total_seconds()
@@ -93,28 +107,28 @@ def run_full_backfill(batch_size: int = 100):
     logger.info("# PHASE 1/4: Entity Mappings")
     logger.info("#"*70)
     entity_agent = EntityMappingAgent()
-    stats['entity_mappings'] = backfill_phase(entity_agent, "Entity Mapping", batch_size)
+    stats['entity_mappings'] = backfill_phase(entity_agent, "entities", "Entity Mapping", batch_size)
 
-    # Phase 2: Impact Scores
+    # Phase 2: Surprise Scores (only for earnings/guidance)
     logger.info("\n" + "#"*70)
-    logger.info("# PHASE 2/4: Impact Scores")
-    logger.info("#"*70)
-    impact_agent = ImpactScoringAgent()
-    stats['impact_scores'] = backfill_phase(impact_agent, "Impact Scoring", batch_size)
-
-    # Phase 3: Surprise Scores (only for earnings/guidance)
-    logger.info("\n" + "#"*70)
-    logger.info("# PHASE 3/4: Surprise Scores")
+    logger.info("# PHASE 2/4: Surprise Scores")
     logger.info("#"*70)
     surprise_agent = SurpriseQuantificationAgent()
-    stats['surprise_scores'] = backfill_phase(surprise_agent, "Surprise Quantification", batch_size)
+    stats['surprise_scores'] = backfill_phase(surprise_agent, "surprises", "Surprise Quantification", batch_size)
+
+    # Phase 3: Impact Scores (read the surprise scores)
+    logger.info("\n" + "#"*70)
+    logger.info("# PHASE 3/4: Impact Scores")
+    logger.info("#"*70)
+    impact_agent = ImpactScoringAgent()
+    stats['impact_scores'] = backfill_phase(impact_agent, "impact", "Impact Scoring", batch_size)
 
     # Phase 4: Predictions
     logger.info("\n" + "#"*70)
     logger.info("# PHASE 4/4: Predictions")
     logger.info("#"*70)
     prediction_agent = PredictionAgent()
-    stats['predictions'] = backfill_phase(prediction_agent, "Prediction Generation", batch_size)
+    stats['predictions'] = backfill_phase(prediction_agent, "predictions", "Prediction Generation", batch_size)
 
     # Final summary
     duration = (datetime.now() - start_time).total_seconds()

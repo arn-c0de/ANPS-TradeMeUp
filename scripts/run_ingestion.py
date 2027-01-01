@@ -1,4 +1,8 @@
-"""Script to manually run the ingestion agent."""
+"""Run a single agent by hand; without --agent the ingestion agent.
+
+The numbers match the "Single Agent" menu in scripts/runtime/run_pipeline.sh.
+"""
+import argparse
 import sys
 from pathlib import Path
 
@@ -8,7 +12,14 @@ sys.path.insert(0, str(project_root))
 
 import logging
 
+from src.agents.content_understanding_agent import ContentUnderstandingAgent
+from src.agents.data_quality_agent import DataQualityAgent
+from src.agents.entity_mapping_agent import EntityMappingAgent
+from src.agents.impact_scoring_agent import ImpactScoringAgent
 from src.agents.ingestion_agent import IngestionAgent
+from src.agents.prediction_agent import PredictionAgent
+from src.agents.regime_detection_agent import RegimeDetectionAgent
+from src.agents.surprise_quantification_agent import SurpriseQuantificationAgent
 from src.config.settings import settings
 from src.models.database import SessionLocal
 from src.utils.script_logging import configure_script_logging
@@ -17,7 +28,29 @@ configure_script_logging()
 logger = logging.getLogger(__name__)
 
 
-def main():
+INGESTION = 1
+BATCH_AGENTS = {
+    2: DataQualityAgent,
+    3: ContentUnderstandingAgent,
+    4: EntityMappingAgent,
+    5: ImpactScoringAgent,
+    6: SurpriseQuantificationAgent,
+    7: RegimeDetectionAgent,
+    8: PredictionAgent,
+}
+
+
+def run_agent(number: int):
+    """Run one batch of the chosen agent."""
+    if number == INGESTION:
+        run_ingestion()
+        return
+    agent_class = BATCH_AGENTS[number]
+    logger.info(f"Running {agent_class.__name__}...")
+    logger.info(f"Result: {agent_class().process_batch()}")
+
+
+def run_ingestion():
     """Run the ingestion agent."""
     logger.info("Starting ingestion agent...")
 
@@ -51,4 +84,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="Run a single agent once")
+    parser.add_argument('--agent', type=int, default=INGESTION, choices=[INGESTION, *BATCH_AGENTS],
+                        help='Agent number from the "Single Agent" menu (default: 1, ingestion)')
+    run_agent(parser.parse_args().agent)

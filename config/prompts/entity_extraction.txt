@@ -1,35 +1,17 @@
-You are a financial entity extraction specialist. Extract companies, sectors, and people mentioned in this news article.
+You are a financial entity extraction specialist. Extract the companies and sectors mentioned in the news article at the end.
 
-Article Title: {title}
-Article Content: {content}
-
-Please identify and extract entities in JSON format:
+Return a JSON object with exactly this shape. The angle brackets describe what
+each field must contain - replace them with values from THIS article.
 
 {{
   "entities": [
     {{
-      "text": "Apple Inc.",
-      "type": "company",
-      "ticker": "AAPL",
-      "confidence": 0.98,
-      "exposure_type": "direct",
-      "mention_count": 5
-    }},
-    {{
-      "text": "Technology Sector",
-      "type": "sector",
-      "ticker": "TECH",
-      "confidence": 0.90,
-      "exposure_type": "indirect",
-      "mention_count": 2
-    }},
-    {{
-      "text": "Tim Cook",
-      "type": "person",
-      "role": "CEO",
-      "company": "AAPL",
-      "confidence": 0.95,
-      "mention_count": 3
+      "text": "<name as written in the article>",
+      "type": "<company or sector>",
+      "ticker": "<stock ticker symbol, or null if unknown>",
+      "confidence": <how clearly the article names it, 0.0-1.0>,
+      "exposure_type": "<direct, indirect or supply_chain>",
+      "mention_count": <number of mentions>
     }}
   ]
 }}
@@ -37,27 +19,21 @@ Please identify and extract entities in JSON format:
 Entity Types:
 - company: Public companies that can be traded (provide ticker if known)
 - sector: Industry sectors (Technology, Finance, Healthcare, etc.)
-- person: Executives, analysts, officials
-- location: Countries, cities, regions (if relevant to markets)
 
 Exposure Types:
 - direct: Company explicitly discussed as the main subject
 - indirect: Sector or related companies affected
 - supply_chain: Supply chain relationships
 
-⚠️ IMPORTANT - DO NOT EXTRACT:
-- Analyst firms mentioned as the source (e.g., "Oppenheimer", "Wells Fargo Securities", "RBC Capital", "TD Cowen")
-- Investment banks mentioned as analysts (e.g., "JPMorgan Securities", "Goldman Sachs Research")
+DO NOT EXTRACT:
+- People and places
+- Analyst firms and investment banks mentioned as analysts or sources (e.g., "Oppenheimer", "RBC Capital", "JPMorgan Securities", "Goldman Sachs Research")
 - Companies that cannot be traded publicly (private companies, non-profits, government agencies)
-- Only extract companies that are the SUBJECT of the news, not those mentioned as analysts or news sources
+Only extract companies that are the SUBJECT of the news.
 
-Instructions:
-1. Extract all relevant TRADEABLE entities mentioned in the article
-2. Provide stock ticker symbols when available (US markets: AAPL, MSFT, etc.)
-3. Count how many times each entity is mentioned
-4. Classify exposure type (direct/indirect/supply_chain)
-5. Assign confidence based on clarity of mention
-6. SKIP analyst firms and investment banks mentioned as analysts/sources
+If the article names no tradeable company or sector, return {{"entities": []}}.
+
+Article Title: {title}
+Article Content: {content}
 
 Respond ONLY with the JSON object, no additional text.
-

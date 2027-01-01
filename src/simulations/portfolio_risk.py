@@ -234,6 +234,7 @@ class PortfolioRiskCalculator:
 
         Returns dict mapping sector -> percentage of total exposure
         """
+        metadata_by_entity = dict(db.execute(select(Entity.entity_id, Entity.metadata_)).all())
         sector_exposure: dict[str, float] = {}
         total_exposure = 0.0
 
@@ -242,11 +243,11 @@ class PortfolioRiskCalculator:
                 continue
 
             # Get entity to determine sector
-            entity = db.scalar(select(Entity).where(Entity.entity_id == sim.entity_id).limit(1))
-            if not entity:
+            if sim.entity_id not in metadata_by_entity:
                 continue
 
-            sector = entity.metadata_.get("sector", "Unknown") if entity.metadata_ else "Unknown"
+            # The key is usually present but null when no sector was extracted
+            sector = (metadata_by_entity[sim.entity_id] or {}).get("sector") or "Unknown"
 
             # Primary: Get position value from simulation_metadata (most accurate)
             metadata = sim.simulation_metadata or {}

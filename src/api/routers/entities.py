@@ -26,7 +26,7 @@ class EntityResponse(BaseModel):
 @router.get("/", response_model=list[EntityResponse])
 def list_entities(
     entity_type: str = Query(None, description="Filter by type (company, sector, etc.)"),
-    limit: int = Query(100, le=500, description="Maximum results"),
+    limit: int = Query(100, ge=1, le=500, description="Maximum results"),
     db: Session = Depends(get_db)
 ):
     """
@@ -114,7 +114,7 @@ def get_entity_statistics(db: Session = Depends(get_db)):
 
     return {
         "total_entities": total,
-        "by_type": {et: count for et, count in by_type},
+        "by_type": dict(by_type),
         "top_mentioned": [
             {"entity_id": eid, "name": name, "mentions": mentions}
             for eid, name, mentions in top_entities

@@ -32,7 +32,7 @@ configure_script_logging()
 logger = logging.getLogger(__name__)
 
 
-def backfill_prediction_outcomes(db: Session, limit: int = None) -> dict:
+def backfill_prediction_outcomes(db: Session, limit: int | None = None) -> dict:
     """
     Calculate and save performance for predictions without outcomes.
 
@@ -94,13 +94,13 @@ def backfill_prediction_outcomes(db: Session, limit: int = None) -> dict:
             performance = performance_service.get_prediction_performance(pred, entity)
 
             if performance:
-                # Save to database
-                performance_service.save_prediction_performance(
+                # Commits on success, rolls back and returns False on failure
+                if not performance_service.save_prediction_performance(
                     pred.prediction_id,
                     performance,
                     db
-                )
-                db.commit()
+                ):
+                    raise RuntimeError("outcome could not be saved")
 
                 total_return = performance.get('total_return_pct', 0)
                 is_correct = performance.get('is_correct', False)
@@ -113,6 +113,7 @@ def backfill_prediction_outcomes(db: Session, limit: int = None) -> dict:
             processed += 1
 
         except Exception as e:
+            db.rollback()
             logger.error(f"❌ Error processing prediction {pred.prediction_id}: {e}")
             errors += 1
             processed += 1
@@ -134,7 +135,7 @@ def backfill_prediction_outcomes(db: Session, limit: int = None) -> dict:
     return stats
 
 
-def backfill_simulations(db: Session, limit: int = None) -> dict:
+def backfill_simulations(db: Session, limit: int | None = None) -> dict:
     """
     Create simulations for predictions without simulations.
 
@@ -210,6 +211,7 @@ def backfill_simulations(db: Session, limit: int = None) -> dict:
             processed += 1
 
         except Exception as e:
+            db.rollback()
             logger.error(f"❌ Error creating simulation for {pred.prediction_id}: {e}")
             errors += 1
             processed += 1

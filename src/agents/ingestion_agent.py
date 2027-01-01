@@ -2,15 +2,18 @@
 import hashlib
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from time import sleep
+from time import monotonic, sleep
+from urllib.parse import urlsplit
 
 import feedparser
+import httpx
 import requests
 from bs4 import BeautifulSoup
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -18,13 +21,68 @@ from src.config.settings import VERSION
 from src.models.database import utc_now
 from src.models.raw_news import RawNews
 from src.utils.activity_logger import activity_logger
+from src.utils.urls import public_web_link
 
 logger = logging.getLogger(__name__)
+# RSS hosts contacted at the same time
+MAX_PARALLEL_HOSTS = 6
+MAX_FEED_BYTES = 4 * 1024 * 1024
+MAX_FEED_REDIRECTS = 3
+FEED_TIMEOUT_SECONDS = 15
+USER_AGENT = f"ANPS-TradeMeUp/{VERSION} (Educational Research)"
+
 PLACEHOLDER_API_KEYS = {
     "your_news_api_key_here",
     "your_alpha_vantage_key_here",
     "changeme",
 }
+
+
+def _feed_url(url: str) -> httpx.URL:
+    if not public_web_link(url):
+        raise ValueError("Invalid RSS feed URL")
+    parsed = httpx.URL(url)
+    if not parsed.host:
+        raise ValueError("RSS feed URL has no host")
+    return parsed
+
+
+def _fetch_feed(feed_url: str):
+    """Fetch bounded RSS content without following redirects to another origin."""
+    url = _feed_url(feed_url)
+    deadline = monotonic() + FEED_TIMEOUT_SECONDS
+    headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity"}
+    with httpx.Client(headers=headers, follow_redirects=False) as client:
+        for _ in range(MAX_FEED_REDIRECTS + 1):
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TimeoutError("RSS request timed out")
+            with client.stream("GET", url, timeout=min(remaining, 5)) as response:
+                if response.has_redirect_location:
+                    target = _feed_url(str(url.join(response.headers["location"])))
+                    # Permit an upgrade from the default HTTP port to HTTPS on the same host.
+                    upgrade = url.scheme == "http" and target.scheme == "https" and url.port is target.port is None
+                    if target.host != url.host or (
+                        (target.scheme, target.port) != (url.scheme, url.port) and not upgrade
+                    ):
+                        raise ValueError("RSS feed redirected to a different origin")
+                    url = target
+                    continue
+                response.raise_for_status()
+                if response.headers.get("content-encoding", "identity").lower() != "identity":
+                    raise ValueError("RSS feed returned an unsupported content encoding")
+                body = bytearray()
+                for chunk in response.iter_raw():
+                    if monotonic() >= deadline:
+                        raise TimeoutError("RSS response timed out")
+                    if len(body) + len(chunk) > MAX_FEED_BYTES:
+                        raise ValueError("RSS response exceeded the size limit")
+                    body.extend(chunk)
+                return feedparser.parse(bytes(body), response_headers={
+                    "content-location": str(url),
+                    "content-type": response.headers.get("content-type", ""),
+                })
+    raise ValueError("RSS feed exceeded the redirect limit")
 
 
 @dataclass
@@ -51,7 +109,7 @@ class IngestionAgent:
     - Store raw articles in database
     """
 
-    def __init__(self, db: Session, rate_limit_delay: float = 0.5, feeds_config: str = None):
+    def __init__(self, db: Session, rate_limit_delay: float = 0.5, feeds_config: str | None = None):
         """
         Initialize the ingestion agent.
 
@@ -63,14 +121,12 @@ class IngestionAgent:
         self.db = db
         self.rate_limit_delay = rate_limit_delay
         self.session = requests.Session()
-        self.session.headers.update({
-            'User-Agent': f'ANPS-TradeMeUp/{VERSION} (Educational Research)'
-        })
+        self.session.headers.update({"User-Agent": USER_AGENT})
 
         # Load RSS feeds from JSON config
         self.RSS_FEEDS = self._load_rss_feeds(feeds_config)
 
-    def _load_rss_feeds(self, config_path: str = None) -> list[dict]:
+    def _load_rss_feeds(self, config_path: str | None = None) -> list[dict]:
         """Load RSS feeds from JSON configuration file."""
         if config_path is None:
             # Default path
@@ -105,7 +161,7 @@ class IngestionAgent:
             },
             {
                 "name": "MarketWatch",
-                "url": "http://feeds.marketwatch.com/marketwatch/topstories/",
+                "url": "https://feeds.marketwatch.com/marketwatch/topstories/",
                 "category": "markets",
                 "enabled": True
             }
@@ -130,7 +186,7 @@ class IngestionAgent:
 
         try:
             logger.info(f"Fetching RSS feed: {source_name}")
-            feed = feedparser.parse(feed_url)
+            feed = _fetch_feed(feed_url)
 
             for entry in feed.entries:
                 try:
@@ -141,15 +197,14 @@ class IngestionAgent:
 
                     # Extract URL
                     url = entry.get('link', '').strip()
-                    if not url:
+                    if not public_web_link(url):
                         continue
 
                     # Extract published date
-                    published_at = None
-                    if hasattr(entry, 'published_parsed'):
-                        published_at = datetime(*entry.published_parsed[:6], tzinfo=UTC)
-                    else:
-                        published_at = utc_now()
+                    # feedparser sets published_parsed to None for a date it
+                    # cannot parse, so the attribute existing is not enough.
+                    published = entry.get('published_parsed')
+                    published_at = datetime(*published[:6], tzinfo=UTC) if published else utc_now()
 
                     # Extract text (summary or description)
                     full_text = entry.get('summary', entry.get('description', ''))
@@ -179,13 +234,13 @@ class IngestionAgent:
                     articles.append(article)
 
                 except Exception as e:
-                    logger.error(f"Error parsing entry from {source_name}: {e}")
+                    logger.error("Error parsing entry from %s (%s)", source_name, type(e).__name__)
                     continue
 
             logger.info(f"Extracted {len(articles)} articles from {source_name}")
 
         except Exception as e:
-            logger.error(f"Error fetching RSS feed {source_name}: {e}")
+            logger.error("Error fetching RSS feed %s (%s)", source_name, type(e).__name__)
 
         return articles
 
@@ -215,7 +270,7 @@ class IngestionAgent:
                 content_hash=content_hash,
                 author=article.author,
                 language=article.language,
-                metadata=article.metadata
+                metadata_=article.metadata
             )
 
             # Save to database
@@ -237,6 +292,60 @@ class IngestionAgent:
             logger.error(f"Error saving article: {e}")
             return None
 
+    def _save_articles(self, articles: list[NewsArticle]) -> int:
+        """Save articles and return how many were new.
+
+        Feeds mostly repeat what is already stored. Those articles are filtered
+        out with one query; attempting the insert cost a failed transaction each.
+        """
+        if not articles:
+            return 0
+
+        hashes = {self._calculate_content_hash(article.full_text) for article in articles}
+        known_urls, known_hashes = set(), set()
+        for url, content_hash in self.db.execute(select(RawNews.url, RawNews.content_hash).where(
+            or_(
+                RawNews.url.in_({article.url for article in articles}),
+                RawNews.content_hash.in_(hashes),
+            )
+        )):
+            known_urls.add(url)
+            known_hashes.add(content_hash)
+
+        fresh = [
+            article for article in articles
+            if article.url not in known_urls
+            and self._calculate_content_hash(article.full_text) not in known_hashes
+        ]
+        if len(fresh) < len(articles):
+            logger.info(f"Skipped {len(articles) - len(fresh)} articles already in DB")
+        # _save_article still handles duplicates within this batch
+        return sum(1 for article in fresh if self._save_article(article))
+
+    def _fetch_feeds(self, feeds: list[dict]) -> list[list[NewsArticle]]:
+        """Download feeds concurrently; results are in the order of ``feeds``.
+
+        Feeds on the same host are still fetched one after the other with the
+        rate limit delay in between, so no server sees more load than before.
+        """
+        by_host: dict[str, list[int]] = {}
+        for index, feed in enumerate(feeds):
+            by_host.setdefault(urlsplit(feed['url']).netloc, []).append(index)
+
+        results: list[list[NewsArticle]] = [[] for _ in feeds]
+
+        def fetch_host(indices: list[int]) -> None:
+            for position, index in enumerate(indices):
+                if position:
+                    sleep(self.rate_limit_delay)
+                results[index] = self._parse_rss_feed(feeds[index]['url'], feeds[index]['name'])
+
+        if by_host:
+            with ThreadPoolExecutor(max_workers=min(MAX_PARALLEL_HOSTS, len(by_host))) as pool:
+                # list() re-raises whatever a worker raised
+                list(pool.map(fetch_host, by_host.values()))
+        return results
+
     def fetch_all_rss_feeds(self) -> dict[str, int]:
         """
         Fetch news from all configured RSS feeds.
@@ -246,25 +355,17 @@ class IngestionAgent:
         """
         results = {}
 
-        for feed_config in self.RSS_FEEDS:
+        # Only the downloads run in threads: the database session is not thread-safe
+        for feed_config, articles in zip(
+            self.RSS_FEEDS, self._fetch_feeds(self.RSS_FEEDS), strict=True
+        ):
             source_name = feed_config['name']
-            feed_url = feed_config['url']
-
-            # Fetch articles
-            articles = self._parse_rss_feed(feed_url, source_name)
 
             # Save articles
-            saved_count = 0
-            for article in articles:
-                article_id = self._save_article(article)
-                if article_id:
-                    saved_count += 1
+            saved_count = self._save_articles(articles)
 
             results[source_name] = saved_count
             logger.info(f"{source_name}: {saved_count} new articles saved (from {len(articles)} fetched)")
-
-            # Rate limiting
-            sleep(self.rate_limit_delay)
 
         total_new = sum(results.values())
         logger.info(f"Ingestion complete. Total NEW articles: {total_new}, Results by source: {results}")
@@ -290,49 +391,57 @@ class IngestionAgent:
         url = "https://newsapi.org/v2/everything"
         params = {
             'q': query,
-            'apiKey': normalized_api_key,
             'language': 'en',
             'sortBy': 'publishedAt',
             'pageSize': 50
         }
 
         try:
-            response = self.session.get(url, params=params)
+            response = self.session.get(
+                url, params=params, headers={"X-Api-Key": normalized_api_key},
+                timeout=30, allow_redirects=False,
+            )
             response.raise_for_status()
             data = response.json()
 
             articles = []
             for item in data.get('articles', []):
-                article = NewsArticle(
-                    source=f"NewsAPI: {item.get('source', {}).get('name', 'Unknown')}",
-                    title=item.get('title', ''),
-                    full_text=item.get('description', '') + "\n\n" + item.get('content', ''),
-                    url=item.get('url', ''),
-                    published_at=datetime.fromisoformat(
-                        item.get('publishedAt', '').replace('Z', '+00:00')
-                    ),
+                # News API sends null for missing fields, which defeats
+                # dict.get() defaults. One bad item must not lose the batch.
+                title, article_url = item.get('title'), item.get('url')
+                if not title or not article_url:
+                    continue
+                try:
+                    published_at = datetime.fromisoformat(item.get('publishedAt') or '')
+                except ValueError:
+                    published_at = utc_now()
+
+                body = "\n\n".join(
+                    part for part in (item.get('description'), item.get('content')) if part
+                )
+                articles.append(NewsArticle(
+                    source=f"NewsAPI: {(item.get('source') or {}).get('name') or 'Unknown'}",
+                    title=title,
+                    full_text=body or title,
+                    url=article_url,
+                    published_at=published_at,
                     author=item.get('author'),
                     metadata={'image_url': item.get('urlToImage')}
-                )
-                articles.append(article)
+                ))
 
-            # Save articles
-            saved_count = 0
-            for article in articles:
-                article_id = self._save_article(article)
-                if article_id:
-                    saved_count += 1
+            saved_count = self._save_articles(articles)
 
             logger.info(f"Saved {saved_count} articles from News API")
             return saved_count
 
         except Exception as e:
-            logger.error(f"Error fetching from News API: {e}")
+            logger.error("Error fetching from News API (%s)", type(e).__name__)
             return 0
 
     def process_batch(self, limit: int = 50) -> dict:
         """Process batch of RSS feeds and save articles."""
         total_saved = 0
+        feeds_processed = 0
 
         for feed_config in self.RSS_FEEDS:
             try:
@@ -342,6 +451,7 @@ class IngestionAgent:
                 )
                 saved = self._save_articles(articles)
                 total_saved += saved
+                feeds_processed += 1
 
                 if total_saved >= limit:
                     break
@@ -353,9 +463,9 @@ class IngestionAgent:
                 continue
 
         return {
-            'success': True,
+            'success': feeds_processed > 0 or not self.RSS_FEEDS,
             'articles_saved': total_saved,
-            'feeds_processed': len(self.RSS_FEEDS)
+            'feeds_processed': feeds_processed
         }
 
     def get_statistics(self) -> dict:
@@ -378,6 +488,6 @@ class IngestionAgent:
 
         return {
             'total_articles': total_articles,
-            'by_source': {source: count for source, count in by_source},
+            'by_source': dict(by_source),
             'last_24_hours': recent_count
         }

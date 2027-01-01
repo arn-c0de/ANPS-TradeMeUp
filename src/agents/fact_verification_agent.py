@@ -3,11 +3,11 @@ import logging
 from datetime import UTC, datetime
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from src.models.analysis import FactVerification
 from src.models.processed_news import ProcessedNews
-from src.services.llm_service import llm_service
+from src.services.llm_service import llm_service, map_llm_calls
 
 logger = logging.getLogger(__name__)
 
@@ -59,8 +59,6 @@ class FactVerificationAgent:
         Returns:
             FactVerification object (not yet committed)
         """
-        from sqlalchemy.orm import joinedload
-
         # Fetch processed article with news relationship loaded
         article = db.scalar(select(ProcessedNews).options(
             joinedload(ProcessedNews.news)
@@ -70,6 +68,12 @@ class FactVerificationAgent:
 
         if not article:
             raise ValueError(f"Processed article {news_id} not found")
+
+        return self._verify(article)
+
+    def _verify(self, article: ProcessedNews) -> FactVerification:
+        """Verify a loaded article. Needs no database, so it can run on a worker thread."""
+        news_id = str(article.news_id)
 
         # An article with no extracted claims gives the model nothing to check.
         # Sending it anyway spent a full call to have claims invented or an
@@ -133,7 +137,7 @@ class FactVerificationAgent:
                 credibility_score=0.7,  # Neutral default
                 verification_method='fallback',
                 verified_at=datetime.now(UTC),
-                verification_notes=f"Verification failed: {str(e)}"
+                verification_notes=f"Verification failed: {e!s}"
             )
             return verification
 
@@ -168,17 +172,7 @@ class FactVerificationAgent:
         if hasattr(article, 'news') and article.news:
             article_title = article.news.title
 
-        prompt = f"""Verify the factual accuracy of claims in this financial news article:
-
-Article Title: {article_title}
-
-Key Facts Claimed:
-{facts_text}
-
-Event Type: {article.event_type}
-Sentiment: {article.sentiment}
-
-Please analyze and verify these facts. Provide your response in JSON format:
+        prompt = f"""Verify the factual accuracy of the claims in the financial news article at the end. Provide your response in JSON format:
 
 {{
   "claims_verified": [
@@ -206,6 +200,14 @@ Verification Criteria:
 3. Specificity - Are claims specific or vague?
 4. Source reliability - Consider the news source
 
+Article Title: {article_title}
+
+Key Facts Claimed:
+{facts_text}
+
+Event Type: {article.event_type}
+Sentiment: {article.sentiment}
+
 Respond ONLY with JSON."""
 
         return prompt
@@ -224,7 +226,9 @@ Respond ONLY with JSON."""
 
         with get_scoped_session() as db:
             # Find processed articles without verification
-            articles = db.scalars(select(ProcessedNews).outerjoin(
+            articles = db.scalars(select(ProcessedNews).options(
+                joinedload(ProcessedNews.news)
+            ).outerjoin(
                 FactVerification,
                 ProcessedNews.news_id == FactVerification.news_id
             ).where(
@@ -233,47 +237,50 @@ Respond ONLY with JSON."""
                 ProcessedNews.processing_timestamp.desc()
             ).limit(limit)).all()
 
-            logger.info(f"Verifying {len(articles)} articles")
+            db.expunge_all()  # keep the loaded articles usable after the commit
 
-            stats = {
-                'processed': 0,
-                'high_credibility': 0,  # > 0.8
-                'medium_credibility': 0,  # 0.6 - 0.8
-                'low_credibility': 0,  # < 0.6
-                'contradictions_found': 0,
-                'errors': 0
-            }
+        logger.info(f"Verifying {len(articles)} articles")
 
-            verifications = []
-
-            for article in articles:
-                try:
-                    verification = self._verify_article_no_commit(db, str(article.news_id))
-                    verifications.append(verification)
-                    stats['processed'] += 1
-
-                    # Categorize by credibility
-                    if verification.credibility_score >= 0.8:
-                        stats['high_credibility'] += 1
-                    elif verification.credibility_score >= 0.6:
-                        stats['medium_credibility'] += 1
-                    else:
-                        stats['low_credibility'] += 1
-
-                    if verification.contradictions_found:
-                        stats['contradictions_found'] += 1
-
-                except Exception as e:
-                    stats['errors'] += 1
-                    logger.error(f"Error verifying article {article.news_id}: {e}")
-                    continue
-
-            # Bulk save all verifications
-            if verifications:
-                db.bulk_save_objects(verifications)
-
-            logger.info(f"Fact verification complete. Stats: {stats}")
+        stats = {
+            'processed': 0,
+            'high_credibility': 0,  # >= 0.8
+            'medium_credibility': 0,  # 0.6 - 0.8
+            'low_credibility': 0,  # < 0.6
+            'contradictions_found': 0,
+            'errors': 0
+        }
+        if not articles:
             return stats
+
+        # The calls run in parallel and with no transaction open
+        results = map_llm_calls(self._verify, articles, self.llm.concurrency)
+
+        verifications = []
+        for article, verification in zip(articles, results, strict=True):
+            if isinstance(verification, Exception):
+                stats['errors'] += 1
+                logger.error(f"Error verifying article {article.news_id}: {verification}")
+                continue
+
+            verifications.append(verification)
+            stats['processed'] += 1
+
+            # Categorize by credibility
+            if verification.credibility_score >= 0.8:
+                stats['high_credibility'] += 1
+            elif verification.credibility_score >= 0.6:
+                stats['medium_credibility'] += 1
+            else:
+                stats['low_credibility'] += 1
+
+            if verification.contradictions_found:
+                stats['contradictions_found'] += 1
+
+        with get_scoped_session() as db:
+            db.bulk_save_objects(verifications)
+
+        logger.info(f"Fact verification complete. Stats: {stats}")
+        return stats
 
     def get_statistics(self) -> dict:
         """Get fact verification statistics."""
@@ -297,7 +304,7 @@ Respond ONLY with JSON."""
 
             # Contradictions count
             contradictions = db.scalar(select(func.count()).select_from(FactVerification).where(
-                FactVerification.contradictions_found.is_(True)
+                FactVerification.contradictions_found > 0  # integer column
             ))
 
             # High credibility percentage
@@ -320,4 +327,4 @@ Respond ONLY with JSON."""
             func.count(FactVerification.verification_id).label('count')
         ).group_by(FactVerification.verification_method)).all()
 
-        return {method: count for method, count in methods}
+        return dict(methods)

@@ -31,6 +31,8 @@ class ImpactScore(Base):
     # Indexes
     __table_args__ = (
         Index('idx_impact_entity_time', 'entity_id', 'created_at'),
+        Index('idx_impact_news', 'news_id'),
+        Index('idx_impact_created', 'created_at'),
     )
 
     def __repr__(self):
@@ -57,6 +59,12 @@ class SurpriseScore(Base):
 
     # Relationships
     news = relationship("RawNews", backref="surprise_scores")
+
+    # Indexes
+    __table_args__ = (
+        Index('idx_surprise_news', 'news_id'),
+        Index('idx_surprise_created', 'created_at'),
+    )
 
     def __repr__(self):
         return f"<SurpriseScore(news={self.news_id}, metric={self.metric}, surprise={self.surprise_normalized})>"
@@ -124,6 +132,7 @@ class FactVerification(Base):
     # Indexes
     __table_args__ = (
         Index('idx_fact_verification_news', 'news_id'),
+        Index('idx_fact_verification_time', 'verified_at'),
     )
 
     def __repr__(self):

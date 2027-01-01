@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+pytestmark = pytest.mark.skipif(not (ROOT / ".git").exists(), reason="requires a Git checkout")
+
 _spec = importlib.util.spec_from_file_location("where", ROOT / "scripts/dev/where.py")
 where = importlib.util.module_from_spec(_spec)
 sys.modules["where"] = where  # dataclasses look their module up here

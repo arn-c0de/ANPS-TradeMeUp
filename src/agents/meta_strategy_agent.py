@@ -6,8 +6,9 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import func, select
 
 from src.models.database import SessionLocal
-from src.models.predictions import Prediction, PredictionOutcome
+from src.models.predictions import Prediction
 from src.services.entity_queries import most_mentioned_companies
+from src.services.outcome_queries import predictions_with_outcomes
 from src.utils.prediction_math import direction_was_correct
 
 logger = logging.getLogger(__name__)
@@ -54,14 +55,12 @@ class MetaStrategyAgent:
             with SessionLocal() as db:
                 cutoff = datetime.now(UTC) - timedelta(days=lookback_days)
 
-                # Select prediction and outcome together: the previous version
-                # joined to filter, then re-queried the outcome once per row.
-                rows = db.execute(select(Prediction, PredictionOutcome).join(
-                    PredictionOutcome,
-                    Prediction.prediction_id == PredictionOutcome.prediction_id
-                ).where(
-                    Prediction.created_at >= cutoff
-                )).all()
+                rows = predictions_with_outcomes(
+                    db,
+                    Prediction.created_at >= cutoff,
+                    # The ensemble is never one of its own inputs.
+                    Prediction.model_version != ENSEMBLE_MODEL_VERSION,
+                )
 
             if not rows:
                 # Default equal weights
@@ -71,10 +70,13 @@ class MetaStrategyAgent:
             hits: dict[str, int] = defaultdict(int)
             scored: dict[str, int] = defaultdict(int)
 
-            for prediction, outcome in rows:
+            for prediction in rows:
+                # An unresolved outcome says nothing about the model.
+                if prediction.actual_return is None:
+                    continue
                 model_id = prediction.model_version
                 scored[model_id] += 1
-                if direction_was_correct(prediction, outcome.actual_return):
+                if direction_was_correct(prediction, prediction.actual_return):
                     hits[model_id] += 1
 
             accuracies = {
@@ -107,14 +109,24 @@ class MetaStrategyAgent:
         # A model with no measured history still gets a say, at the weight it
         # would have if every prediction here were equally trusted.
         fallback_weight = 1.0 / len(model_predictions)
+        raw_weights = [
+            weights.get(pred.model_version, fallback_weight) for pred in model_predictions
+        ]
+
+        # ``weights`` sums to 1 over all models, not over these predictions: one
+        # model usually contributes several (one per article), others none.
+        # Without normalising, three +2% calls added up to an ensemble of +6%.
+        total_weight = sum(raw_weights)
+        if total_weight > 0:
+            normalized = [weight / total_weight for weight in raw_weights]
+        else:
+            normalized = [fallback_weight] * len(model_predictions)
 
         ensemble_return = 0.0
         ensemble_confidence = 0.0
         direction_votes = {'up': 0.0, 'down': 0.0, 'flat': 0.0}
 
-        for pred in model_predictions:
-            weight = weights.get(pred.model_version, fallback_weight)
-
+        for pred, weight in zip(model_predictions, normalized, strict=True):
             ensemble_return += pred.predicted_return * weight
             ensemble_confidence += pred.confidence * weight
 
@@ -169,11 +181,26 @@ class MetaStrategyAgent:
                     logger.warning(f"No predictions found for {entity_id}")
                     return None
 
+                # The pipeline runs every few minutes over a 24h window. Only
+                # build a new ensemble once there is a newer input.
+                last_ensemble_at = db.scalar(select(func.max(Prediction.created_at)).where(
+                    Prediction.entity_id == entity_id,
+                    Prediction.horizon == horizon,
+                    Prediction.model_version == ENSEMBLE_MODEL_VERSION,
+                ))
+                newest_input_at = max(pred.created_at for pred in model_predictions)
+                if last_ensemble_at is not None and last_ensemble_at >= newest_input_at:
+                    logger.debug(f"Ensemble for {entity_id} ({horizon}) is up to date")
+                    return None
+
                 ensemble_return, ensemble_confidence, probabilities = self._aggregate(
                     model_predictions, weights
                 )
 
                 now = datetime.now(UTC)
+                # Magnitude only: scaling the signed return put p25 above p75
+                # for every negative ensemble.
+                spread = abs(ensemble_return)
                 ensemble = Prediction(
                     entity_id=entity_id,
                     horizon=horizon,
@@ -183,9 +210,10 @@ class MetaStrategyAgent:
                     expected_return={
                         'mean': ensemble_return,
                         'median': ensemble_return,
-                        'p25': ensemble_return * 0.8,
-                        'p75': ensemble_return * 1.2,
-                        'p95': ensemble_return * 1.5,
+                        'p05': ensemble_return - spread * 0.5,
+                        'p25': ensemble_return - spread * 0.2,
+                        'p75': ensemble_return + spread * 0.2,
+                        'p95': ensemble_return + spread * 0.5,
                         # predicted_return is already a percentage, so record
                         # that rather than leaving it to the format heuristic.
                         'is_percentage': True,

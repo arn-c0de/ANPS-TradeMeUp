@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 from src.agents import build_agent
 from src.agents.content_understanding_agent import ContentUnderstandingAgent
 from src.agents.data_quality_agent import DataQualityAgent
-from src.agents.entity_mapping_agent import EntityMappingAgent
+from src.agents.entity_mapping_agent import EntityMappingAgent, entity_attempts_left
 from src.agents.fact_verification_agent import FactVerificationAgent
 from src.agents.impact_scoring_agent import ImpactScoringAgent
 from src.agents.prediction_agent import PredictionAgent
@@ -50,9 +50,6 @@ logger = logging.getLogger(__name__)
 
 # Articles below this quality score are not worth running NLP over.
 MIN_QUALITY_FOR_CONTENT = 0.6
-
-# Only impact scores at or above this level get a prediction.
-MIN_IMPACT_FOR_PREDICTION = 0.4
 
 # Safety margin on the iteration cap, so a phase whose agent keeps reporting
 # progress on the same rows cannot spin forever.
@@ -108,11 +105,11 @@ def _count_without_content(db: Session) -> int:
     ).where(ProcessedNews.news_id.is_(None)).subquery()))
 
 
-def _count_missing(db: Session, related_model) -> int:
+def _count_missing(db: Session, related_model, *criteria) -> int:
     """Count ProcessedNews rows that have no matching row in ``related_model``."""
     return db.scalar(select(func.count()).select_from(select(ProcessedNews).outerjoin(
         related_model, ProcessedNews.news_id == related_model.news_id
-    ).where(related_model.news_id.is_(None)).subquery()))
+    ).where(related_model.news_id.is_(None), *criteria).subquery()))
 
 
 def _count_predictable_impacts(db: Session) -> int:
@@ -123,7 +120,7 @@ def _count_predictable_impacts(db: Session) -> int:
     handled. The number is used for progress display and the iteration cap.
     """
     return db.scalar(select(func.count()).select_from(ImpactScore).where(
-        ImpactScore.impact_score >= MIN_IMPACT_FOR_PREDICTION
+        ImpactScore.impact_score >= settings.min_prediction_impact_threshold
     ))
 
 
@@ -145,6 +142,9 @@ class BackfillPhase:
     # Optional secondary tally pulled out of each process_batch result,
     # e.g. ('surprises_found', 'surprises found').
     extra: tuple[str, str] | None = None
+    # Whether count_pending drops as the agent works. False when it cannot tell
+    # handled rows from open ones.
+    count_shrinks: bool = True
 
 
 PHASES: list[BackfillPhase] = [
@@ -171,7 +171,7 @@ PHASES: list[BackfillPhase] = [
         label='Entity Mapping',
         noun='articles mapped',
         agent_class=EntityMappingAgent,
-        count_pending=lambda db: _count_missing(db, NewsEntityMapping),
+        count_pending=lambda db: _count_missing(db, NewsEntityMapping, entity_attempts_left()),
         batch_size=30,
         extra=('total_mappings', 'mappings'),
     ),
@@ -189,7 +189,9 @@ PHASES: list[BackfillPhase] = [
         label='Surprise Scoring',
         noun='articles scored',
         agent_class=SurpriseQuantificationAgent,
-        count_pending=lambda db: _count_missing(db, SurpriseScore),
+        count_pending=lambda db: _count_missing(
+            db, SurpriseScore, ProcessedNews.event_type.in_(('earnings', 'guidance'))
+        ),
         extra=('surprises_found', 'surprises found'),
     ),
     BackfillPhase(
@@ -210,6 +212,7 @@ PHASES: list[BackfillPhase] = [
         noun='scores processed',
         agent_class=PredictionAgent,
         count_pending=_count_predictable_impacts,
+        count_shrinks=False,
         extra=('predictions_created', 'predictions generated'),
     ),
 ]
@@ -241,6 +244,7 @@ def run_phase(phase: BackfillPhase, db: Session, default_batch_size: int) -> int
     # regardless so a misreporting agent cannot spin forever.
     max_iterations = (pending // batch_size) + ITERATION_BUFFER
 
+    last_remaining = pending
     for _ in range(max_iterations):
         result = agent.process_batch(limit=batch_size)
 
@@ -258,6 +262,14 @@ def run_phase(phase: BackfillPhase, db: Session, default_batch_size: int) -> int
         if errors:
             progress += f" (errors: {errors})"
         logger.info(progress)
+
+        if phase.count_shrinks:
+            remaining = phase.count_pending(db)
+            if remaining >= last_remaining:
+                # The agent keeps selecting rows that yield nothing to store.
+                logger.warning(f"{remaining} rows left without a result, stopping")
+                break
+            last_remaining = remaining
 
     summary = f"✓ Completed {phase.label.lower()} for {processed} rows"
     if phase.extra:

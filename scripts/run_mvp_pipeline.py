@@ -18,6 +18,7 @@ from pathlib import Path
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
+import argparse
 import logging
 from datetime import datetime
 
@@ -47,8 +48,15 @@ def print_section(title: str):
     logger.info("=" * 70)
 
 
-def main():
-    """Run the complete MVP pipeline."""
+QUICK_TEST_LIMIT = 3
+
+
+def main(limit: int | None = None):
+    """Run the complete MVP pipeline.
+
+    Args:
+        limit: Articles per analysis phase. None keeps each phase's own default.
+    """
     start_time = datetime.now()
 
     activity_logger.log_pipeline_start("TradeMeUp MVP Pipeline")
@@ -72,7 +80,7 @@ def main():
             activity_logger.log_activity("Fetching articles from RSS feeds...", "PROCESSING")
             rss_results = ingestion.fetch_all_rss_feeds()
             logger.info(f"RSS Results: {rss_results}")
-            activity_logger.log_activity(f"Fetched {rss_results.get('new_articles', 0)} new articles", "SUCCESS")
+            activity_logger.log_activity(f"Fetched {sum(rss_results.values())} new articles", "SUCCESS")
 
             # Fetch from News API (if available)
             if settings.news_api_key:
@@ -107,7 +115,7 @@ def main():
 
             activity_logger.log_agent_start("Content Understanding Agent", "3")
             content = ContentUnderstandingAgent()
-            content_results = content.process_batch(limit=3)  # Small batch for LLM
+            content_results = content.process_batch(limit=limit or 3)  # Small batch for LLM
             logger.info(f"Content Analysis: {content_results}")
 
             cont_stats = content.get_statistics()
@@ -120,7 +128,7 @@ def main():
 
             activity_logger.log_agent_start("Entity Mapping Agent", "4")
             entities = EntityMappingAgent()
-            entity_results = entities.process_batch(limit=3)
+            entity_results = entities.process_batch(limit=limit or 3)
             logger.info(f"Entity Mapping: {entity_results}")
 
             ent_stats = entities.get_statistics()
@@ -146,7 +154,7 @@ def main():
 
             activity_logger.log_agent_start("Surprise Quantification Agent", "6")
             surprise = SurpriseQuantificationAgent()
-            surprise_results = surprise.process_batch(limit=10)
+            surprise_results = surprise.process_batch(limit=limit or 10)
             logger.info(f"Surprise Analysis: {surprise_results}")
 
             surp_stats = surprise.get_statistics()
@@ -159,7 +167,7 @@ def main():
 
             activity_logger.log_agent_start("Impact Scoring Agent", "7")
             impact = ImpactScoringAgent()
-            impact_results = impact.process_batch(limit=5)
+            impact_results = impact.process_batch(limit=limit or 5)
             logger.info(f"Impact Scoring: {impact_results}")
 
             imp_stats = impact.get_statistics()
@@ -174,12 +182,12 @@ def main():
 
             activity_logger.log_agent_start("Prediction Agent", "8")
             predictor = PredictionAgent()
-            pred_results = predictor.process_batch(limit=5)
+            pred_results = predictor.process_batch(limit=limit or 5)
             logger.info(f"Prediction Generation: {pred_results}")
 
             pred_stats = predictor.get_statistics()
             logger.info(f"📊 Prediction Stats: {pred_stats}")
-            activity_logger.log_agent_success("Prediction Agent", pred_results.get('generated', 0))
+            activity_logger.log_agent_success("Prediction Agent", pred_results.get('predictions_created', 0))
 
             # ===== AUTO-PROCESS NEW PREDICTIONS =====
             print_section("AUTO-PROCESSING: Calculate Performance & Simulations")
@@ -223,13 +231,16 @@ def main():
             logger.info("🔍 ANALYSIS:")
             logger.info(f"  - Surprises Found: {surp_stats.get('total_surprises', 0)}")
             logger.info(f"  - Impact Scores: {imp_stats.get('total_scores', 0)}")
-            logger.info(f"  - High Impact: {imp_stats.get('high_impact', 0)}")
+            logger.info(f"  - High Impact: {imp_stats.get('high_impact_count', 0)}")
             logger.info("")
             logger.info("🎯 PREDICTIONS:")
             logger.info(f"  - Total Predictions: {pred_stats.get('total_predictions', 0)}")
-            logger.info(f"  - Bullish: {pred_stats.get('bullish_predictions', 0)}")
-            logger.info(f"  - Bearish: {pred_stats.get('bearish_predictions', 0)}")
-            logger.info(f"  - Avg Confidence: {pred_stats.get('average_confidence', 0):.2f}")
+            logger.info(f"  - High Confidence: {pred_stats.get('high_confidence_count', 0)}")
+            for horizon, values in pred_stats.get('by_horizon', {}).items():
+                logger.info(
+                    f"  - {horizon}: {values['count']} "
+                    f"(avg confidence {values['avg_confidence']:.2f})"
+                )
             logger.info("")
             logger.info("🧪 SIMULATION:")
             logger.info(f"  - Total Simulations: {sim_stats.get('total_simulations', 0)}")
@@ -251,5 +262,22 @@ def main():
         raise
 
 
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Run the complete MVP pipeline once")
+    parser.add_argument('--limit', type=int, help='Articles per analysis phase')
+    parser.add_argument('--quick', action='store_true',
+                        help=f'Quick test with {QUICK_TEST_LIMIT} articles per phase')
+    parser.add_argument('--verbose', action='store_true', help='Debug logging')
+    args = parser.parse_args(argv)
+    if args.limit is not None and args.limit < 1:
+        parser.error('--limit must be at least 1')
+    if args.quick:
+        args.limit = QUICK_TEST_LIMIT
+    return args
+
+
 if __name__ == "__main__":
-    main()
+    args = parse_args()
+    if args.verbose:
+        logging.getLogger('src').setLevel(logging.DEBUG)
+    main(limit=args.limit)

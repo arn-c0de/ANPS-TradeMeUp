@@ -1,5 +1,5 @@
 """Database model for processed news with NLP analysis."""
-from sqlalchemy import Column, DateTime, Float, ForeignKey, String, Text
+from sqlalchemy import Column, DateTime, Float, ForeignKey, Index, String, Text, case, cast, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import deferred, relationship
 
@@ -29,5 +29,23 @@ class ProcessedNews(Base):
     # Relationships
     news = relationship("RawNews", backref="processed")
 
+    # Indexes
+    __table_args__ = (
+        Index('idx_processed_news_time', 'processing_timestamp'),
+    )
+
     def __repr__(self):
         return f"<ProcessedNews(id={self.news_id}, event_type={self.event_type})>"
+
+
+def sentiment_overall_sql():
+    """The overall sentiment score as a SQL expression.
+
+    NULL unless ``sentiment`` is an object with a numeric ``overall``. The CASE
+    keeps the cast away from any other JSON type, which would raise.
+    """
+    overall = ProcessedNews.sentiment["overall"]
+    return case(
+        (func.jsonb_typeof(overall) == "number", cast(overall.astext, Float)),
+        else_=None,
+    )

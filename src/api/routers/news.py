@@ -1,15 +1,18 @@
 """API endpoints for news."""
-from datetime import datetime
+from datetime import date, datetime
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from src.api.date_range import range_end, range_start
 from src.models.data_quality import DataQualityScore
 from src.models.database import get_db
 from src.models.processed_news import ProcessedNews
 from src.models.raw_news import RawNews
+from src.utils.json_helpers import ensure_dict
 
 router = APIRouter(prefix="/news", tags=["news"])
 
@@ -33,9 +36,9 @@ def list_news(
     source: str | None = Query(None, description="Filter by source"),
     event_type: str | None = Query(None, description="Filter by event type"),
     min_quality: float = Query(0.6, ge=0.0, le=1.0, description="Minimum quality score"),
-    start_date: datetime | None = Query(None, description="Start date"),
-    end_date: datetime | None = Query(None, description="End date"),
-    limit: int = Query(50, le=200, description="Maximum results"),
+    start_date: date | datetime | None = Query(None, description="Start date"),
+    end_date: date | datetime | None = Query(None, description="End date (a plain date includes that day)"),
+    limit: int = Query(50, ge=1, le=200, description="Maximum results"),
     db: Session = Depends(get_db)
 ):
     """
@@ -65,10 +68,10 @@ def list_news(
         stmt = stmt.where(DataQualityScore.quality_score >= min_quality)
 
     if start_date:
-        stmt = stmt.where(RawNews.published_at >= start_date)
+        stmt = stmt.where(RawNews.published_at >= range_start(start_date))
 
     if end_date:
-        stmt = stmt.where(RawNews.published_at <= end_date)
+        stmt = stmt.where(RawNews.published_at <= range_end(end_date))
 
     # Order by date desc and limit
     news_items = db.scalars(stmt.order_by(RawNews.published_at.desc()).limit(limit)).all()
@@ -99,7 +102,7 @@ def list_news(
             url=news.url,
             quality_score=quality_scores.get(news.news_id),
             event_type=processed.event_type if processed else None,
-            sentiment=processed.sentiment if processed else None
+            sentiment=ensure_dict(processed.sentiment, {}) if processed else None
         ))
 
     return results
@@ -107,7 +110,7 @@ def list_news(
 
 @router.get("/{news_id}")
 def get_news_detail(
-    news_id: str,
+    news_id: UUID,
     db: Session = Depends(get_db)
 ):
     """Get detailed information for a specific news article."""

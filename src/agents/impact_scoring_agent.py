@@ -197,7 +197,7 @@ class ImpactScoringAgent:
             multiplier *= self.REGIME_MULTIPLIERS['high_volatility']
 
         # Trend component
-        if current_regime.get('trend') == 'bear':
+        if current_regime.get('trend') in ('bear', 'strong_bear'):
             multiplier *= self.REGIME_MULTIPLIERS['bear_market']
 
         # Risk appetite component
@@ -217,11 +217,13 @@ class ImpactScoringAgent:
             SurpriseScore.news_id == news_id
         ).limit(1))
 
-        if not surprise:
+        # A row without a normalized value means "no consensus available", which
+        # is missing information and not a small surprise.
+        if not surprise or surprise.surprise_normalized is None:
             return 1.0  # No surprise info, neutral
 
         # Use normalized surprise (in std devs)
-        surprise_norm = surprise.surprise_normalized or 0.0
+        surprise_norm = surprise.surprise_normalized
 
         # Convert to 0-2 scale (0 = no surprise, 1 = expected, 2 = huge surprise)
         if abs(surprise_norm) < 0.5:
@@ -285,7 +287,8 @@ class ImpactScoringAgent:
         lambda_rate = 0.05
         decay = math.exp(-lambda_rate * hours_old)
 
-        return max(0.1, decay)  # Minimum 0.1 to avoid complete decay
+        # Floor avoids complete decay; the cap covers timestamps in the future
+        return min(1.0, max(0.1, decay))
 
     def process_batch(self, limit: int = 30) -> dict:
         """

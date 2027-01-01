@@ -60,6 +60,7 @@ class TradingSimulation(Base):
         Index("idx_simulation_entity_time", "entity_id", "created_at"),
         Index("idx_simulation_decision", "decision", "created_at"),
         Index("idx_simulation_risk_score", "risk_score"),  # NEW: Index for risk-based queries
+        Index("idx_simulation_created", "created_at"),
     )
 
     def __repr__(self):

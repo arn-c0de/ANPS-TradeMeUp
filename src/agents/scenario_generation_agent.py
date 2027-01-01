@@ -106,7 +106,9 @@ class ScenarioGenerationAgent:
         market_impact = scenario['market_return'] * market_beta
 
         # Add scenario-specific adjustments
-        vol_impact = (scenario['vix_multiplier'] - 1.0) * 0.1  # Volatility impact
+        # Rising volatility weighs on prices. Added with a positive sign it
+        # exactly cancelled the -20% of the crash scenario.
+        vol_impact = -(scenario['vix_multiplier'] - 1.0) * 0.1
 
         stressed_prediction = base_prediction + market_impact + vol_impact
 
@@ -137,20 +139,10 @@ class ScenarioGenerationAgent:
         import numpy as np
 
         # Generate random market scenarios
-        simulations = []
-
-        for _ in range(n_simulations):
-            # Random market return (normal distribution)
-            market_return = np.random.normal(0.0, 0.02)  # 2% daily vol
-
-            # Random volatility multiplier
-            vol_mult = np.random.lognormal(0, 0.3)
-
-            simulated_return = base_prediction + market_return * vol_mult
-
-            simulations.append(simulated_return)
-
-        simulations = np.array(simulations)
+        rng = np.random.default_rng()
+        market_returns = rng.normal(0.0, 0.02, n_simulations)  # 2% daily vol
+        vol_multipliers = rng.lognormal(0, 0.3, n_simulations)
+        simulations = base_prediction + market_returns * vol_multipliers
 
         return {
             'base_prediction': base_prediction,

@@ -65,7 +65,7 @@ def fetch_once():
 
     except Exception as e:
         logger.error(f"❌ Error during RSS fetch: {e}", exc_info=True)
-        activity_logger.log_activity(f"RSS Fetch Error: {str(e)}", "ERROR")
+        activity_logger.log_activity(f"RSS Fetch Error: {e!s}", "ERROR")
         return 0, 0
 
 
@@ -97,7 +97,7 @@ def main():
             logger.info(f"{'='*60}")
 
             # Execute fetch
-            new_articles, sources_checked = fetch_once()
+            new_articles, _sources_checked = fetch_once()
             total_articles += new_articles
 
             logger.info(f"\n✅ Fetch iteration #{iteration} completed!")
@@ -142,6 +142,7 @@ if __name__ == "__main__":
         logger.error(f"❌ Fatal error: {e}", exc_info=True)
         exit_code = 1
 
-    logger.info("\nPress ENTER to close this window...")
-    input()
+    # Keep a console window open, but never wait in cron or a container
+    if sys.stdin.isatty():
+        input("\nPress ENTER to close this window...")
     sys.exit(exit_code)

@@ -11,14 +11,16 @@ Usage:
 """
 import argparse
 import logging
-import pickle
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 # Add project root to path
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
+
+import pandas as pd
 
 from src.config.settings import settings
 from src.ml.feature_engineering import FeatureEngineer
@@ -124,8 +126,20 @@ def train(df, feature_names, min_samples: int):
         num_class=len(DIRECTION_TO_CLASS),
         eval_metric='mlogloss',
         random_state=42,
+        # A few hundred rows train in under a second on one thread. One thread per
+        # core is far slower on a busy machine, where they wait for each other.
+        n_jobs=1,
     )
-    model.fit(X_train, y_train)
+    # XGBClassifier rejects labels with a gap, e.g. a window without any "flat"
+    # move. One weightless row per missing class keeps all three without
+    # influencing the fit.
+    missing = sorted(set(DIRECTION_TO_CLASS.values()) - set(y_train))
+    if missing:
+        logger.warning("No training samples for class(es) %s", missing)
+    X_fit = pd.concat([X_train, *[X_train.iloc[[0]]] * len(missing)], ignore_index=True)
+    y_fit = [*y_train, *missing]
+    weights = [1.0] * len(X_train) + [0.0] * len(missing)
+    model.fit(X_fit, y_fit, sample_weight=weights)
 
     metrics = {'train_samples': len(X_train), 'test_samples': len(X_test)}
 
@@ -158,10 +172,14 @@ def save_model(model, model_version: str) -> Path:
     """Write the fitted model where PredictionAgent looks for it."""
     model_dir = Path(settings.model_path)
     model_dir.mkdir(parents=True, exist_ok=True)
-    model_path = model_dir / f"{model_version}.pkl"
+    model_path = model_dir / f"{model_version}.ubj"
+    if model_path.parent != model_dir or "/" in model_version or "\\" in model_version:
+        raise ValueError("Model version must be a filename stem")
 
-    with open(model_path, 'wb') as f:
-        pickle.dump(model, f)
+    with TemporaryDirectory(dir=model_dir) as temporary_dir:
+        temporary_path = Path(temporary_dir) / model_path.name
+        model.save_model(temporary_path)
+        temporary_path.replace(model_path)
 
     logger.info("Saved model to %s", model_path)
     return model_path

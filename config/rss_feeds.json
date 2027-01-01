@@ -34,13 +34,13 @@
 
     {
       "name": "MarketWatch Top Stories",
-      "url": "http://feeds.marketwatch.com/marketwatch/topstories/",
+      "url": "https://feeds.marketwatch.com/marketwatch/topstories/",
       "category": "markets",
       "enabled": true
     },
     {
       "name": "MarketWatch Real-Time Headlines",
-      "url": "http://feeds.marketwatch.com/marketwatch/realtimeheadlines/",
+      "url": "https://feeds.marketwatch.com/marketwatch/realtimeheadlines/",
       "category": "markets",
       "enabled": true
     },

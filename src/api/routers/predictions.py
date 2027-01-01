@@ -1,15 +1,18 @@
 """API endpoints for predictions."""
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import func, select
+from sqlalchemy import Float, case, cast, func, select
 from sqlalchemy.orm import Session
 
+from src.api.date_range import range_end, range_start
 from src.models.database import get_db
 from src.models.entities import Entity
 from src.models.predictions import Prediction
 from src.utils.json_helpers import ensure_dict
+from src.utils.prediction_math import direction_from_probabilities
 
 router = APIRouter(prefix="/predictions", tags=["predictions"])
 
@@ -34,9 +37,9 @@ def list_predictions(
     entity_id: str | None = Query(None, description="Filter by entity"),
     min_confidence: float = Query(0.0, ge=0.0, le=1.0, description="Minimum confidence"),
     horizon: str | None = Query(None, description="Filter by horizon (1d, 5d, 20d)"),
-    start_date: datetime | None = Query(None, description="Start date"),
-    end_date: datetime | None = Query(None, description="End date"),
-    limit: int = Query(50, le=200, description="Maximum results"),
+    start_date: date | datetime | None = Query(None, description="Start date"),
+    end_date: date | datetime | None = Query(None, description="End date (a plain date includes that day)"),
+    limit: int = Query(50, ge=1, le=200, description="Maximum results"),
     db: Session = Depends(get_db)
 ):
     """
@@ -62,10 +65,10 @@ def list_predictions(
         stmt = stmt.where(Prediction.horizon == horizon)
 
     if start_date:
-        stmt = stmt.where(Prediction.timestamp >= start_date)
+        stmt = stmt.where(Prediction.timestamp >= range_start(start_date))
 
     if end_date:
-        stmt = stmt.where(Prediction.timestamp <= end_date)
+        stmt = stmt.where(Prediction.timestamp <= range_end(end_date))
 
     # Order by timestamp desc and limit
     predictions = db.scalars(stmt.order_by(Prediction.timestamp.desc()).limit(limit)).all()
@@ -99,7 +102,7 @@ def list_predictions(
 
 @router.get("/{prediction_id}", response_model=PredictionResponse)
 def get_prediction(
-    prediction_id: str,
+    prediction_id: UUID,
     db: Session = Depends(get_db)
 ):
     """Get detailed information for a specific prediction."""
@@ -130,18 +133,28 @@ def get_statistics(db: Session = Depends(get_db)):
     """Get overall prediction statistics."""
     total = db.scalar(select(func.count()).select_from(Prediction))
 
-    # Count bullish/bearish. Only the probabilities column is loaded: fetching
-    # whole Prediction objects pulled every row of the table (with its JSONB
-    # payloads) into memory just to read one field.
-    probability_rows = db.execute(select(Prediction.direction_probabilities)).all()
+    # Count bullish/bearish in the database. Ties resolve as in
+    # direction_from_probabilities: up, then down, then flat.
+    up, down, flat = (
+        case(
+            (func.jsonb_typeof(Prediction.direction_probabilities[key]) == 'number',
+             cast(Prediction.direction_probabilities[key].astext, Float)),
+            else_=float('-inf'),
+        )
+        for key in ('up', 'down', 'flat')
+    )
+    bullish, bearish = db.execute(select(
+        func.count().filter(up > float('-inf'), up >= down, up >= flat),
+        func.count().filter(down > up, down >= flat),
+    )).one()
 
-    bullish = bearish = 0
-    for (raw_probabilities,) in probability_rows:
-        probabilities = ensure_dict(raw_probabilities, {})
-        if probabilities.get('up', 0) > 0.5:
-            bullish += 1
-        elif probabilities.get('down', 0) > 0.5:
-            bearish += 1
+    # Rows carried over from the SQLite era hold the payload as a JSON string
+    for raw_probabilities in db.scalars(select(Prediction.direction_probabilities).where(
+        func.jsonb_typeof(Prediction.direction_probabilities) == 'string'
+    )):
+        direction = direction_from_probabilities(raw_probabilities)
+        bullish += direction == 'up'
+        bearish += direction == 'down'
 
     # Average confidence
     avg_confidence = db.scalar(select(func.avg(Prediction.confidence)))

@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
+from src.models.entities import Entity
 from src.models.predictions import Prediction
 from src.models.trading_simulation import TradingSimulation
 from src.services.prediction_performance_service import PredictionPerformanceService
@@ -88,13 +89,14 @@ class AutoPredictionProcessor:
                     # wherever it does not).
                     performance['timestamp'] = datetime.now(UTC)
 
-                    # Save to database
-                    self.performance_service.save_prediction_performance(
+                    # Commits on success, rolls back and returns False on failure
+                    if not self.performance_service.save_prediction_performance(
                         pred.prediction_id,
                         performance,
                         db
-                    )
-                    db.commit()
+                    ):
+                        errors += 1
+                        continue
 
                     total_return = performance.get('total_return_pct', 0)
                     logger.debug(f"Updated {pred.prediction_id}: {total_return:+.2f}% (timestamp: now)")
@@ -104,6 +106,7 @@ class AutoPredictionProcessor:
 
             except Exception as e:
                 logger.error(f"Error updating prediction {pred.prediction_id}: {e}")
+                db.rollback()
                 errors += 1
 
         stats = {
@@ -116,6 +119,46 @@ class AutoPredictionProcessor:
         logger.info(f"✅ Updated {updated}/{len(predictions)} predictions for {entity_id}")
 
         return stats
+
+    def _create_outcome(self, db: Session, pred: Prediction, entity: Entity, stats: dict) -> None:
+        """Calculate and save the performance of one prediction, counting the result."""
+        try:
+            performance = self.performance_service.get_prediction_performance(pred, entity)
+            if not performance:
+                logger.debug(f"⚠️ Could not calculate performance for {entity.entity_name}")
+                return
+
+            # Commits on success, returns False on failure
+            if not self.performance_service.save_prediction_performance(pred.prediction_id, performance, db):
+                raise RuntimeError("outcome could not be saved")
+
+            total_return = performance.get('total_return_pct', 0)
+            is_correct = performance.get('is_correct', False)
+            logger.info(f"✅ Performance: {total_return:+.2f}% ({'✓' if is_correct else '✗'})")
+            stats['outcomes_created'] += 1
+        except Exception as e:
+            logger.warning(f"⚠️ Error calculating performance: {e}")
+            db.rollback()
+            stats['errors'] += 1
+
+    def _create_simulation(self, db: Session, pred: Prediction, entity: Entity, stats: dict) -> None:
+        """Simulate the trade for one prediction, counting the result."""
+        try:
+            simulation = self.sim_engine.simulate_prediction(db, pred, entity)
+            if not simulation:
+                logger.debug(f"⚠️ Simulation not created for {entity.entity_name}")
+                return
+
+            db.commit()
+
+            expected_return = simulation.expected_return_pct or 0
+            risk_score = simulation.risk_score or 0
+            logger.info(f"✅ Simulation: {simulation.decision.upper()} (Return: {expected_return:+.2f}%, Risk: {risk_score:.2f})")
+            stats['simulations_created'] += 1
+        except Exception as e:
+            logger.warning(f"⚠️ Error creating simulation: {e}")
+            db.rollback()
+            stats['errors'] += 1
 
     def process_new_predictions(
         self,
@@ -151,17 +194,14 @@ class AutoPredictionProcessor:
 
         logger.info(f"📊 Found {total_found} recent predictions")
 
+        stats = {
+            'total_found': total_found,
+            'outcomes_created': 0,
+            'simulations_created': 0,
+            'errors': 0
+        }
         if total_found == 0:
-            return {
-                'total_found': 0,
-                'outcomes_created': 0,
-                'simulations_created': 0,
-                'errors': 0
-            }
-
-        outcomes_created = 0
-        simulations_created = 0
-        errors = 0
+            return stats
 
         for pred in predictions:
             try:
@@ -176,28 +216,7 @@ class AutoPredictionProcessor:
 
                 if not has_outcome or force_recalculate:
                     logger.info(f"📈 Calculating performance for {entity.entity_name} ({pred.horizon})...")
-
-                    try:
-                        # Calculate performance
-                        performance = self.performance_service.get_prediction_performance(pred, entity)
-
-                        if performance:
-                            # Save to database
-                            self.performance_service.save_prediction_performance(
-                                pred.prediction_id,
-                                performance,
-                                db
-                            )
-                            db.commit()
-
-                            total_return = performance.get('total_return_pct', 0)
-                            is_correct = performance.get('is_correct', False)
-                            logger.info(f"✅ Performance: {total_return:+.2f}% ({'✓' if is_correct else '✗'})")
-                            outcomes_created += 1
-                        else:
-                            logger.debug(f"⚠️ Could not calculate performance for {entity.entity_name}")
-                    except Exception as e:
-                        logger.warning(f"⚠️ Error calculating performance: {e}")
+                    self._create_outcome(db, pred, entity, stats)
 
                 # Check if simulation already exists
                 existing_sim = db.scalar(select(TradingSimulation).where(
@@ -206,39 +225,17 @@ class AutoPredictionProcessor:
 
                 if not existing_sim or force_recalculate:
                     logger.info(f"🧪 Creating simulation for {entity.entity_name} ({pred.horizon})...")
-
-                    try:
-                        # Create simulation
-                        simulation = self.sim_engine.simulate_prediction(db, pred, entity)
-
-                        if simulation:
-                            db.commit()
-
-                            decision = simulation.decision
-                            expected_return = simulation.expected_return_pct or 0
-                            risk_score = simulation.risk_score or 0
-                            logger.info(f"✅ Simulation: {decision.upper()} (Return: {expected_return:+.2f}%, Risk: {risk_score:.2f})")
-                            simulations_created += 1
-                        else:
-                            logger.debug(f"⚠️ Simulation not created for {entity.entity_name}")
-                    except Exception as e:
-                        logger.warning(f"⚠️ Error creating simulation: {e}")
+                    self._create_simulation(db, pred, entity, stats)
 
             except Exception as e:
                 logger.error(f"❌ Error processing prediction {pred.prediction_id}: {e}")
-                errors += 1
+                db.rollback()
+                stats['errors'] += 1
 
-        stats = {
-            'total_found': total_found,
-            'outcomes_created': outcomes_created,
-            'simulations_created': simulations_created,
-            'errors': errors
-        }
-
-        if outcomes_created > 0 or simulations_created > 0:
-            logger.info(f"✅ Auto-processed {total_found} predictions: {outcomes_created} outcomes, {simulations_created} simulations")
+        if stats['outcomes_created'] or stats['simulations_created']:
+            logger.info(f"✅ Auto-processed {total_found} predictions: {stats['outcomes_created']} outcomes, {stats['simulations_created']} simulations")
             activity_logger.log_activity(
-                f"Auto-processed {total_found} predictions: {outcomes_created} outcomes, {simulations_created} simulations",
+                f"Auto-processed {total_found} predictions: {stats['outcomes_created']} outcomes, {stats['simulations_created']} simulations",
                 "INFO"
             )
 
@@ -261,9 +258,12 @@ class AutoPredictionProcessor:
         """
         logger.info(f"🔍 Processing {len(prediction_ids)} specific predictions")
 
-        outcomes_created = 0
-        simulations_created = 0
-        errors = 0
+        stats = {
+            'total_found': len(prediction_ids),
+            'outcomes_created': 0,
+            'simulations_created': 0,
+            'errors': 0
+        }
 
         for pred_id in prediction_ids:
             try:
@@ -283,45 +283,15 @@ class AutoPredictionProcessor:
                     logger.warning(f"⚠️ Prediction {pred_id} has no entity")
                     continue
 
-                # Calculate performance
-                try:
-                    performance = self.performance_service.get_prediction_performance(pred, entity)
-
-                    if performance:
-                        self.performance_service.save_prediction_performance(
-                            pred.prediction_id,
-                            performance,
-                            db
-                        )
-                        db.commit()
-                        outcomes_created += 1
-                        logger.info(f"✅ Performance calculated for {entity.entity_name}")
-                except Exception as e:
-                    logger.warning(f"⚠️ Error calculating performance: {e}")
-
-                # Create simulation
-                try:
-                    simulation = self.sim_engine.simulate_prediction(db, pred, entity)
-
-                    if simulation:
-                        db.commit()
-                        simulations_created += 1
-                        logger.info(f"✅ Simulation created for {entity.entity_name}")
-                except Exception as e:
-                    logger.warning(f"⚠️ Error creating simulation: {e}")
+                self._create_outcome(db, pred, entity, stats)
+                self._create_simulation(db, pred, entity, stats)
 
             except Exception as e:
                 logger.error(f"❌ Error processing prediction {pred_id}: {e}")
-                errors += 1
+                db.rollback()
+                stats['errors'] += 1
 
-        stats = {
-            'total_found': len(prediction_ids),
-            'outcomes_created': outcomes_created,
-            'simulations_created': simulations_created,
-            'errors': errors
-        }
-
-        logger.info(f"✅ Processed {len(prediction_ids)} predictions: {outcomes_created} outcomes, {simulations_created} simulations")
+        logger.info(f"✅ Processed {len(prediction_ids)} predictions: {stats['outcomes_created']} outcomes, {stats['simulations_created']} simulations")
 
         return stats
 

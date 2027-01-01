@@ -6,7 +6,8 @@ import numpy as np
 from sqlalchemy import select
 
 from src.models.database import SessionLocal
-from src.models.predictions import Prediction, PredictionOutcome
+from src.models.predictions import Prediction
+from src.services.outcome_queries import predictions_with_outcomes
 from src.utils.prediction_math import direction_was_correct
 
 logger = logging.getLogger(__name__)
@@ -19,10 +20,14 @@ CONFIDENCE_BIN_EDGES = (0.5, 0.6, 0.7, 0.8, 0.9, 1.0)
 # Below this many scored predictions the reliability diagram is noise.
 MIN_PREDICTIONS_FOR_CALIBRATION = 10
 
+# A bucket needs this many scored predictions before its accuracy replaces the
+# raw confidence; a single hit or miss would calibrate to exactly 1.0 or 0.0.
+MIN_SAMPLES_PER_BIN = 5
+
 
 def _confidence_bins() -> list[tuple[float, float]]:
     """Return the (low, high) confidence buckets, lowest first."""
-    edges = (0.0,) + CONFIDENCE_BIN_EDGES
+    edges = (0.0, *CONFIDENCE_BIN_EDGES)
     return [(edges[i], edges[i + 1]) for i in range(len(edges) - 1)]
 
 
@@ -85,33 +90,15 @@ class ConfidenceCalibrationAgent:
         """
         cutoff = datetime.now(UTC) - timedelta(days=lookback_days)
 
-        predictions = db.scalars(select(Prediction).join(
-            PredictionOutcome,
-            Prediction.prediction_id == PredictionOutcome.prediction_id
-        ).where(
-            Prediction.created_at >= cutoff
-        )).all()
+        predictions = predictions_with_outcomes(db, Prediction.created_at >= cutoff)
 
         if len(predictions) < MIN_PREDICTIONS_FOR_CALIBRATION:
             logger.warning("Insufficient predictions for calibration")
             return None
 
-        # Fetch every outcome up front. Querying inside the loop added one
-        # round trip per prediction on top of the join that already
-        # selected them.
-        outcomes = {
-            row.prediction_id: row
-            for row in db.scalars(select(PredictionOutcome).where(
-                PredictionOutcome.prediction_id.in_(
-                    [pred.prediction_id for pred in predictions]
-                )
-            )).all()
-        }
-
         scored = []
         for pred in predictions:
-            outcome = outcomes.get(pred.prediction_id)
-            if not outcome:
+            if pred.actual_return is None:
                 continue
 
             bin_index = _find_bin_index(pred.confidence)
@@ -119,8 +106,12 @@ class ConfidenceCalibrationAgent:
                 continue
 
             scored.append(
-                (bin_index, pred.confidence, direction_was_correct(pred, outcome.actual_return))
+                (bin_index, pred.confidence, direction_was_correct(pred, pred.actual_return))
             )
+
+        if len(scored) < MIN_PREDICTIONS_FOR_CALIBRATION:
+            logger.warning("Insufficient resolved predictions for calibration")
+            return None
 
         return scored
 
@@ -194,6 +185,8 @@ class ConfidenceCalibrationAgent:
         low, high = _confidence_bins()[bin_index]
         for bin_data in calibration.get('by_bin', []):
             if bin_data['bin_min'] == low and bin_data['bin_max'] == high:
+                if bin_data.get('sample_count', MIN_SAMPLES_PER_BIN) < MIN_SAMPLES_PER_BIN:
+                    return raw_confidence
                 # Use historical accuracy as calibrated confidence
                 return bin_data['avg_accuracy']
 

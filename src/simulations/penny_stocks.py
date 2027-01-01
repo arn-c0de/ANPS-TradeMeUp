@@ -34,7 +34,7 @@ def is_penny_stock(config: dict, price: float) -> bool:
     if not penny_handling_enabled(config):
         return False
     threshold = penny_config(config).get("price_threshold_usd", DEFAULT_PENNY_THRESHOLD_USD)
-    return min_valid_price(config) < price <= threshold
+    return min_valid_price(config) <= price <= threshold
 
 
 def is_ultra_penny_stock(config: dict, price: float) -> bool:
@@ -44,4 +44,4 @@ def is_ultra_penny_stock(config: dict, price: float) -> bool:
     ultra = penny_config(config).get(
         "ultra_penny_threshold_usd", DEFAULT_ULTRA_PENNY_THRESHOLD_USD
     )
-    return min_valid_price(config) < price < ultra
+    return min_valid_price(config) <= price < ultra

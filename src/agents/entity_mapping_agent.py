@@ -14,13 +14,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import yfinance as yf
-from sqlalchemy import select
+from sqlalchemy import Integer, func, select
 from sqlalchemy.orm import Session
 
 from src.models.database import get_scoped_session
 from src.models.entities import Entity, NewsEntityMapping
+from src.models.processed_news import ProcessedNews
 from src.models.raw_news import RawNews
-from src.services.llm_service import llm_service, truncate_for_prompt
+from src.services.llm_service import llm_service, map_llm_calls, truncate_for_prompt
 from src.utils.warning_filters import silence_third_party_warnings
 
 silence_third_party_warnings()
@@ -34,6 +35,19 @@ _NULL_TICKER_STRINGS = frozenset({'NONE', 'NULL', 'N/A', 'NA', 'UNKNOWN', '-', '
 # A ticker is 1-5 letters, optionally followed by an exchange suffix such as
 # .DE or .PA, and optionally a share-class marker such as BRK-B.
 _TICKER_PATTERN = re.compile(r'^[A-Z]{1,5}(?:[.-][A-Z]{1,4})?$')
+
+
+# An article can name nothing tradeable, and then never gets a mapping. Without a
+# record of the attempt it was sent to the LLM again in every iteration, and
+# enough such articles at the top of the queue kept all others from being mapped.
+MAX_ENTITY_ATTEMPTS = 3
+_ATTEMPTS_KEY = 'entity_attempts'  # in ProcessedNews.llm_metadata
+
+
+def entity_attempts_left():
+    """SQL criterion: the article may still be sent to entity extraction."""
+    attempts = ProcessedNews.llm_metadata[_ATTEMPTS_KEY].astext.cast(Integer)
+    return func.coalesce(attempts, 0) < MAX_ENTITY_ATTEMPTS
 
 
 def normalize_ticker_symbol(value: str | None) -> str | None:
@@ -246,6 +260,10 @@ class EntityMappingAgent:
         'vix': [('VXX', 'VIX Futures ETF')],
     }
 
+    # Symbols the provider confirmed. Shared by all instances, because the
+    # pipeline builds a new agent for every iteration.
+    _verified_symbols: set[str] = set()
+
     def __init__(self):
         """
         Initialize entity mapping agent.
@@ -274,10 +292,7 @@ class EntityMappingAgent:
 
     def _get_fallback_prompt(self) -> str:
         """Fallback prompt if file not found."""
-        return """Extract entities from this financial news article:
-
-Title: {title}
-Content: {content}
+        return """Extract entities from the financial news article at the end.
 
 Provide JSON format:
 {{
@@ -293,8 +308,12 @@ Provide JSON format:
   ]
 }}
 
-Types: company, sector, person, location
+Types: company, sector
 Exposure: direct, indirect, supply_chain
+
+Title: {title}
+Content: {content}
+
 Respond ONLY with JSON."""
 
     def _extract_theme_mappings(self, article: RawNews) -> list[dict]:
@@ -375,6 +394,8 @@ Respond ONLY with JSON."""
         point of this method: treating an unreachable provider as "unknown
         ticker" silently discarded every entity in the batch.
         """
+        if symbol in self._verified_symbols:
+            return True
         if self._market_data_unreachable:
             return None
 
@@ -397,6 +418,7 @@ Respond ONLY with JSON."""
             return None
 
         if info and info.get('symbol'):
+            self._verified_symbols.add(symbol)
             return True
 
         # A reachable provider that returns nothing usable is a real "no such
@@ -479,81 +501,85 @@ Respond ONLY with JSON."""
         self._transport_failures = 0
         self._market_data_unreachable = False
 
-        # Use scoped session for isolation
+        stats = {
+            'processed': 0,
+            'total_mappings': 0,
+            'companies_found': 0,
+            'sectors_found': 0,
+            'errors': 0
+        }
+
         with get_scoped_session() as db:
-            # Find processed articles without entity mappings
             articles = self._find_articles_without_mappings(db, limit, offset)
+            prompts = [self._build_extraction_prompt(db, article) for article in articles]
+            db.expunge_all()  # keep the loaded articles usable after the commit
 
-            stats = {
-                'processed': 0,
-                'total_mappings': 0,
-                'companies_found': 0,
-                'sectors_found': 0,
-                'errors': 0
-            }
+        if not articles:
+            logger.info("No articles to process for entity mapping")
+            return stats
 
-            if not articles:
-                logger.info("No articles to process for entity mapping")
-                return stats
+        logger.info(f"Processing batch of {len(articles)} articles for entity mapping")
 
-            logger.info(f"Processing batch of {len(articles)} articles for entity mapping")
+        # The LLM calls run in parallel and with no transaction open
+        extractions = map_llm_calls(self._request_extraction, prompts, self.llm.concurrency)
 
+        with get_scoped_session() as db:
             all_entities = []
             all_mappings = []
 
-            # Process all articles WITHOUT committing
-            for idx, article in enumerate(articles, 1):
-                try:
-                    logger.info(f"Processing article {idx}/{len(articles)}: {article.news_id}")
-
-                    # Extract entities and create mappings (without commit)
-                    entities, mappings = self._process_article_no_commit(db, article)
-
-                    if entities or mappings:
-                        all_entities.extend(entities)
-                        all_mappings.extend(mappings)
-                        stats['processed'] += 1
-                        stats['total_mappings'] += len(mappings)
-
-                        # Count by type
-                        for entity in entities:
-                            if entity.entity_type == 'company':
-                                stats['companies_found'] += 1
-                            elif entity.entity_type == 'sector':
-                                stats['sectors_found'] += 1
-
-                        logger.info(f"  ✅ Found {len(entities)} entities, {len(mappings)} mappings")
-                    else:
-                        logger.warning(f"  ⚠️ No entities/mappings extracted for article {article.news_id}")
-
-                except Exception as e:
-                    # Log error but CONTINUE processing other articles
-                    logger.error(f"❌ Error processing article {article.news_id}: {e}")
+            for article, extraction in zip(articles, extractions, strict=True):
+                if isinstance(extraction, Exception):
+                    # The provider failed, which says nothing about the article
+                    logger.error(f"❌ Error processing article {article.news_id}: {extraction}")
                     stats['errors'] += 1
                     continue
 
-            # ✅ CRITICAL: Deduplicate entities before bulk save
-            if all_entities:
-                # Remove duplicate entities (same entity_id)
-                seen_ids = set()
-                unique_entities = []
-                for entity in all_entities:
-                    if entity.entity_id not in seen_ids:
-                        seen_ids.add(entity.entity_id)
-                        unique_entities.append(entity)
+                entities, mappings = self._process_article_no_commit(
+                    db, article, extraction or {'entities': []}
+                )
 
-                db.bulk_save_objects(unique_entities)
-                logger.info(f"Bulk saved {len(unique_entities)} unique entities (from {len(all_entities)} total)")
+                if not mappings:
+                    logger.warning(f"  ⚠️ No entities/mappings extracted for article {article.news_id}")
+                    conclusive = extraction is not None and not self._transport_failures
+                    self._record_attempt(db, article, conclusive)
+                    continue
 
-            if all_mappings:
-                db.bulk_save_objects(all_mappings)
-                logger.info(f"Bulk saved {len(all_mappings)} mappings")
+                all_entities.extend(entities)
+                all_mappings.extend(mappings)
+                stats['processed'] += 1
+                stats['total_mappings'] += len(mappings)
 
-            # ✅ SINGLE COMMIT for entire batch
-            # (Happens automatically in context manager on success)
+                # Count by type
+                for entity in entities:
+                    if entity.entity_type == 'company':
+                        stats['companies_found'] += 1
+                    elif entity.entity_type == 'sector':
+                        stats['sectors_found'] += 1
 
-            logger.info(f"Entity mapping complete. Stats: {stats}")
-            return stats
+            # Several articles can introduce the same entity
+            unique_entities = {entity.entity_id: entity for entity in reversed(all_entities)}
+            db.bulk_save_objects(unique_entities.values())
+            db.bulk_save_objects(all_mappings)
+
+        logger.info(f"Entity mapping complete. Stats: {stats}")
+        return stats
+
+    @staticmethod
+    def _record_attempt(db: Session, article: RawNews, conclusive: bool) -> None:
+        """Note that an article yielded no mapping.
+
+        A conclusive answer ends the search; an unusable reply or an unreachable
+        market data provider uses up one of MAX_ENTITY_ATTEMPTS. Analyzing the
+        article again replaces the metadata and so resets the count.
+        """
+        processed = db.get(ProcessedNews, article.news_id)
+        if processed is None:
+            return
+        metadata = dict(processed.llm_metadata or {})
+        metadata[_ATTEMPTS_KEY] = (
+            MAX_ENTITY_ATTEMPTS if conclusive else metadata.get(_ATTEMPTS_KEY, 0) + 1
+        )
+        processed.llm_metadata = metadata
 
     def _find_articles_without_mappings(self, db: Session, limit: int, offset: int = 0) -> list[RawNews]:
         """
@@ -567,8 +593,6 @@ Respond ONLY with JSON."""
         Returns:
             List of RawNews objects
         """
-        from src.models.processed_news import ProcessedNews
-
         articles = db.scalars(select(RawNews).join(
             ProcessedNews,
             RawNews.news_id == ProcessedNews.news_id
@@ -576,7 +600,8 @@ Respond ONLY with JSON."""
             NewsEntityMapping,
             RawNews.news_id == NewsEntityMapping.news_id
         ).where(
-            NewsEntityMapping.mapping_id.is_(None)
+            NewsEntityMapping.mapping_id.is_(None),
+            entity_attempts_left(),
         ).order_by(
             RawNews.published_at.desc()  # Newest first
         ).limit(limit).offset(offset)).all()
@@ -586,7 +611,8 @@ Respond ONLY with JSON."""
     def _process_article_no_commit(
         self,
         db: Session,
-        article: RawNews
+        article: RawNews,
+        extraction: dict | None = None
     ) -> tuple[list[Entity], list[NewsEntityMapping]]:
         """
         Process article and extract entities WITHOUT committing.
@@ -596,13 +622,15 @@ Respond ONLY with JSON."""
         Args:
             db: Database session
             article: Article to process
+            extraction: Extraction result, requested from the LLM if omitted
 
         Returns:
             Tuple of (entities, mappings) lists (not yet committed)
         """
         try:
             # Extract entities using LLM
-            extraction = self._extract_entities(db, article)
+            if extraction is None:
+                extraction = self._extract_entities(db, article)
             entities_data = extraction.get('entities', [])
 
             # ✨ NEW: Add theme-based ETF mappings (for macro/sector news)
@@ -613,6 +641,22 @@ Respond ONLY with JSON."""
 
             new_entities = []
             mappings = []
+            mapped_ids: set[str] = set()
+
+            def add_mapping(entity_id: str, exposure: str, confidence: float, mentions: int) -> None:
+                # "Apple" and "Apple Inc." resolve to the same ticker. A second
+                # mapping would duplicate the impact score and every prediction.
+                if entity_id in mapped_ids:
+                    return
+                mapped_ids.add(entity_id)
+                mappings.append(NewsEntityMapping(
+                    news_id=str(article.news_id),
+                    entity_id=entity_id,
+                    exposure_type=exposure,
+                    confidence=confidence,
+                    mention_count=mentions,
+                    created_at=datetime.now(UTC)
+                ))
 
             for ent in entities_data:
                 entity_text = ent.get('text', '')
@@ -663,23 +707,15 @@ Respond ONLY with JSON."""
                             }
                         )
 
+                        # None means the entity is already stored; the article
+                        # still has to be mapped to it.
                         if entity:
                             new_entities.append(entity)
-
-                            # Create mapping
-                            mapping = NewsEntityMapping(
-                                news_id=str(article.news_id),
-                                entity_id=ticker,
-                                exposure_type=exposure_type,
-                                confidence=confidence,
-                                mention_count=mention_count,
-                                created_at=datetime.now(UTC)
-                            )
-                            mappings.append(mapping)
+                        add_mapping(ticker, exposure_type, confidence, mention_count)
 
                 # Handle sectors
                 elif entity_type == 'sector':
-                    sector_code = self.SECTORS.get(entity_text, 'OTHER')
+                    sector_code = self._sector_code(entity_text)
 
                     # Create or get sector entity
                     entity = self._get_or_create_entity_no_commit(
@@ -692,17 +728,7 @@ Respond ONLY with JSON."""
 
                     if entity:
                         new_entities.append(entity)
-
-                        # Create mapping
-                        mapping = NewsEntityMapping(
-                            news_id=str(article.news_id),
-                            entity_id=sector_code,
-                            exposure_type='indirect',
-                            confidence=confidence,
-                            mention_count=mention_count,
-                            created_at=datetime.now(UTC)
-                        )
-                        mappings.append(mapping)
+                    add_mapping(sector_code, 'indirect', confidence, mention_count)
 
                 # ✨ NEW: Handle sector ETFs (theme-based mappings)
                 elif entity_type == 'sector_etf':
@@ -720,17 +746,7 @@ Respond ONLY with JSON."""
 
                         if entity:
                             new_entities.append(entity)
-
-                            # Create mapping with indirect exposure
-                            mapping = NewsEntityMapping(
-                                news_id=str(article.news_id),
-                                entity_id=ticker,
-                                exposure_type='indirect',
-                                confidence=confidence,
-                                mention_count=mention_count,
-                                created_at=datetime.now(UTC)
-                            )
-                            mappings.append(mapping)
+                        add_mapping(ticker, 'indirect', confidence, mention_count)
 
                 # Handle people (optional - store as metadata for now)
                 elif entity_type == 'person':
@@ -745,6 +761,17 @@ Respond ONLY with JSON."""
             logger.error(f"Error processing entities for {article.news_id}: {e}", exc_info=True)
             return [], []
 
+    @classmethod
+    def _sector_code(cls, sector_name: str) -> str:
+        """Map an extracted sector name onto its code ('OTHER' if unknown).
+
+        The extraction prompt's own example is "Technology Sector", so the
+        suffix and the casing must not decide whether a sector is recognised.
+        """
+        name = sector_name.strip().lower().removesuffix('sector').strip()
+        codes = {known.lower(): code for known, code in cls.SECTORS.items()}
+        return codes.get(name, 'OTHER')
+
     def _get_or_create_entity_no_commit(
         self,
         db: Session,
@@ -754,7 +781,7 @@ Respond ONLY with JSON."""
         metadata: dict | None = None
     ) -> Entity | None:
         """
-        Get existing entity or create new one WITHOUT committing.
+        Prepare a new entity WITHOUT committing, unless it is already stored.
 
         Args:
             db: Database session
@@ -764,7 +791,7 @@ Respond ONLY with JSON."""
             metadata: Additional metadata
 
         Returns:
-            Entity object (not yet committed) or None
+            New Entity (not yet committed), or None if it already exists
         """
         # Check if entity already exists
         entity = db.scalar(select(Entity).where(
@@ -780,7 +807,7 @@ Respond ONLY with JSON."""
                 entity_id=entity_id,
                 entity_type=entity_type,
                 entity_name=entity_name,
-                metadata=metadata or {},
+                metadata_=metadata or {},
                 created_at=datetime.now(UTC)
             )
             logger.debug(f"Preparing new entity: {entity_id} ({entity_name})")
@@ -797,8 +824,11 @@ Respond ONLY with JSON."""
         Returns:
             Extraction results dictionary
         """
-        from src.models.processed_news import ProcessedNews
+        prompt = self._build_extraction_prompt(db, article)
+        return self._request_extraction(prompt) or {'entities': []}
 
+    def _build_extraction_prompt(self, db: Session, article: RawNews) -> str:
+        """Fill the prompt template with the best available article content."""
         # Try to get processed version for richer content
         processed = db.scalar(select(ProcessedNews).where(
             ProcessedNews.news_id == article.news_id
@@ -811,42 +841,37 @@ Respond ONLY with JSON."""
                 f.get('fact', '') if isinstance(f, dict) else str(f)
                 for f in processed.key_facts[:10]  # Use top 10 facts
             ])
-            content = f"{article.title}\n\n{facts_text}"
+            content = facts_text
         else:
             # Fallback to raw text
-            content = f"{article.title}\n\n{article.full_text}"
+            content = article.full_text
 
         # Prepare prompt. Budget in tokens and cut on a sentence boundary,
         # matching the content agent - the previous hard character slice had
         # no stated budget and could hand the model a truncated word.
-        prompt = self.prompt_template.format(
+        return self.prompt_template.format(
             title=article.title,
             content=truncate_for_prompt(content, EXTRACTION_CONTENT_TOKENS),
         )
 
+    def _request_extraction(self, prompt: str) -> dict | None:
+        """Ask the LLM for entities. Needs no database, so it can run on a worker thread.
+
+        Returns:
+            The extraction, or None if the reply was unusable
+        """
         try:
-            # Extract entities with LLM
-            logger.debug(f"Extracting entities from article {article.news_id}")
             result = self.llm.generate_json(prompt, temperature=0.1)
-
-            # Validate structure
-            if not isinstance(result, dict):
-                logger.warning("LLM returned non-dict result, using empty entities")
-                return {'entities': []}
-
-            if 'entities' not in result or not isinstance(result.get('entities'), list):
-                logger.warning("LLM result missing or invalid 'entities' field")
-                return {'entities': []}
-
-            return result
-
         except ValueError as e:
-            # JSON parsing failed - return empty result
-            logger.error(f"Error extracting entities from {article.news_id}: {e}")
-            return {'entities': []}
-        except Exception as e:
-            logger.error(f"Error extracting entities from {article.news_id}: {e}")
-            raise
+            # JSON parsing failed
+            logger.error(f"Error extracting entities: {e}")
+            return None
+
+        if not isinstance(result.get('entities'), list):
+            logger.warning("LLM result missing or invalid 'entities' field")
+            return None
+
+        return result
 
     def get_statistics(self) -> dict:
         """
@@ -854,8 +879,6 @@ Respond ONLY with JSON."""
 
         Uses scoped session for isolation.
         """
-        from sqlalchemy import func
-
         with get_scoped_session() as db:
             total_mappings = db.scalar(select(func.count()).select_from(NewsEntityMapping))
             total_entities = db.scalar(select(func.count()).select_from(Entity))
@@ -884,7 +907,7 @@ Respond ONLY with JSON."""
             return {
                 'total_mappings': total_mappings,
                 'total_entities': total_entities,
-                'by_type': {et: count for et, count in by_type},
+                'by_type': dict(by_type),
                 'top_entities': [
                     {'entity_id': eid, 'name': name, 'mentions': count}
                     for eid, name, count in top_entities

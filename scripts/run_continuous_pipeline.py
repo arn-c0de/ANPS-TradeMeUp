@@ -17,7 +17,7 @@ import time
 from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import psutil
@@ -33,13 +33,13 @@ from src.agents.confidence_calibration_agent import ConfidenceCalibrationAgent
 from src.agents.content_understanding_agent import ContentUnderstandingAgent
 from src.agents.correlation_analysis_agent import CorrelationAnalysisAgent
 from src.agents.data_quality_agent import DataQualityAgent
-from src.agents.entity_mapping_agent import EntityMappingAgent
+from src.agents.entity_mapping_agent import EntityMappingAgent, entity_attempts_left
 
 # NEW AGENTS from Phase 2
 from src.agents.fact_verification_agent import FactVerificationAgent
 from src.agents.impact_scoring_agent import ImpactScoringAgent
 from src.agents.ingestion_agent import IngestionAgent
-from src.agents.meta_strategy_agent import MetaStrategyAgent
+from src.agents.meta_strategy_agent import ENSEMBLE_MODEL_VERSION, MetaStrategyAgent
 from src.agents.model_performance_monitor import ModelPerformanceMonitor
 from src.agents.prediction_agent import PredictionAgent
 from src.agents.regime_detection_agent import RegimeDetectionAgent
@@ -98,9 +98,14 @@ MAX_BATCH_SIZES = {
 DEFAULT_MAX_BATCH_SIZE = 50
 MIN_BATCH_SIZE = 5
 
-# Only impact scores at or above this level get a prediction, one per horizon.
-MIN_IMPACT_FOR_PREDICTION = 0.4
+# Selection criteria of the agents, mirrored by the pending-work count. Rows an
+# agent never picks up must not count as a backlog.
+MIN_QUALITY_FOR_CONTENT = 0.6
+SURPRISE_EVENT_TYPES = ('earnings', 'guidance')
+PREDICTION_LOOKBACK_DAYS = 7
 PREDICTION_HORIZONS = ('1d', '5d', '20d')
+
+FEED_FETCH_METHOD = 'fetch_all_rss_feeds'
 
 # Brief pause between iterations while a backlog is still being worked off.
 BACKLOG_PAUSE_SECONDS = 2
@@ -134,7 +139,7 @@ class PipelinePhase:
 # Ordered pipeline. `process_batch` is what actually writes records; a phase
 # that calls `get_statistics` only reports on work someone else did.
 PHASES: tuple[PipelinePhase, ...] = (
-    PipelinePhase(1, 'Data Ingestion', IngestionAgent, method='fetch_all_rss_feeds'),
+    PipelinePhase(1, 'Data Ingestion', IngestionAgent, method=FEED_FETCH_METHOD),
     PipelinePhase(2, 'Quality Assessment', DataQualityAgent, batch_key='quality'),
     PipelinePhase(3, 'Content Analysis', ContentUnderstandingAgent, batch_key='content'),
     PipelinePhase(4, 'Entity Mapping', EntityMappingAgent, batch_key='entity'),
@@ -189,6 +194,9 @@ class ContinuousPipeline:
         self.check_interval = check_interval
         self.max_memory_mb = max_memory_mb
         self.running = False
+        self._stop_requested = False
+        self._last_pending: dict[str, int] = {}
+        self._last_fetch: float | None = None  # monotonic time of the last feed fetch
         self.db: object | None = None
         self.started_at_utc: datetime | None = None
 
@@ -248,7 +256,10 @@ class ContinuousPipeline:
         """Handle shutdown signals gracefully"""
         logger.info(f"Received signal {signum}, initiating graceful shutdown...")
         activity_logger.log_activity(f"Shutdown signal received: {signum}", "WARNING")
-        self.stop()
+        # Only flag the request: closing the session here would pull it out from
+        # under the phase this signal interrupted.
+        self._stop_requested = True
+        self.running = False
 
     def _check_memory(self) -> float:
         """Check current memory usage and trigger GC if needed"""
@@ -309,6 +320,9 @@ class ContinuousPipeline:
 
     def _check_for_external_stop(self):
         """Stop the worker when the GUI sends a shared stop request."""
+        if self._stop_requested:
+            self.stop()
+            raise KeyboardInterrupt
         if self._stop_requested_via_db():
             logger.info("External stop request detected from GUI control.")
             activity_logger.log_activity("Continuous Pipeline stop request acknowledged", "INFO")
@@ -423,7 +437,7 @@ class ContinuousPipeline:
                 pending = self._count_pending_work()
                 total_pending = sum(pending.values())
 
-                if total_pending > 0:
+                if self._backlog_is_shrinking(pending):
                     breakdown = ", ".join(f"{stage}:{count}" for stage, count in pending.items())
                     logger.info(f"Found {total_pending} items pending ({breakdown})")
                     logger.info("Continuing immediately to process backlog...")
@@ -441,7 +455,7 @@ class ContinuousPipeline:
                 self.consecutive_errors += 1
 
                 logger.error(f"Error in pipeline iteration #{iteration} (consecutive: {self.consecutive_errors}): {e}", exc_info=True)
-                activity_logger.log_activity(f"Pipeline error: {str(e)}", "ERROR")
+                activity_logger.log_activity(f"Pipeline error: {e!s}", "ERROR")
 
                 # Close DB session if still open
                 if self.db:
@@ -472,6 +486,19 @@ class ContinuousPipeline:
                     finally:
                         self.db = None
 
+    def _backlog_is_shrinking(self, pending: dict[str, int]) -> bool:
+        """Whether another iteration right away is likely to get work done.
+
+        Some rows stay pending for good, e.g. an article that names no tradeable
+        entity. Looping on "anything pending" refetched every feed and sent
+        those articles to the LLM again every two seconds.
+        """
+        previous, self._last_pending = self._last_pending, pending
+        return any(
+            0 < count and count < previous.get(stage, count + 1)
+            for stage, count in pending.items()
+        )
+
     @staticmethod
     def _count_pending_work() -> dict[str, int]:
         """Count rows still waiting at each pipeline stage.
@@ -481,14 +508,15 @@ class ContinuousPipeline:
         fails - a counting problem must not stall the pipeline.
         """
         from src.models.analysis import ImpactScore, SurpriseScore
+        from src.models.data_quality import DataQualityScore
         from src.models.entities import NewsEntityMapping
         from src.models.predictions import Prediction
 
-        def missing_for(db, related_model):
+        def missing_for(db, related_model, *criteria):
             """ProcessedNews rows with no matching row in ``related_model``."""
             return db.scalar(select(func.count()).select_from(select(ProcessedNews).outerjoin(
                 related_model, ProcessedNews.news_id == related_model.news_id
-            ).where(related_model.news_id.is_(None)).subquery()))
+            ).where(related_model.news_id.is_(None), *criteria).subquery()))
 
         try:
             with SessionLocal() as db:
@@ -498,7 +526,9 @@ class ContinuousPipeline:
 
                 # Quality-checked RawNews that has not been through NLP yet.
                 unanalyzed = db.scalar(select(func.count()).select_from(select(RawNews).where(
-                    RawNews.quality_score.any()
+                    RawNews.quality_score.any(
+                        DataQualityScore.quality_score >= MIN_QUALITY_FOR_CONTENT
+                    )
                 ).outerjoin(
                     ProcessedNews, RawNews.news_id == ProcessedNews.news_id
                 ).where(ProcessedNews.news_id.is_(None)).subquery()))
@@ -506,10 +536,17 @@ class ContinuousPipeline:
                 # Predictions reference articles through a JSON array, so there
                 # is no join to count them directly. Estimate instead: each
                 # high-impact score should yield one prediction per horizon.
+                cutoff = datetime.now(UTC) - timedelta(days=PREDICTION_LOOKBACK_DAYS)
                 high_impact = db.scalar(select(func.count()).select_from(ImpactScore).where(
-                    ImpactScore.impact_score >= MIN_IMPACT_FOR_PREDICTION
+                    ImpactScore.impact_score >= settings.min_prediction_impact_threshold,
+                    ImpactScore.created_at >= cutoff,
                 ))
-                existing_predictions = db.scalar(select(func.count()).select_from(Prediction))
+                # Predictions carry the impact score's time as `timestamp`;
+                # ensembles are derived and answer no impact score.
+                existing_predictions = db.scalar(select(func.count()).select_from(Prediction).where(
+                    Prediction.timestamp >= cutoff,
+                    Prediction.model_version != ENSEMBLE_MODEL_VERSION,
+                ))
                 unpredicted = max(
                     0, high_impact * len(PREDICTION_HORIZONS) - existing_predictions
                 )
@@ -517,9 +554,13 @@ class ContinuousPipeline:
                 return {
                     'assessed': unassessed,
                     'analyzed': unanalyzed,
-                    'mapped': missing_for(db, NewsEntityMapping),
-                    'surprised': missing_for(db, SurpriseScore),
-                    'scored': missing_for(db, ImpactScore),
+                    'mapped': missing_for(db, NewsEntityMapping, entity_attempts_left()),
+                    'surprised': missing_for(
+                        db, SurpriseScore, ProcessedNews.event_type.in_(SURPRISE_EVENT_TYPES)
+                    ),
+                    'scored': missing_for(
+                        db, ImpactScore, ProcessedNews.news_id.in_(select(NewsEntityMapping.news_id))
+                    ),
                     'predicted': unpredicted,
                 }
         except Exception as e:
@@ -529,6 +570,17 @@ class ContinuousPipeline:
     def _phase_is_enabled(self, phase: PipelinePhase) -> bool:
         """Whether a settings-gated phase should run this iteration."""
         return phase.setting is None or bool(getattr(settings, phase.setting, False))
+
+    def _feeds_are_due(self) -> bool:
+        """Whether ``check_interval`` has passed since the last feed fetch.
+
+        Iterations that only work off a backlog follow each other within
+        seconds and must not download every feed again.
+        """
+        return (
+            self._last_fetch is None
+            or time.monotonic() - self._last_fetch >= self.check_interval
+        )
 
     def _auto_process_predictions(self):
         """Phase 10.5: turn fresh predictions into outcomes and simulations."""
@@ -557,7 +609,13 @@ class ContinuousPipeline:
             )
             return None
 
+        is_fetch = phase.method == FEED_FETCH_METHOD
+        if is_fetch and not self._feeds_are_due():
+            logger.debug("Feeds were fetched less than %ss ago, skipping", self.check_interval)
+            return None
+
         self._check_for_external_stop()
+        started = time.monotonic()
         activity_logger.log_phase(phase.number, phase.name)
 
         try:
@@ -576,6 +634,9 @@ class ContinuousPipeline:
             # An optional phase must not take the whole iteration down.
             logger.warning(f"Phase {phase.number} ({phase.name}) failed: {e}")
             return None
+
+        if is_fetch:
+            self._last_fetch = started
 
         # Handlers phrase their own result line; agent phases get the generic one.
         if not phase.handler:
@@ -598,7 +659,7 @@ class ContinuousPipeline:
                 result = self._run_phase(phase)
 
                 # Ingestion reports {feed: count}; the caller wants the total.
-                if phase.method == 'fetch_all_rss_feeds' and result:
+                if phase.method == FEED_FETCH_METHOD and result:
                     new_articles = sum(result.values())
 
             return new_articles
@@ -663,8 +724,8 @@ Examples:
     parser.add_argument(
         '--interval',
         type=int,
-        default=300,
-        help='Seconds between pipeline runs (default: 300)'
+        default=settings.pipeline_interval_minutes * 60,
+        help='Seconds between pipeline runs (default: PIPELINE_INTERVAL_MINUTES)'
     )
     parser.add_argument(
         '--max-memory',

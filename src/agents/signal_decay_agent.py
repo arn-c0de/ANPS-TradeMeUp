@@ -27,7 +27,7 @@ class SignalDecayAgent:
     EVENT_HALF_LIVES = {
         'earnings': 3.0,  # Earnings impact decays fast
         'guidance': 7.0,  # Guidance lasts longer
-        'M&A': 14.0,  # M&A news has lasting impact
+        'm_and_a': 14.0,  # M&A news has lasting impact
         'legal': 21.0,  # Legal issues linger
         'crisis': 10.0,  # Crises decay medium-term
         'product': 15.0,  # Product launches have medium impact
@@ -66,6 +66,8 @@ class SignalDecayAgent:
         """
         half_life_days = self.EVENT_HALF_LIVES.get(event_type, self.EVENT_HALF_LIVES['default'])
         half_life_hours = half_life_days * 24
+        # A feed timestamp slightly in the future must not amplify the signal.
+        time_elapsed_hours = max(0.0, time_elapsed_hours)
 
         if model_type == 'exponential':
             # Exponential decay: I(t) = I_0 * e^(-λt)
@@ -188,9 +190,15 @@ class SignalDecayAgent:
             hours_elapsed = time_elapsed.total_seconds() / 3600
 
             # Calculate decayed impact
+            from src.models.processed_news import ProcessedNews
+
+            event_type = db.scalar(select(ProcessedNews.event_type).where(
+                ProcessedNews.news_id == news_id
+            ).limit(1))
             current_impact = self.calculate_decay(
                 initial_impact=decay_model.initial_impact,
                 time_elapsed_hours=hours_elapsed,
+                event_type=event_type or 'default',
                 model_type=decay_model.model_type
             )
 
@@ -209,14 +217,22 @@ class SignalDecayAgent:
         from src.models.database import get_scoped_session
 
         with get_scoped_session() as db:
-            # Find impact scores without decay models
-            impact_scores = db.scalars(select(ImpactScore).outerjoin(
+            # Articles without a decay model. An article has one impact score per
+            # entity but only one decay model (news_id is the primary key), so
+            # the strongest impact stands for the article. One model per score
+            # violated the key as soon as an article named two entities.
+            impact_scores = db.execute(select(
+                ImpactScore.news_id,
+                func.max(ImpactScore.impact_score).label('impact_score')
+            ).outerjoin(
                 SignalDecayModel,
                 ImpactScore.news_id == SignalDecayModel.news_id
             ).where(
                 SignalDecayModel.news_id.is_(None)
+            ).group_by(
+                ImpactScore.news_id
             ).order_by(
-                ImpactScore.created_at.desc()
+                func.max(ImpactScore.created_at).desc()
             ).limit(limit)).all()
 
             logger.info(f"Creating decay models for {len(impact_scores)} impact scores")
@@ -249,10 +265,7 @@ class SignalDecayAgent:
                     logger.error(f"Error creating decay model for {score.news_id}: {e}")
                     continue
 
-            # Bulk save all decay models (using merge for upsert behavior)
-            if decay_models:
-                for model in decay_models:
-                    db.merge(model)
+            db.add_all(decay_models)
 
             if half_lives:
                 stats['avg_half_life'] = sum(half_lives) / len(half_lives)

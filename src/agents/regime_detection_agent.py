@@ -65,7 +65,8 @@ class RegimeDetectionAgent:
             'spy_ma200': 450.0,
             'realized_volatility': 15.0,
             'breadth': 0.0,
-            'lookback_days': 0
+            'lookback_days': 0,
+            'data_available': False
         }
 
     def _fetch_market_data(self, lookback_days: int = 252) -> dict:
@@ -119,7 +120,6 @@ class RegimeDetectionAgent:
         except Exception as e:
             logger.error(f"Error fetching market data: {e}")
             return self._get_default_indicators()
-            return {}
 
     def _classify_volatility(self, vix: float) -> str:
         """
@@ -274,7 +274,8 @@ class RegimeDetectionAgent:
                 'spy_ma200': market_data['spy_ma200'],
                 'realized_volatility': market_data['realized_volatility'],
                 'market_breadth': market_data['breadth'],
-                'data_available': True
+                # False when the indicators are placeholders after a failed fetch
+                'data_available': market_data.get('data_available', True)
             }
         }
 
@@ -325,13 +326,13 @@ class RegimeDetectionAgent:
         ).limit(1))
 
     def process_batch(self, limit: int = 1) -> dict:
-        """Process market regime detection."""
+        """Detect the current market regime and store it."""
         try:
-            result = self.detect_regime()
+            regime = self.update_regime()
             return {
                 'success': True,
-                'regime_detected': result['regime'] if result else None,
-                'regimes_updated': 1 if result else 0
+                'regime_detected': regime.regime,
+                'regimes_updated': 1
             }
         except Exception as e:
             logger.error(f"Error in process_batch: {e}")

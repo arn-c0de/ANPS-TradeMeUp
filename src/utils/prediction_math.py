@@ -30,7 +30,14 @@ def get_predicted_direction(prediction, default: str = "flat") -> str:
         prediction: Prediction object with a ``direction_probabilities`` mapping.
         default: Value to return when no usable probabilities are stored.
     """
-    probabilities = ensure_dict(getattr(prediction, "direction_probabilities", None), {})
+    return direction_from_probabilities(
+        getattr(prediction, "direction_probabilities", None), default
+    )
+
+
+def direction_from_probabilities(raw_probabilities, default: str = "flat") -> str:
+    """Return the most likely direction for a stored probabilities payload."""
+    probabilities = ensure_dict(raw_probabilities, {})
 
     # Ignore entries without a comparable probability: max() would raise on a
     # None value, and a stored null carries no information anyway.
@@ -74,6 +81,21 @@ def direction_was_correct(prediction, actual_return_pct: float | None) -> bool:
     if predicted == "down":
         return actual_return_pct < 0
     return abs(actual_return_pct) < FLAT_RETURN_TOLERANCE_PCT
+
+
+def is_within_return_interval(prediction, actual_return_pct: float) -> bool | None:
+    """Whether the realised move lies inside the predicted p05-p95 interval.
+
+    Returns None when the prediction stores no usable interval.
+    """
+    expected_return = ensure_dict(getattr(prediction, "expected_return", None), {})
+    low, high = expected_return.get("p05"), expected_return.get("p95")
+    if not all(isinstance(bound, (int, float)) for bound in (low, high)):
+        return None
+
+    # p05 is only written together with an explicit is_percentage flag.
+    scale = 1.0 if expected_return.get("is_percentage") else 100.0
+    return bool(low * scale <= actual_return_pct <= high * scale)
 
 
 def get_expected_return_pct(prediction) -> float:

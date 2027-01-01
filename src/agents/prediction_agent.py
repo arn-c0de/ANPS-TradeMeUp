@@ -9,14 +9,14 @@ OPTIMIZED VERSION:
 """
 import logging
 import math
-import pickle
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
 import xgboost as xgb
-from sqlalchemy import select
+from sqlalchemy import any_, cast, select
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Session
 
 from src.config.settings import settings
@@ -117,12 +117,12 @@ class PredictionAgent:
         Returns:
             Loaded model or None
         """
-        model_path = Path(settings.model_path) / f"{self.model_version}.pkl"
+        model_path = Path(settings.model_path) / f"{self.model_version}.ubj"
 
         if model_path.exists():
             try:
-                with open(model_path, 'rb') as f:
-                    model = pickle.load(f)
+                model = xgb.XGBClassifier()
+                model.load_model(model_path)
                 logger.info(f"Loaded model from {model_path}")
                 return model
             except Exception as e:
@@ -190,8 +190,13 @@ class PredictionAgent:
         classes = getattr(self.model, 'classes_', None)
         if classes is not None and len(classes) == len(probas):
             matched = False
-            for label, probability in zip(classes, probas):
-                key = self.CLASS_LABEL_ALIASES.get(str(label).lower())
+            labels = [str(label).lower() for label in classes]
+            aliases = self.CLASS_LABEL_ALIASES
+            if '-1' in labels:
+                # Signed labels: here 0 is flat and 1 is up, not down and flat.
+                aliases = {**aliases, '0': 'flat', '1': 'up'}
+            for label, probability in zip(labels, probas, strict=True):
+                key = aliases.get(label)
                 if key:
                     direction_probabilities[key] = float(probability)
                     matched = True
@@ -204,7 +209,7 @@ class PredictionAgent:
             classes,
         )
         order = ['down', 'flat', 'up']
-        for key, probability in zip(order, probas):
+        for key, probability in zip(order, probas, strict=False):
             direction_probabilities[key] = float(probability)
         return direction_probabilities
 
@@ -474,9 +479,7 @@ class PredictionAgent:
             all_predictions = []
 
             # Horizon coverage for the selected impacts, in one query.
-            covered = self._existing_horizons_by_news(
-                db, {impact.entity_id for impact in impact_scores}
-            )
+            covered = self._existing_horizons_by_news(db, impact_scores)
 
             # Process all impact scores WITHOUT committing
             for impact in impact_scores:
@@ -563,9 +566,7 @@ class PredictionAgent:
         # Build the coverage map once for every candidate entity. This used to
         # be a query per candidate per horizon - roughly 300 round trips, each
         # loading every prediction the entity ever had.
-        covered = self._existing_horizons_by_news(
-            db, {impact.entity_id for impact in impact_scores}
-        )
+        covered = self._existing_horizons_by_news(db, impact_scores)
 
         # Filter out those that already have predictions for ALL horizons
         to_predict = []
@@ -583,21 +584,27 @@ class PredictionAgent:
         logger.info(f"Found {len(to_predict)} impact scores needing predictions")
         return to_predict
 
-    def _existing_horizons_by_news(self, db: Session, entity_ids: set) -> dict:
+    def _existing_horizons_by_news(self, db: Session, impacts: list[ImpactScore]) -> dict:
         """Map (entity_id, news_id) -> set of horizons already predicted.
 
-        related_news_ids is a JSON array, so membership is resolved in Python -
-        but over a single query for all entities rather than one per entity and
-        horizon.
+        One query for all impacts. Only predictions that reference one of their
+        articles are read, through the GIN index on related_news_ids; reading
+        everything an entity ever had grew with the age of the database.
         """
-        if not entity_ids:
+        if not impacts:
             return {}
 
+        articles = {str(impact.news_id) for impact in impacts}
         rows = db.execute(select(
             Prediction.entity_id,
             Prediction.horizon,
             Prediction.related_news_ids,
-        ).where(Prediction.entity_id.in_(entity_ids))).all()
+        ).where(
+            Prediction.entity_id.in_({impact.entity_id for impact in impacts}),
+            Prediction.related_news_ids.contains(
+                any_(cast([[news_id] for news_id in articles], ARRAY(JSONB)))
+            ),
+        )).all()
 
         covered: dict[tuple, set] = {}
         for entity_id, horizon, related_news_ids in rows:

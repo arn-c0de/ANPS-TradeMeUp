@@ -2,10 +2,11 @@
 import logging
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import Row, select
 from sqlalchemy.orm import Session
 
-from src.models.predictions import Prediction, PredictionOutcome
+from src.models.predictions import Prediction
+from src.services.outcome_queries import predictions_with_outcomes
 from src.utils.prediction_math import direction_was_correct
 
 logger = logging.getLogger(__name__)
@@ -88,21 +89,14 @@ class ABTestingAgent:
         cutoff = datetime.now(UTC) - timedelta(days=lookback_days)
 
         # Get predictions for both models
-        predictions_a = self.db.scalars(select(Prediction).join(
-            PredictionOutcome,
-            Prediction.prediction_id == PredictionOutcome.prediction_id
-        ).where(
-            Prediction.model_version == model_a,
-            Prediction.created_at >= cutoff
-        )).all()
-
-        predictions_b = self.db.scalars(select(Prediction).join(
-            PredictionOutcome,
-            Prediction.prediction_id == PredictionOutcome.prediction_id
-        ).where(
-            Prediction.model_version == model_b,
-            Prediction.created_at >= cutoff
-        )).all()
+        predictions_a, predictions_b = (
+            predictions_with_outcomes(
+                self.db,
+                Prediction.model_version == model,
+                Prediction.created_at >= cutoff,
+            )
+            for model in (model_a, model_b)
+        )
 
         if len(predictions_a) < 20 or len(predictions_b) < 20:
             return {
@@ -148,29 +142,16 @@ class ABTestingAgent:
             'confidence_level': significance.get('confidence_level', 0.0)
         }
 
-    def _calculate_metrics(self, predictions: list[Prediction]) -> dict:
+    def _calculate_metrics(self, predictions: list[Row]) -> dict:
         """Calculate metrics for a set of predictions."""
         correct = 0
         accuracies = []
 
-        # Fetch every outcome in one query rather than one per prediction.
-        outcomes = {}
-        if predictions:
-            outcomes = {
-                row.prediction_id: row
-                for row in self.db.scalars(select(PredictionOutcome).where(
-                    PredictionOutcome.prediction_id.in_(
-                        [pred.prediction_id for pred in predictions]
-                    )
-                )).all()
-            }
-
         for pred in predictions:
-            outcome = outcomes.get(pred.prediction_id)
-            if not outcome or outcome.actual_return is None:
+            if pred.actual_return is None:
                 continue
 
-            is_correct = direction_was_correct(pred, outcome.actual_return)
+            is_correct = direction_was_correct(pred, pred.actual_return)
             if is_correct:
                 correct += 1
             accuracies.append(1 if is_correct else 0)
@@ -207,7 +188,7 @@ class ABTestingAgent:
             # Two-sample t-test
             t_stat, p_value = stats.ttest_ind(sample_a, sample_b)
 
-            is_significant = p_value < alpha
+            is_significant = bool(p_value < alpha)
             confidence_level = (1 - p_value) * 100
 
             return {

@@ -159,7 +159,7 @@ class TradingSimulationEngine:
         """Check if a stock qualifies as an ultra-penny stock (< $0.001)."""
         return is_ultra_penny_stock(self.config, price)
 
-    def _calculate_dynamic_shares(self, price: float, base_shares: int = None) -> int:
+    def _calculate_dynamic_shares(self, price: float, base_shares: int | None = None) -> int:
         """
         Calculate appropriate number of shares based on price to achieve realistic position sizes.
 
@@ -690,7 +690,10 @@ class TradingSimulationEngine:
 
         predicted_direction = self._get_predicted_direction(prediction)
         expected_return_pct = self._get_expected_return_pct(prediction)
-        confidence = prediction.calibrated_confidence or prediction.confidence or 0.0
+        # A calibrated confidence of 0.0 is a verdict, not a missing value
+        confidence = prediction.calibrated_confidence
+        if confidence is None:
+            confidence = prediction.confidence or 0.0
 
         performance, actual_return_pct = self._resolve_actual_return(db, prediction, entity)
 

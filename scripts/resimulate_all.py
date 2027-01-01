@@ -63,7 +63,7 @@ def _resimulate_single(sim_data: tuple) -> dict:
             'skipped': 0 or 1
         }
     """
-    sim_id, pred_id, entity_id, entity_name, horizon, index, total = sim_data
+    sim_id, _pred_id, _entity_id, entity_name, horizon, index, total = sim_data
 
     stats = {
         'processed': 0,
@@ -139,7 +139,7 @@ def _resimulate_single(sim_data: tuple) -> dict:
     return stats
 
 
-def resimulate_all(db: Session, limit: int = None, workers: int = 4) -> dict:
+def resimulate_all(db: Session, limit: int | None = None, workers: int = 4) -> dict:
     """
     Recalculate all existing trading simulations using parallel processing.
 

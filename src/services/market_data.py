@@ -19,7 +19,23 @@ logger = logging.getLogger(__name__)
 # Historical bars change at most once per trading day, but an unbounded cache
 # would pin a stale snapshot for the whole process lifetime.
 HISTORICAL_CACHE_TTL = 300  # seconds
-HISTORICAL_CACHE_MAX_ENTRIES = 32
+HISTORICAL_CACHE_MAX_ENTRIES = 256
+
+# A symbol without data is not requested again for this long. Without it, a
+# delisted ticker cost a network round trip for every prediction that names it.
+FAILED_FETCH_TTL = 60  # seconds
+
+# Periods yfinance accepts, with the number of days each one covers
+_PERIODS_BY_DAYS = ((7, '7d'), (30, '1mo'), (90, '3mo'), (180, '6mo'), (365, '1y'), (730, '2y'))
+_LONGEST_PERIOD = '5y'
+
+
+def period_covering(days: int) -> str:
+    """Shortest yfinance period reaching ``days`` back from now.
+
+    Requests of similar length share one cache entry this way.
+    """
+    return next((period for limit, period in _PERIODS_BY_DAYS if days <= limit), _LONGEST_PERIOD)
 
 
 class MarketDataProvider:
@@ -40,6 +56,10 @@ class MarketDataProvider:
         self._min_request_interval = 0.1  # 100ms between requests per ticker
         self._global_last_request = time.time()
         self._global_min_interval = 0.05  # 50ms between any requests
+
+        # Concurrent callers of one quote or history wait for a single download
+        self._fetch_locks: dict[tuple, threading.Lock] = {}
+        self._failed_at: dict[tuple, float] = {}
 
         # Suppress yfinance logging
         logging.getLogger('yfinance').setLevel(logging.CRITICAL)
@@ -68,29 +88,32 @@ class MarketDataProvider:
             '^GSPC': 'S&P 500', '^DJI': 'Dow Jones', '^IXIC': 'NASDAQ', '^RUT': 'Russell 2000'
         }
 
-    def _rate_limit(self, symbol: str = None):
+    def _rate_limit(self, symbol: str | None = None):
         """Apply rate limiting to avoid yfinance throttling
 
         Args:
             symbol: Optional ticker symbol for per-ticker rate limiting
         """
+        # Reserve a slot under the lock but wait outside it, so that a ticker
+        # waiting for its own interval does not hold up all others.
         with self._rate_limit_lock:
-            # Global rate limit (all requests)
-            wait = self._global_min_interval - (time.time() - self._global_last_request)
-            if wait > 0:
-                time.sleep(wait)
-            self._global_last_request = time.time()
-
-            # Per-ticker rate limit (if symbol provided).
-            # Re-read the clock here: the global sleep above already consumed
-            # part of the per-ticker interval.
+            now = time.time()
+            slot = max(now, self._global_last_request + self._global_min_interval)
             if symbol:
-                last_seen = self._last_request_time.get(symbol)
-                if last_seen is not None:
-                    wait = self._min_request_interval - (time.time() - last_seen)
-                    if wait > 0:
-                        time.sleep(wait)
-                self._last_request_time[symbol] = time.time()
+                slot = max(slot, self._last_request_time.get(symbol, 0) + self._min_request_interval)
+                self._last_request_time[symbol] = slot
+            self._global_last_request = slot
+        if slot > now:
+            time.sleep(slot - now)
+
+    def _fetch_lock(self, key: tuple) -> threading.Lock:
+        """The lock that serialises downloads of one quote or history."""
+        return self._fetch_locks.setdefault(key, threading.Lock())
+
+    def _failed_recently(self, key: tuple) -> bool:
+        """Whether the last download for ``key`` returned nothing a moment ago."""
+        failed_at = self._failed_at.get(key)
+        return failed_at is not None and time.time() - failed_at < FAILED_FETCH_TTL
 
     def _get_cached_data(self, symbol: str, max_age: float | None = None) -> dict | None:
         """
@@ -150,6 +173,25 @@ class MarketDataProvider:
         if cached:
             return cached
 
+        key = (symbol, 'quote')
+        with self._fetch_lock(key):
+            # Another thread may have finished the same download meanwhile
+            cached = self._get_cached_data(symbol, max_age=self.cache_timeout)
+            if cached:
+                return cached
+            if self._failed_recently(key):
+                return self._get_cached_data(symbol)
+
+            data = self._fetch_live_price(symbol)
+            if data is None:
+                self._failed_at[key] = time.time()
+                return self._get_cached_data(symbol)
+            self._failed_at.pop(key, None)
+            self.cache[symbol] = data
+            return data
+
+    def _fetch_live_price(self, symbol: str) -> dict | None:
+        """Download the current quote, or None if the provider has none."""
         # Apply rate limiting before making API call
         self._rate_limit(symbol)
 
@@ -159,12 +201,12 @@ class MarketDataProvider:
 
             # Check if info is valid (not empty dict or None)
             if not info or not isinstance(info, dict):
-                return self._get_cached_data(symbol)
+                return None
 
             # A present-but-None field defeats dict.get()'s default, so every
             # numeric field goes through _coerce_price. Callers compare these
             # against thresholds and would raise on None.
-            data = {
+            return {
                 'symbol': symbol,
                 'price': self._coerce_price(
                     info.get('currentPrice') if info.get('currentPrice') is not None
@@ -181,18 +223,15 @@ class MarketDataProvider:
                 'name': info.get('longName') or symbol,
                 'timestamp': datetime.now()
             }
-            # Cache successful data
-            self.cache[symbol] = data
-            return data
         except Exception as e:
             # Check for rate limiting error
             if "Too Many Requests" in str(e) or "Rate limit" in str(e):
                 logger.warning(f"⚠️ Rate limited on {symbol}, using cached/saved data if available")
-                return self._get_cached_data(symbol)
+                return None
             # Only log if it's not a simple "not found" error
             if "404" not in str(e) and "Not Found" not in str(e):
                 logger.debug(f"Error fetching price for {symbol}: {e}")
-            return self._get_cached_data(symbol)
+            return None
 
     def _get_cached_history(self, key: tuple[str, str, str]) -> pd.DataFrame | None:
         """Return a private copy of a cached history frame, or None if expired."""
@@ -235,11 +274,33 @@ class MarketDataProvider:
         if not symbol or len(symbol) > 10 or symbol.startswith('$'):
             return None
 
+        return self._get_history(symbol, period, interval)
+
+    def _get_history(self, symbol: str, period: str, interval: str) -> pd.DataFrame | None:
+        """History from the cache, or downloaded once for all concurrent callers."""
         key = (symbol, period, interval)
         cached = self._get_cached_history(key)
         if cached is not None:
             return cached
 
+        with self._fetch_lock(key):
+            # Another thread may have finished the same download meanwhile
+            cached = self._get_cached_history(key)
+            if cached is not None:
+                return cached
+            if self._failed_recently(key):
+                return None
+
+            df = self._fetch_history(symbol, period, interval)
+            if df is None:
+                self._failed_at[key] = time.time()
+                return None
+            self._failed_at.pop(key, None)
+            self._store_history(key, df)
+            return df
+
+    def _fetch_history(self, symbol: str, period: str, interval: str) -> pd.DataFrame | None:
+        """Download OHLCV bars, or None if the provider has none."""
         # Apply rate limiting before making API call
         self._rate_limit(symbol)
 
@@ -251,7 +312,6 @@ class MarketDataProvider:
             if df is None or df.empty:
                 return None
 
-            self._store_history(key, df)
             return df
         except Exception as e:
             # Check for rate limiting error
@@ -274,23 +334,7 @@ class MarketDataProvider:
         Returns:
             DataFrame with intraday data
         """
-        key = (symbol, f"{days}d", "1m")
-        cached = self._get_cached_history(key)
-        if cached is not None:
-            return cached
-
-        self._rate_limit(symbol)
-
-        try:
-            ticker = yf.Ticker(symbol)
-            df = ticker.history(period=f"{days}d", interval="1m")
-            if df is None or df.empty:
-                return None
-            self._store_history(key, df)
-            return df
-        except Exception as e:
-            logger.error(f"Error fetching intraday data for {symbol}: {e}")
-            return None
+        return self._get_history(symbol, f"{days}d", "1m")
 
     def search_symbols(self, query: str, limit: int = 10) -> list[dict]:
         """

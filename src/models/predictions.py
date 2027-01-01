@@ -46,6 +46,9 @@ class Prediction(Base):
         Index('idx_predictions_entity_time', 'entity_id', 'timestamp'),
         Index('idx_predictions_created', 'created_at'),
         Index('idx_predictions_horizon', 'horizon', 'created_at'),  # For filtering by horizon + date
+        # Finds the predictions made from an article (related_news_ids @> [id])
+        Index('idx_predictions_related_news_gin', 'related_news_ids', postgresql_using='gin',
+              postgresql_ops={'related_news_ids': 'jsonb_path_ops'}),
     )
 
     # Derived, read-only views of the JSONB payloads. Several agents already
