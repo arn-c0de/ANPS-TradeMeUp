@@ -1,6 +1,7 @@
 """Regression tests for logic errors in the dashboard that need no database."""
 
-from datetime import UTC, datetime
+import uuid
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pandas as pd
@@ -82,3 +83,49 @@ def test_manual_dates_replace_the_quick_filter():
     assert _filter_after_date_change(None, None, "all") == "all"
     assert _filter_after_date_change("2026-01-01", "2026-01-31", "24h") is None
     assert _filter_after_date_change("2026-01-01", "2026-01-31", "all") is None
+
+
+@pytest.mark.requires_database
+def test_simulation_views_handle_sells_and_missing_values():
+    from sqlalchemy import delete
+
+    from src.gui.tabs.dashboard import get_top_performers
+    from src.gui.tabs.simulations import get_simulation_table
+    from src.models.database import SessionLocal, engine
+    from src.models.entities import Entity
+    from src.models.predictions import Prediction
+    from src.models.trading_simulation import TradingSimulation
+
+    run = uuid.uuid4().hex[:6]
+    now = datetime.now(UTC)
+    # (name, decision, expected return); large values keep them on top of other data
+    trades = ((f"{run}buy", "buy", 800.0), (f"{run}sell", "sell", -900.0))
+    names = [name for name, *_ in trades]
+    with SessionLocal() as db:
+        try:
+            for name, decision, expected in trades:
+                db.add(Entity(entity_id=name, entity_type="company", entity_name=name))
+                db.flush()
+                prediction = Prediction(
+                    prediction_id=uuid.uuid4(), entity_id=name, timestamp=now, horizon="5d",
+                    direction_probabilities={"up": 1.0}, expected_return={"mean": 0.01},
+                    confidence=0.5, model_version=run, created_at=now - timedelta(days=6),
+                )
+                db.add(prediction)
+                db.flush()
+                # No cost, risk or position values
+                db.add(TradingSimulation(
+                    prediction_id=prediction.prediction_id, entity_id=name, horizon="5d",
+                    decision=decision, expected_return_pct=expected, actual_return_pct=1.0,
+                    created_at=now))
+            db.commit()
+
+            top = str(get_top_performers(engine))
+            assert 0 < top.index(names[1]) < top.index(names[0])
+            table = str(get_simulation_table(engine, entity_filter=names))
+            assert all(name in table for name in names)
+        finally:
+            db.rollback()
+            for model in (TradingSimulation, Prediction, Entity):
+                db.execute(delete(model).where(model.entity_id.in_(names)))
+            db.commit()

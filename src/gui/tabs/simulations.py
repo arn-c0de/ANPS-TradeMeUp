@@ -471,7 +471,8 @@ def get_simulation_table(engine, entity_filter=None, date_range=None, decision_f
                         )
 
                 # Build detailed cost tooltip
-                cost_breakdown_text = f"Total: {cost_bps:.1f} bps"
+                total_cost_text = f"Total: {cost_bps:.1f} bps" if cost_bps is not None else "Total: N/A"
+                cost_breakdown_text = total_cost_text
                 cost_breakdown = _ensure_dict(sim.cost_breakdown, {})
                 if cost_breakdown:
                     cost_breakdown_text = (
@@ -483,7 +484,7 @@ def get_simulation_table(engine, entity_filter=None, date_range=None, decision_f
                         f"Borrow: {borrow_bps:.1f} bps\n"
                         f"Regulatory: {cost_breakdown.get('regulatory_bps', 0):.1f} bps\n"
                         f"─────────────\n"
-                        f"Total: {cost_bps:.1f} bps"
+                        f"{total_cost_text}"
                     )
 
                 # Extract exit strategy data

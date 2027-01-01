@@ -545,11 +545,12 @@ def get_top_performers(engine, timeframe='24h', limit=10):
             }
             cutoff = now - timeframe_map.get(timeframe, timedelta(hours=24))
 
-            # Horizon validity map (how long a prediction is valid)
+            # How long a prediction is valid. Horizons count trading sessions,
+            # and five of them take a calendar week.
             horizon_validity = {
                 '1d': timedelta(days=1),
-                '5d': timedelta(days=5),
-                '20d': timedelta(days=20)
+                '5d': timedelta(days=7),
+                '20d': timedelta(days=28)
             }
 
             # Everything below used to run in Python over every simulation in
@@ -570,11 +571,13 @@ def get_top_performers(engine, timeframe='24h', limit=10):
                     for horizon, validity in horizon_validity.items()
                 ),
             )
-            # Higher return first, lower risk second (no risk score ranks last)
+            # Larger expected gain first, lower risk second (no risk score ranks
+            # last). A sell gains from the fall it expects.
+            expected_gain = func.abs(TradingSimulation.expected_return_pct)
             risk_rank = func.coalesce(func.nullif(TradingSimulation.risk_score, 0), 1.0)
             best_per_entity = select(
                 TradingSimulation.simulation_id,
-                TradingSimulation.expected_return_pct.label("expected"),
+                expected_gain.label("expected"),
                 risk_rank.label("risk"),
             ).join(
                 Prediction, TradingSimulation.prediction_id == Prediction.prediction_id
@@ -586,7 +589,7 @@ def get_top_performers(engine, timeframe='24h', limit=10):
                 still_valid,
             ).distinct(TradingSimulation.entity_id).order_by(
                 TradingSimulation.entity_id,
-                TradingSimulation.expected_return_pct.desc(),
+                expected_gain.desc(),
                 risk_rank,
             ).subquery()
 

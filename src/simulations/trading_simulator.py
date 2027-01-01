@@ -35,6 +35,11 @@ from src.utils.prediction_math import (
 logger = logging.getLogger(__name__)
 
 
+# Calendar days a position is held. Horizons count trading sessions, while
+# financing and borrow costs also accrue over the weekend.
+HOLDING_DAYS = {"1d": 1, "5d": 7, "20d": 28}
+
+
 class TradingSimulationEngine:
     """Simulate trades based on predictions and risk framework."""
 
@@ -489,7 +494,7 @@ class TradingSimulationEngine:
         financing_config = self.config.get("cost_parameters", {}).get("overnight_financing", {})
 
         # Convert horizon to days
-        horizon_days = {"1d": 1, "5d": 5, "20d": 20}.get(horizon, 5)
+        horizon_days = HOLDING_DAYS.get(horizon, HOLDING_DAYS["5d"])
 
         # Direction determines if long or short position
         if predicted_direction == "down":
@@ -513,7 +518,7 @@ class TradingSimulationEngine:
         annual_pct = borrow_config.get("easy_to_borrow_annual_pct", 0.5)
 
         # Convert to bps for the holding period
-        horizon_days = {"1d": 1, "5d": 5, "20d": 20}.get(horizon, 5)
+        horizon_days = HOLDING_DAYS.get(horizon, HOLDING_DAYS["5d"])
         borrow_bps = (annual_pct / 100) * (horizon_days / 365) * 10000
 
         return borrow_bps
@@ -622,7 +627,10 @@ class TradingSimulationEngine:
             PredictionOutcome.prediction_id == prediction.prediction_id
         ).limit(1))
         if outcome and outcome.horizon_return is not None:
-            return {"actual_direction": get_actual_direction(outcome.horizon_return)}, outcome.horizon_return
+            return {
+                "actual_direction": get_actual_direction(outcome.horizon_return),
+                "horizon_ended": True,
+            }, outcome.horizon_return
 
         performance = self.performance_service.get_prediction_performance(prediction, entity)
         actual_return_pct = performance.get("total_return_pct") if performance else None
@@ -707,6 +715,15 @@ class TradingSimulationEngine:
         divergence_pct = None
         if actual_return_pct is not None:
             divergence_pct = expected_return_pct - actual_return_pct
+
+        # A finished trade is history. Simulating it again would replace its
+        # decision and exit levels with ones based on today's price and regime.
+        if existing and existing.decision and performance and performance.get("horizon_ended"):
+            existing.actual_return_pct = to_python_type(actual_return_pct)
+            existing.divergence_pct = to_python_type(existing.expected_return_pct - actual_return_pct
+                                                     if existing.expected_return_pct is not None
+                                                     else divergence_pct)
+            return existing
 
         # Convert numpy types to Python native types for PostgreSQL compatibility
         actual_return_pct = to_python_type(actual_return_pct)

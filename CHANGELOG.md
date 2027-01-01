@@ -19,9 +19,15 @@ All notable changes to this project will be documented in this file.
 - Trading simulations take the return over the horizon as their actual return.
   Before, they mostly kept the value from minutes after the prediction
 - The realised return no longer enters the risk score of a simulation. It let
-  the outcome influence decision, position size and exit levels. Risk scores are
-  slightly lower as a result
+  the outcome influence decision, position size and exit levels. Its weight is
+  spread over the other risk components
+- Simulations whose horizon has ended keep their decision and exit levels. The
+  pipeline recalculated them with the current price in every iteration
+- Financing and borrow costs of 5 and 20-day simulations include weekends
 - The prediction details show the result at the end of the horizon
+- Top performers rank by expected gain, so sells are no longer always last, and
+  count 5 and 20 trading sessions as 7 and 28 days
+- One simulation without cost data no longer hides the whole simulations table
 
 ### Performance
 - The browser no longer works at full load while the dashboard is open. The

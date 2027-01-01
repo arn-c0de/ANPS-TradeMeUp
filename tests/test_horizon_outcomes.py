@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 from src.services import horizon_outcomes
 from src.services.horizon_outcomes import forward_return, normalize_daily_bars
+from src.simulations.risk_calculations import RiskCalculator, RiskInputs
 from src.simulations.trading_simulator import TradingSimulationEngine
 
 NOW = datetime(2026, 3, 31, tzinfo=UTC)
@@ -154,3 +155,36 @@ def test_popup_shows_the_result_after_the_horizon():
     outcome.horizon_return = None
     for outcomes in ([outcome], []):
         assert "still open" in str(_build_horizon_result(SimpleNamespace(horizon="5d", outcome=outcomes)))
+
+
+def test_finished_simulation_keeps_its_decision():
+    engine = TradingSimulationEngine()
+    engine._get_market_snapshot = None  # must not be simulated again
+    existing = SimpleNamespace(decision="sell", expected_return_pct=-2.0, stop_loss_price=90.0,
+                               actual_return_pct=0.1, divergence_pct=-2.1)
+    prediction = SimpleNamespace(
+        prediction_id=uuid.uuid4(), entity_id="AAPL", horizon="1d", confidence=0.8,
+        calibrated_confidence=None, direction_probabilities={"up": 1.0},
+        expected_return={"mean": 0.03},
+    )
+    db = SimpleNamespace(scalar=lambda _: SimpleNamespace(horizon_return=-3.0))
+    result = engine.simulate_prediction(db, prediction, SimpleNamespace(entity_id="AAPL"), existing)
+    assert result is existing
+    assert (existing.decision, existing.stop_loss_price) == ("sell", 90.0)
+    assert (existing.actual_return_pct, existing.divergence_pct) == (-3.0, 1.0)
+
+
+def test_unknown_divergence_does_not_lower_the_risk():
+    risky = {"model_uncertainty": 1.0, "volatility_regime": "stressed", "liquidity_stress": 1.0,
+             "regime_confidence": 0.0, "transaction_cost_ratio": 1.0, "market_impact_bps": 50.0,
+             "correlation_breakdown": 1.0, "position_size_pct": 10.0, "daily_volume_usd": 1.0}
+    calculate = RiskCalculator().calculate
+    unknown = calculate(RiskInputs(divergence_pct=None, **risky))["risk_score"]
+    assert unknown > calculate(RiskInputs(divergence_pct=0.0, **risky))["risk_score"]
+    assert unknown > 0.9
+
+
+def test_holding_costs_include_the_weekend():
+    engine = TradingSimulationEngine()
+    one, five = (engine._calculate_overnight_costs("up", horizon) for horizon in ("1d", "5d"))
+    assert five == pytest.approx(7 * one)

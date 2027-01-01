@@ -79,7 +79,7 @@ class RiskCalculator:
         volatility_score = VOLATILITY_RISK_MAP.get(volatility_key, VOLATILITY_RISK_MAP["unknown"])
         regime_confidence = inputs.regime_confidence if inputs.regime_confidence is not None else 0.5
 
-        # Handle None divergence_pct gracefully (when actual return unavailable)
+        # An unknown divergence shows as 0 and is left out of the score below
         divergence_pct = inputs.divergence_pct if inputs.divergence_pct is not None else 0.0
 
         # Calculate position concentration risk
@@ -104,6 +104,10 @@ class RiskCalculator:
         weighted_sum = 0.0
         weight_total = 0.0
         for key, weight in self.weights.items():
+            # Counting it as zero risk would hold every score down and keep it
+            # from reaching max_risk_score.
+            if key == "divergence_magnitude" and inputs.divergence_pct is None:
+                continue
             component_value = components.get(key, 0.0)
             weighted_sum += weight * component_value
             weight_total += weight
