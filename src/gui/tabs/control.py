@@ -25,6 +25,7 @@ from src.models.database import SessionLocal
 from src.models.system_logs import SystemLog
 from src.utils.activity_logger import activity_logger
 from src.utils.file_tail import tail_lines
+from src.utils.redact import redact_text
 
 # Get project root
 PROJECT_ROOT = Path(__file__).parent.parent.parent.parent
@@ -103,9 +104,9 @@ def _has_recent_pipeline_activity(window_seconds: int = _PIPELINE_ACTIVITY_WINDO
 
     for entry in entries:
         message = entry.message or ""
-        if any(signal in message for signal in stop_signals):
+        if message.startswith(stop_signals):
             return False
-        if any(signal in message for signal in activity_signals):
+        if message.startswith(activity_signals):
             return True
 
     for log_path in _PIPELINE_LOG_FILES:
@@ -125,9 +126,10 @@ def _has_recent_pipeline_activity(window_seconds: int = _PIPELINE_ACTIVITY_WINDO
                 continue
             if datetime.fromisoformat(stamp.group(1)).astimezone(UTC) < cutoff:
                 break
-            if any(signal in line for signal in stop_signals):
+            message = line[stamp.end():].partition(": ")[2]
+            if message.startswith(stop_signals):
                 return False
-            if any(signal in line for signal in activity_signals):
+            if message.startswith(activity_signals):
                 return True
     return False
 
@@ -730,7 +732,7 @@ def register_callbacks(app):
         try:
             output_file = Path("logs") / "pipeline_output.log"
             if output_file.exists():
-                recent = "\n".join(tail_lines(output_file, 100))
+                recent = "\n".join(redact_text(line) for line in tail_lines(output_file, 100))
                 if "PIPELINE COMPLETE" in recent or "COMPLETED SUCCESSFULLY" in recent:
                     return recent, "COMPLETED", "success"
                 if "ERROR" in recent and "Traceback" in recent:
@@ -738,7 +740,7 @@ def register_callbacks(app):
                 return recent, "RUNNING", "warning"
             log_file = Path("logs") / "pipeline_activity.log"
             if log_file.exists():
-                recent = "\n".join(tail_lines(log_file, 50))
+                recent = "\n".join(redact_text(line) for line in tail_lines(log_file, 50))
                 return recent, "RUNNING", "warning"
         except Exception:
             pass

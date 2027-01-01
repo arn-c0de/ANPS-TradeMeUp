@@ -1,198 +1,163 @@
-"""
-Chart overlay store helpers and DB persistence.
-"""
+"""Chart overlay store helpers and DB persistence."""
 
 import logging
-import uuid
+import math
+import re
+from uuid import UUID, uuid4
 
+from sqlalchemy import delete, select, update
+from sqlalchemy.orm import Session
+
+from src.gui.utils.options import CHART_TIMEFRAME_OPTIONS
+from src.models.chart_overlays import ChartOverlay
 from src.models.database import engine
 
 logger = logging.getLogger(__name__)
 
+OVERLAY_GROUPS = {"brackets": "#00ff88", "breaks": "#ff4444"}
+_TIMEFRAMES = tuple(sorted((option["value"] for option in CHART_TIMEFRAME_OPTIONS), key=len, reverse=True))
+_COLOR = re.compile(r"#[0-9a-fA-F]{6}")
+
 
 def normalize_overlay_store(overlays_data):
     """Ensure overlay store has the expected shape."""
-    if not isinstance(overlays_data, dict):
-        return {"tabs": {}}
-    tabs = overlays_data.get("tabs")
-    if not isinstance(tabs, dict):
-        tabs = {}
-    return {"tabs": tabs}
+    tabs = overlays_data.get("tabs") if isinstance(overlays_data, dict) else None
+    return {"tabs": tabs if isinstance(tabs, dict) else {}}
 
 
-def ensure_overlay_tab(overlays_data, tab_id):
-    """Ensure an overlay entry exists for a given tab id."""
-    tabs = overlays_data.setdefault("tabs", {})
-    tab_entry = tabs.get(tab_id)
-    if not isinstance(tab_entry, dict):
-        tab_entry = {}
-    tab_entry.setdefault("brackets", [])
-    tab_entry.setdefault("breaks", [])
-    tabs[tab_id] = tab_entry
-    return tab_entry
-
-
-def open_overlay_tab(overlays_data, tab_id):
-    """Like ensure_overlay_tab, but start from the saved lines if the store has none.
-
-    The overlay modal also lists charts without an open tab. Those are addressed
-    as "SYMBOL_timeframe" and exist only in the database until they are edited.
-    """
-    tabs = overlays_data.setdefault("tabs", {})
-    if tab_id not in tabs:
-        saved = load_overlays_from_db()["tabs"].get(tab_id)
-        if saved:
-            tabs[tab_id] = saved
-    return ensure_overlay_tab(overlays_data, tab_id)
+def overlay_price(value) -> float:
+    if not isinstance(value, (int, float, str)) or isinstance(value, bool):
+        raise ValueError("Invalid overlay price")
+    price = float(value)
+    if not math.isfinite(price):
+        raise ValueError("Invalid overlay price")
+    return price
 
 
 def flatten_overlay_items(tab_overlays: dict):
-    """Return list of (group, item) in stable order for shapes."""
-    items = []
-    for group in ("brackets", "breaks"):
-        for item in (tab_overlays or {}).get(group, []) or []:
-            items.append((group, item))
-    return items
+    """Yield the lines that are drawn, in the same order used for shape indices."""
+    if not isinstance(tab_overlays, dict):
+        return
+    for group in OVERLAY_GROUPS:
+        items = tab_overlays.get(group)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            try:
+                price = overlay_price(item.get("price"))
+            except (ValueError, OverflowError):
+                continue
+            yield group, item, price
+
+
+def resolve_overlay_chart(tab_id, tabs_data) -> tuple[str, str] | None:
+    """Resolve an open tab ID or the symbol/timeframe address of a saved chart."""
+    if not isinstance(tab_id, str):
+        return None
+    tabs = tabs_data.get("tabs", []) if isinstance(tabs_data, dict) else []
+    for tab in tabs if isinstance(tabs, list) else []:
+        if isinstance(tab, dict) and tab.get("id") == tab_id:
+            symbol, timeframe = tab.get("symbol"), tab.get("timeframe")
+            break
+    else:
+        for timeframe in _TIMEFRAMES:
+            suffix = f"_{timeframe}"
+            if tab_id.endswith(suffix):
+                symbol = tab_id.removesuffix(suffix)
+                break
+        else:
+            symbol, _, timeframe = tab_id.partition("_")
+
+    if all(isinstance(part, str) and 0 < len(part) <= 20 for part in (symbol, timeframe)):
+        return symbol, timeframe
+    return None
+
+
+def sync_overlay_chart(overlays_data, tab_id, tabs_data, chart, lines):
+    """Refresh each open alias of a chart using the persisted records."""
+    overlays = normalize_overlay_store(overlays_data)
+    overlays["tabs"] = dict(overlays["tabs"])
+    tabs = tabs_data.get("tabs", []) if isinstance(tabs_data, dict) else []
+    overlays["tabs"][tab_id] = lines
+    for tab in tabs if isinstance(tabs, list) else []:
+        if isinstance(tab, dict) and isinstance(tab.get("id"), str) and (tab.get("symbol"), tab.get("timeframe")) == chart:
+            overlays["tabs"][tab["id"]] = lines
+    return overlays
+
+
+def _ordered_overlays():
+    return select(ChartOverlay).order_by(ChartOverlay.created_at, ChartOverlay.overlay_id)
+
+
+def _chart_conditions(chart):
+    symbol, timeframe = chart
+    return ChartOverlay.symbol == symbol, ChartOverlay.timeframe == timeframe
+
+
+def _add_stored_line(groups, overlay):
+    if overlay.group in OVERLAY_GROUPS:
+        groups[overlay.group].append(overlay.to_dict())
+
+
+def _read_chart(db, chart):
+    lines = {group: [] for group in OVERLAY_GROUPS}
+    for overlay in db.scalars(_ordered_overlays().where(*_chart_conditions(chart))):
+        _add_stored_line(lines, overlay)
+    return lines
 
 
 def load_overlays_from_db():
-    """Load all chart overlays from database."""
-    from sqlalchemy import select
-    from sqlalchemy.orm import Session
-
-    from src.models.chart_overlays import ChartOverlay
-
+    """Load persisted chart overlays in creation order."""
+    result = {"tabs": {}}
     try:
         with Session(engine) as db:
-            overlays_db = db.scalars(select(ChartOverlay)).all()
-            logger.info("[DB Load] Found %d overlays in database", len(overlays_db))
-
-            overlays_dict = {"tabs": {}}
-
-            for overlay in overlays_db:
+            for overlay in db.scalars(_ordered_overlays()):
                 key = f"{overlay.symbol}_{overlay.timeframe}"
-                if key not in overlays_dict["tabs"]:
-                    overlays_dict["tabs"][key] = {"brackets": [], "breaks": []}
-
-                overlays_dict["tabs"][key][overlay.group].append(overlay.to_dict())
-                logger.info(
-                    "[DB Load]   %s %s %s: $%s (%s)",
-                    overlay.symbol,
-                    overlay.timeframe,
-                    overlay.group,
-                    overlay.price,
-                    overlay.name,
-                )
-
-            logger.info("[DB Load] Loaded %d overlay groups", len(overlays_dict["tabs"]))
-            return overlays_dict
-    except Exception as e:
-        logger.error("[DB Load] Error loading overlays from DB: %s", e, exc_info=True)
-        return {"tabs": {}}
+                groups = result["tabs"].setdefault(key, {group: [] for group in OVERLAY_GROUPS})
+                _add_stored_line(groups, overlay)
+    except Exception as exc:
+        logger.error("Could not load chart overlays (%s)", type(exc).__name__)
+    return result
 
 
-def save_overlays_to_db(overlays_data, tabs_data):
-    """Save the overlays of the charts in the store.
+def _validate_overlay_fields(fields: dict) -> dict:
+    values = fields.copy()
+    if "price" in values:
+        values["price"] = overlay_price(values["price"])
+    if "name" in values and (not isinstance(values["name"], str) or len(values["name"]) > 100):
+        raise ValueError("Invalid overlay name")
+    if "color" in values and (not isinstance(values["color"], str) or not _COLOR.fullmatch(values["color"])):
+        raise ValueError("Invalid overlay color")
+    if "visible" in values and not isinstance(values["visible"], bool):
+        raise ValueError("Invalid overlay visibility")
+    return values
 
-    The store holds only open charts, so the saved lines of every other chart
-    must stay untouched.
-    """
-    from sqlalchemy import delete
-    from sqlalchemy.orm import Session
 
-    from src.models.chart_overlays import ChartOverlay
+def create_overlay(chart, group, *, price, name, color, visible):
+    """Insert one new overlay, then return the stored chart lines."""
+    if group not in OVERLAY_GROUPS:
+        raise ValueError("Invalid overlay group")
+    values = _validate_overlay_fields({
+        "price": price, "name": name, "color": color, "visible": visible,
+    })
+    symbol, timeframe = chart
+    with Session(engine) as db, db.begin():
+        db.add(ChartOverlay(overlay_id=uuid4(), symbol=symbol, timeframe=timeframe, group=group, **values))
+        db.flush()
+        return _read_chart(db, chart)
 
-    try:
-        tabs = tabs_data.get("tabs", []) if isinstance(tabs_data, dict) else []
-        tab_map = {
-            tab["id"]: (tab["symbol"], tab["timeframe"])
-            for tab in tabs
-            if "id" in tab
-        }
 
-        logger.info("[DB Save] Tab map: %s", tab_map)
-        logger.info(
-            "[DB Save] Overlays tabs: %s",
-            list(overlays_data.get("tabs", {}).keys()),
-        )
-
-        with Session(engine) as db:
-            overlays = overlays_data.get("tabs", {})
-            saved_count = 0
-            cleared = set()
-            used_ids = set()
-            for tab_id, tab_data in overlays.items():
-                if tab_id in tab_map:
-                    symbol, timeframe = tab_map[tab_id]
-                elif "_" in tab_id:
-                    parts = tab_id.rsplit("_", 1)
-                    if len(parts) == 2:
-                        symbol, timeframe = parts
-                    else:
-                        logger.warning(
-                            "[DB Save] Cannot parse tab_id %s, skipping", tab_id
-                        )
-                        continue
-                else:
-                    logger.warning(
-                        "[DB Save] Tab ID %s not recognized, skipping", tab_id
-                    )
-                    continue
-
-                logger.info(
-                    "[DB Save] Processing %s %s (tab_id: %s)",
-                    symbol,
-                    timeframe,
-                    tab_id,
-                )
-
-                if (symbol, timeframe) not in cleared:
-                    cleared.add((symbol, timeframe))
-                    db.execute(delete(ChartOverlay).where(
-                        ChartOverlay.symbol == symbol,
-                        ChartOverlay.timeframe == timeframe,
-                    ))
-
-                for group in ["brackets", "breaks"]:
-                    items = tab_data.get(group, [])
-                    logger.info("[DB Save]   %s: %d items", group, len(items))
-                    for item in items:
-                        try:
-                            overlay_id = uuid.UUID(item.get("id", ""))
-                        except (ValueError, AttributeError):
-                            overlay_id = uuid.uuid4()
-                        # Two tabs of the same chart hold the same saved lines
-                        if overlay_id in used_ids:
-                            continue
-                        used_ids.add(overlay_id)
-
-                        overlay = ChartOverlay(
-                            overlay_id=overlay_id,
-                            symbol=symbol,
-                            timeframe=timeframe,
-                            group=group,
-                            price=float(item["price"]),
-                            name=item.get("name", ""),
-                            color=item.get(
-                                "color",
-                                "#00ff88" if group == "brackets" else "#ff4444",
-                            ),
-                            visible=item.get("visible", True),
-                        )
-                        db.add(overlay)
-                        saved_count += 1
-                        logger.info(
-                            "[DB Save]     Added %s at $%s (name: %s)",
-                            group,
-                            item["price"],
-                            item.get("name", "N/A"),
-                        )
-
-            db.commit()
-            logger.info(
-                "[DB Save] Successfully saved %d overlays to database", saved_count
-            )
-    except Exception as e:
-        logger.error(
-            "[DB Save] Error saving overlays to DB: %s", e, exc_info=True
-        )
+def edit_overlays(chart, changes):
+    """Edit only named fields of matching lines, or delete an explicitly selected line."""
+    with Session(engine) as db, db.begin():
+        for group, overlay_id, fields in changes:
+            if group not in OVERLAY_GROUPS:
+                raise ValueError("Invalid overlay group")
+            conditions = (*_chart_conditions(chart), ChartOverlay.group == group, ChartOverlay.overlay_id == UUID(overlay_id))
+            if fields is None:
+                db.execute(delete(ChartOverlay).where(*conditions))
+            else:
+                db.execute(update(ChartOverlay).where(*conditions).values(**_validate_overlay_fields(fields)))
+        return _read_chart(db, chart)

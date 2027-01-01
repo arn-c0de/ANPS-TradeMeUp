@@ -18,7 +18,7 @@ from src.gui.helpers.prediction_details_popup import get_prediction_details
 from src.gui.utils.callbacks import safe_callback
 from src.gui.utils.icons import direction_icon, icon, icon_text
 from src.gui.utils.task_queue import TaskStatus, get_task_queue
-from src.gui.utils.ticks import tab_tick
+from src.gui.utils.ticks import require_active_tab, tab_tick
 from src.gui.utils.time_format import format_time_ago
 from src.gui.utils.triggers import parse_component_id
 from src.models.analysis import SurpriseScore
@@ -359,7 +359,7 @@ def get_predictions_table(engine, entity_filter=None, date_range=None, min_confi
                 rows.append(html.Tr([
                     html.Td(pred.created_at.strftime("%Y-%m-%d %H:%M") if pred.created_at else "N/A"),
                     html.Td(entity.entity_name if entity else "Unknown", className="text-primary"),
-                    html.Td([direction_icon(direction), " ", direction.upper()]),
+                    html.Td([direction_icon(direction), " ", direction.upper()], className="text-nowrap"),
                     html.Td(f"{pred.confidence:.2%}" if pred.confidence else "N/A", className=conf_color),
                     decision_display,
                     risk_display,
@@ -445,10 +445,12 @@ def register_callbacks(app):
          Input("pred-surprise-filter", "value"),
          Input("pred-confidence-filter", "value"),
          Input("refresh-loading-state", "data"),
-         Input("simulation-sync-trigger", "data")]  # Triggered when simulations update
+         Input("simulation-sync-trigger", "data"),  # Triggered when simulations update
+         Input("tabs", "active_tab")]
     )
-    def update_predictions_table(entities, start_date, end_date, horizon, surprise_filter, min_conf, loading_state, sim_sync):
+    def update_predictions_table(entities, start_date, end_date, horizon, surprise_filter, min_conf, loading_state, sim_sync, active_tab):
         """Update predictions table with filters (removed interval for performance)"""
+        require_active_tab(active_tab, "predictions")
         date_range = (start_date, end_date) if start_date or end_date else None
         refreshing_id = loading_state.get("prediction_id") if loading_state else None
         return get_predictions_table(
@@ -526,12 +528,14 @@ def register_callbacks(app):
     def set_refresh_loading_state(refresh_clicks, button_ids, horizon, entities, start_date, end_date, surprise_filter, min_conf):
         """Add refresh task to queue and show loading UI immediately"""
         from dash import callback_context
+        # Rows appearing or disappearing also call this. Clearing the state then
+        # would load the table twice and forget a refresh that is still running.
         if not callback_context.triggered:
-            return {}, dash.no_update, False, "", "info"
+            raise PreventUpdate
         trigger_id = callback_context.triggered[0]["prop_id"]
         trigger_value = callback_context.triggered[0].get("value")
         if trigger_value is None:
-            return {}, dash.no_update, False, "", "info"
+            raise PreventUpdate
         if "pred-refresh-btn" in trigger_id and ".n_clicks" in trigger_id:
             prediction_id = parse_component_id(trigger_id).get("index")
             if isinstance(prediction_id, str) and prediction_id:
@@ -580,7 +584,7 @@ def register_callbacks(app):
         except Exception as e:
             logger.error(f"Error in refresh_prediction_performance: {e}", exc_info=True)
             raise PreventUpdate
-        if status is None or status in (TaskStatus.PENDING, TaskStatus.RUNNING):
+        if status in (TaskStatus.PENDING, TaskStatus.RUNNING):
             raise PreventUpdate
         if status is None:
             return dash.no_update, True, "Refresh status is no longer available.", "warning", {}
@@ -600,14 +604,14 @@ def register_callbacks(app):
             toast_icon = "info"
             if status == TaskStatus.COMPLETED:
                 result = queue_mgr.get_task_result(task_id)
-                if isinstance(result, dict) and result.get("status") != "success":
+                if not isinstance(result, dict):
+                    toast_msg = "Refresh result is no longer available."
+                    toast_icon = "warning"
+                elif result.get("status") != "success":
                     toast_msg = f"Performance not updated: {result.get('error', 'unknown error')}"
                     toast_icon = "danger"
-                elif result and isinstance(result, dict):
-                    toast_msg = f"Performance updated: {result.get('total_return_pct', 0):+.2f}%"
-                    toast_icon = "success"
                 else:
-                    toast_msg = "Performance updated"
+                    toast_msg = f"Performance updated: {result.get('total_return_pct', 0):+.2f}%"
                     toast_icon = "success"
             elif status == TaskStatus.FAILED:
                 toast_msg = "Error updating performance"

@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from src.gui.utils.callbacks import safe_callback
 from src.gui.utils.icons import icon_text, strip_emoji
-from src.gui.utils.ticks import tab_tick
+from src.gui.utils.ticks import require_active_tab, tab_tick
 from src.models.analysis import (
     FactVerification,
     ImpactScore,
@@ -26,6 +26,7 @@ from src.models.processed_news import ProcessedNews
 from src.models.raw_news import RawNews
 from src.models.system_logs import SystemLog
 from src.utils.cache import cached_query
+from src.utils.redact import redact_log_details, redact_text
 
 # ── constants ─────────────────────────────────────────────────────────────────
 # The stats panels refresh on the shared 5-second interval. A slightly longer
@@ -145,6 +146,7 @@ def create_layout():
                                     placeholder="Filter messages…",
                                     size="sm",
                                     debounce=True,
+                                    maxLength=200,
                                 )
                             ], md=4),
                             dbc.Col([
@@ -181,6 +183,7 @@ def create_layout():
 
 # ── helpers ───────────────────────────────────────────────────────────────────
 def _query_logs(source: str, level: str, count: int, search: str) -> list:
+    count = count if type(count) is int and count in _COUNTS else 100
     try:
         with Session(_engine) as db:
             stmt = select(SystemLog).order_by(SystemLog.timestamp.desc())
@@ -188,17 +191,17 @@ def _query_logs(source: str, level: str, count: int, search: str) -> list:
                 stmt = stmt.where(SystemLog.source == source)
             if level and level != "all":
                 stmt = stmt.where(SystemLog.level == level)
-            if search:
-                stmt = stmt.where(SystemLog.message.ilike(f"%{search}%"))
+            if isinstance(search, str) and search:
+                stmt = stmt.where(SystemLog.message.icontains(search[:200], autoescape=True))
             rows = db.scalars(stmt.limit(count)).all()
             return [{
                 "log_id":    r.log_id,
                 "timestamp": r.timestamp.strftime("%Y-%m-%d %H:%M:%S") if r.timestamp else "",
                 "level":     r.level or "INFO",
-                "source":    r.source or "",
-                "component": r.component or "",
-                "message":   r.message or "",
-                "details":   r.details,
+                "source":    redact_text(r.source or ""),
+                "component": redact_text(r.component or ""),
+                "message":   redact_text(r.message or ""),
+                "details":   redact_log_details(r.details),
             } for r in rows]
     except Exception:
         return []
@@ -392,7 +395,8 @@ def register_callbacks(app):
          Input("tabs", "active_tab")],
         prevent_initial_call=False,
     )
-    def _refresh_logs(btn, live_n, source, level, count, search, _action, _tab):
+    def _refresh_logs(btn, live_n, source, level, count, search, _action, active_tab):
+        require_active_tab(active_tab, "system")
         rows = _query_logs(source or "all", level or "all", count or 100, search or "")
         badge = dbc.Badge(f"{len(rows)} entries", color="secondary", className="small")
         return _render_log_table(rows), badge
@@ -437,4 +441,4 @@ def register_callbacks(app):
             return dbc.Alert(f"Cleared {deleted:,} log entries.",
                              color="success", dismissable=True, duration=4000)
         except Exception as e:
-            return dbc.Alert(f"Clear failed: {e}", color="danger", dismissable=True)
+            return dbc.Alert(f"Clear failed: {redact_text(str(e))}", color="danger", dismissable=True)

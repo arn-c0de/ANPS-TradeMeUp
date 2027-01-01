@@ -28,6 +28,7 @@ from src.models.processed_news import ProcessedNews
 from src.models.raw_news import RawNews
 from src.models.trading_simulation import TradingSimulation
 from src.utils.activity_logger import activity_logger
+from src.utils.redact import redact_text
 
 LLM_MODELS = {
     "ollama": [
@@ -474,7 +475,7 @@ def register_callbacks(app):
                 html.Small(f"Provider: {provider} | Model: {model}. Restart pipeline for changes."),
             ], color="success", dismissable=True)
         except Exception as e:
-            return dbc.Alert(f"Error saving settings: {str(e)}", color="danger", dismissable=True)
+            return dbc.Alert(f"Error saving settings: {redact_text(str(e))}", color="danger", dismissable=True)
 
     @app.callback(
         [
@@ -524,7 +525,7 @@ def register_callbacks(app):
             })
             return dbc.Alert([html.Strong("Settings saved!"), html.Br(), html.Small("Restart pipeline for changes.")], color="success", dismissable=True)
         except Exception as e:
-            return dbc.Alert(f"Error saving settings: {str(e)}", color="danger", dismissable=True)
+            return dbc.Alert(f"Error saving settings: {redact_text(str(e))}", color="danger", dismissable=True)
 
     @app.callback(
         Output("tabs", "active_tab", allow_duplicate=True),
@@ -647,10 +648,8 @@ def register_callbacks(app):
                     all_msg = dbc.Alert("Database cleared! All data has been deleted.", color="danger", dismissable=True)
             return news_msg, pred_msg, all_msg
         except Exception as e:
-            import traceback
-            activity_logger.log_activity(f"Error deleting data ({action}): {str(e)}", "ERROR")
-            activity_logger.log_activity(traceback.format_exc(), "ERROR")
-            err = dbc.Alert([html.H5("Delete failed"), html.P(str(e)), html.Small("Check logs for details.")], color="danger", dismissable=True)
+            activity_logger.log_activity(f"Error deleting data ({type(e).__name__})", "ERROR")
+            err = dbc.Alert("Delete failed. Check the system logs.", color="danger", dismissable=True)
             if action == "clear_news":
                 return err, dash.no_update, dash.no_update
             if action == "clear_predictions":

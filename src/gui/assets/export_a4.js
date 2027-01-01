@@ -66,19 +66,36 @@
 
     /**
      * html2canvas ignores CSS masks and would paint every icon as a solid
-     * square, so the cloned document gets real images in the icon's color.
+     * square, so the cloned document gets canvases with the icons drawn on them.
+     * It waits for the returned promise.
      */
     function replaceMaskIcons(clonedDocument) {
-        clonedDocument.querySelectorAll('#prediction-modal-body i.icon').forEach(function(icon) {
+        const icons = clonedDocument.querySelectorAll('#prediction-modal-body i.icon');
+        return Promise.all(Array.from(icons, async function(icon) {
             const style = clonedDocument.defaultView.getComputedStyle(icon);
-            const match = style.getPropertyValue('--icon').match(/url\("(.*)"\)/);
-            if (!match) return;
-            const image = clonedDocument.createElement('img');
+            const match = style.getPropertyValue('--icon').match(/url\(["']?(data:.*?)["']?\)\s*$/);
+            const size = parseFloat(style.width);
+            if (!match || !size) return;
+
+            const pixels = Math.ceil(size * 4);
             const color = encodeURIComponent(style.color);
-            image.src = match[1].replace("stroke='black'", "stroke='" + color + "'");
-            image.style.cssText = `width:${style.width};height:${style.height};vertical-align:-0.125em`;
-            icon.replaceWith(image);
-        });
+            const image = new Image();
+            image.src = match[1]
+                .replace("stroke='black'", `stroke='${color}'`)
+                .replace('%3Csvg ', `%3Csvg width='${pixels}' height='${pixels}' `);
+            try {
+                await image.decode();
+            } catch (error) {
+                console.warn('[A4 Export] Icon skipped:', icon.className);
+                return;
+            }
+
+            const canvas = clonedDocument.createElement('canvas');
+            canvas.width = canvas.height = pixels;
+            canvas.style.cssText = `width:${size}px;height:${size}px;margin:${style.margin};vertical-align:-0.125em;flex:none`;
+            canvas.getContext('2d').drawImage(image, 0, 0, pixels, pixels);
+            icon.replaceWith(canvas);
+        }));
     }
 
     /**

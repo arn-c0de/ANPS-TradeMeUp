@@ -3,16 +3,18 @@ Task Queue Manager for GUI Actions
 Handles asynchronous task execution with queuing to prevent server overload
 """
 
+import heapq
 import itertools
 import logging
-import queue
 import threading
 import uuid
-from collections import defaultdict
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
+from queue import Full
+from time import monotonic
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -52,341 +54,147 @@ class Task:
 
 
 class TaskQueueManager:
-    """
-    Manages task execution with queuing and concurrency control using threading.
-    Ensures tasks are executed sequentially to prevent server overload.
-    """
+    """Run one priority queue per task type, with a shared execution limit."""
 
     def __init__(self, max_concurrent_tasks: int = 3, max_queue_size: int = 50):
-        """
-        Initialize task queue manager
-
-        Args:
-            max_concurrent_tasks: Maximum number of tasks running simultaneously
-            max_queue_size: Maximum number of tasks in queue
-        """
+        if max_concurrent_tasks < 1 or max_queue_size < 1:
+            raise ValueError("Task queue limits must be positive")
         self.max_concurrent_tasks = max_concurrent_tasks
         self.max_queue_size = max_queue_size
-
-        # Caps tasks in flight across all task types. Without it the limit was
-        # documented but never applied: one worker per task type meant N task
-        # types ran N tasks at once, which is the overload this class exists
-        # to prevent.
-        self._execution_slots = threading.Semaphore(max_concurrent_tasks)
-
-        # One queue per task type. PriorityQueue, not Queue: Task declares an
-        # ordering by priority, and a plain FIFO silently ignored it.
-        self.queues: dict[str, queue.PriorityQueue] = defaultdict(
-            lambda: queue.PriorityQueue(maxsize=max_queue_size)
-        )
-        self.queues_lock = threading.Lock()
-
-        # Monotonic counter making equal-priority tasks run in submission order
+        self._changed = threading.Condition()
         self._sequence = itertools.count()
-
-        # Currently running tasks
+        self._running = True
+        self.queues: dict[str, list[Task]] = {}
         self.running_tasks: dict[str, Task] = {}
-        self.running_tasks_lock = threading.Lock()
-
-        # Completed tasks history (last 100)
-        self.completed_tasks: list[Task] = []
-        self.completed_tasks_lock = threading.Lock()
-        self.max_history = 100
-
-        # Task type workers (one worker thread per task type)
+        self.completed_tasks: deque[Task] = deque(maxlen=100)
         self.workers: dict[str, threading.Thread] = {}
-        self.workers_lock = threading.Lock()
-
-        # Statistics
         self.stats = {
             "total_tasks": 0,
             "completed": 0,
             "failed": 0,
             "cancelled": 0,
-            "avg_execution_time": 0.0
+            "avg_execution_time": 0.0,
         }
-        self.stats_lock = threading.Lock()
-
-        # Running flag
-        self._running = True
-
-        logger.info(f"TaskQueueManager initialized: max_concurrent={max_concurrent_tasks}, max_queue={max_queue_size}")
 
     def start(self):
-        """Start the task queue manager"""
-        if not self._running:
+        """Allow new tasks after a stop."""
+        with self._changed:
             self._running = True
-            logger.info("TaskQueueManager started")
+            self._changed.notify_all()
 
     def stop(self):
-        """Stop the task queue manager and wait for running tasks"""
-        self._running = False
+        """Cancel pending tasks and wait briefly for active workers."""
+        with self._changed:
+            self._running = False
+            for pending in self.queues.values():
+                for task in pending:
+                    self._finish(task, TaskStatus.CANCELLED)
+                pending.clear()
+            workers = list(self.workers.values())
+            self._changed.notify_all()
 
-        # Cancel all pending tasks. Snapshot the queues first: add_task may
-        # insert a new task type concurrently, and iterating the live dict
-        # would raise "dictionary changed size during iteration".
-        with self.queues_lock:
-            queues = list(self.queues.values())
+        deadline = monotonic() + 5.0
+        for worker in workers:
+            if worker is not threading.current_thread():
+                worker.join(timeout=max(0, deadline - monotonic()))
 
-        for q in queues:
-            while not q.empty():
-                try:
-                    task = q.get_nowait()
-                    task.status = TaskStatus.CANCELLED
-                    with self.stats_lock:
-                        self.stats["cancelled"] += 1
-                except queue.Empty:
-                    break
+    def add_task(self, task_type: str, function: Callable, *args, priority: int = 0, **kwargs) -> str:
+        """Return the ID of an accepted task. Raise Full if its queue is full."""
+        with self._changed:
+            if not self._running:
+                raise RuntimeError("The task queue is stopped")
+            pending = self.queues.setdefault(task_type, [])
+            if len(pending) >= self.max_queue_size:
+                raise Full(f"Task queue is full for {task_type}")
 
-        # Wait for workers to finish
-        with self.workers_lock:
-            for worker in self.workers.values():
-                if worker.is_alive():
-                    worker.join(timeout=5.0)
-
-        logger.info("TaskQueueManager stopped")
-
-    def add_task(
-        self,
-        task_type: str,
-        function: Callable,
-        *args,
-        priority: int = 0,
-        **kwargs
-    ) -> str:
-        """
-        Add a task to the queue
-
-        Args:
-            task_type: Type of task (used for grouping and worker assignment)
-            function: Function to execute
-            *args: Positional arguments for function
-            priority: Task priority (higher = executed first)
-            **kwargs: Keyword arguments for function
-
-        Returns:
-            task_id: Unique task identifier
-        """
-        task_id = str(uuid.uuid4())
-
-        task = Task(
-            task_id=task_id,
-            task_type=task_type,
-            function=function,
-            args=args,
-            kwargs=kwargs,
-            priority=priority,
-            sequence=next(self._sequence),
-        )
-
-        # Add to appropriate queue
-        with self.queues_lock:
-            q = self.queues[task_type]
-
-        # Try to add task to queue
-        try:
-            q.put_nowait(task)
-            with self.stats_lock:
-                self.stats["total_tasks"] += 1
-            logger.info(f"Task {task_id} ({task_type}) added to queue (priority={priority})")
-        except queue.Full:
-            logger.warning(f"Queue full for {task_type}, task {task_id} dropped")
-            return task_id
-
-        # Start worker if not running
-        with self.workers_lock:
-            if task_type not in self.workers or not self.workers[task_type].is_alive():
-                worker = threading.Thread(
-                    target=self._worker,
-                    args=(task_type,),
-                    daemon=True,
-                    name=f"TaskWorker-{task_type}"
-                )
+            task = Task(str(uuid.uuid4()), task_type, function, args, kwargs,
+                        priority=priority, sequence=next(self._sequence))
+            if task_type not in self.workers:
+                worker = threading.Thread(target=self._worker, args=(task_type,), daemon=True,
+                                          name=f"TaskWorker-{task_type}")
                 worker.start()
                 self.workers[task_type] = worker
-                logger.info(f"Started worker thread for {task_type}")
-
-        return task_id
+            heapq.heappush(pending, task)
+            self.stats["total_tasks"] += 1
+            self._changed.notify_all()
+            return task.task_id
 
     def _worker(self, task_type: str):
-        """
-        Worker that processes tasks from queue sequentially
+        while True:
+            with self._changed:
+                pending = self.queues[task_type]
+                self._changed.wait_for(lambda: not self._running or (
+                    pending and len(self.running_tasks) < self.max_concurrent_tasks
+                ))
+                if not self._running:
+                    del self.workers[task_type]
+                    return
+                task = heapq.heappop(pending)
+                task.status = TaskStatus.RUNNING
+                task.started_at = datetime.now()
+                self.running_tasks[task.task_id] = task
 
-        Args:
-            task_type: Type of tasks this worker handles
-        """
-        logger.info(f"Worker started for task type: {task_type}")
-        with self.queues_lock:
-            q = self.queues[task_type]
-
-        while self._running:
+            started = monotonic()
+            status = TaskStatus.FAILED
             try:
-                # Get next task (wait up to 1 second)
-                try:
-                    task = q.get(timeout=1.0)
-                except queue.Empty:
-                    continue
+                task.result = task.function(*task.args, **task.kwargs)
+                status = TaskStatus.COMPLETED
+            except BaseException as exc:
+                logger.error("Task %s (%s) failed (%s)", task.task_id, task_type, type(exc).__name__)
+            finally:
+                with self._changed:
+                    del self.running_tasks[task.task_id]
+                    self._finish(task, status)
+                    if status == TaskStatus.COMPLETED:
+                        elapsed = monotonic() - started
+                        self.stats["avg_execution_time"] = 0.2 * elapsed + 0.8 * self.stats["avg_execution_time"]
+                    self._changed.notify_all()
 
-                # Execute task
-                self._execute_task(task)
-                q.task_done()
-
-            except Exception as e:
-                logger.error(f"Worker error for {task_type}: {e}", exc_info=True)
-
-        logger.info(f"Worker stopped for task type: {task_type}")
-
-    def _execute_task(self, task: Task):
-        """
-        Execute a single task
-
-        Args:
-            task: Task to execute
-        """
-        self._execution_slots.acquire()
-
-        task.status = TaskStatus.RUNNING
-        task.started_at = datetime.now()
-
-        with self.running_tasks_lock:
-            self.running_tasks[task.task_id] = task
-
-        logger.info(f"Executing task {task.task_id} ({task.task_type})")
-
-        try:
-            # Execute function (synchronous)
-            result = task.function(*task.args, **task.kwargs)
-
-            task.result = result
-            task.status = TaskStatus.COMPLETED
-            task.completed_at = datetime.now()
-
-            # Update statistics
-            with self.stats_lock:
-                self.stats["completed"] += 1
-                execution_time = (task.completed_at - task.started_at).total_seconds()
-                self._update_avg_execution_time(execution_time)
-
-            logger.info(f"Task {task.task_id} completed in {execution_time:.2f}s")
-
-        except Exception as e:
-            task.error = e
-            task.status = TaskStatus.FAILED
-            task.completed_at = datetime.now()
-
-            with self.stats_lock:
-                self.stats["failed"] += 1
-
-            logger.error(f"Task {task.task_id} failed: {e}", exc_info=True)
-
-        finally:
-            self._execution_slots.release()
-
-            # Move to history
-            with self.running_tasks_lock:
-                self.running_tasks.pop(task.task_id, None)
-
-            with self.completed_tasks_lock:
-                self.completed_tasks.append(task)
-
-                # Limit history size
-                if len(self.completed_tasks) > self.max_history:
-                    self.completed_tasks.pop(0)
-
-    def _update_avg_execution_time(self, new_time: float):
-        """Update average execution time with exponential moving average"""
-        alpha = 0.2  # Smoothing factor
-        current_avg = self.stats["avg_execution_time"]
-        self.stats["avg_execution_time"] = alpha * new_time + (1 - alpha) * current_avg
+    def _finish(self, task: Task, status: TaskStatus):
+        task.status = status
+        task.completed_at = datetime.now()
+        self.stats[status.value] += 1
+        self.completed_tasks.append(task)
 
     def get_task_status(self, task_id: str) -> TaskStatus | None:
-        """Get status of a task by ID"""
-        # Check running tasks
-        with self.running_tasks_lock:
+        with self._changed:
             if task_id in self.running_tasks:
-                return self.running_tasks[task_id].status
-
-        # Check completed tasks
-        with self.completed_tasks_lock:
+                return TaskStatus.RUNNING
             for task in reversed(self.completed_tasks):
                 if task.task_id == task_id:
                     return task.status
-
-        return None
+            if any(task.task_id == task_id for pending in self.queues.values() for task in pending):
+                return TaskStatus.PENDING
+            return None
 
     def get_task_result(self, task_id: str) -> Any:
-        """Get result of a completed task"""
-        # Check running tasks
-        with self.running_tasks_lock:
-            if task_id in self.running_tasks:
-                task = self.running_tasks[task_id]
-                if task.status == TaskStatus.COMPLETED:
-                    return task.result
-                return None
-
-        # Check completed tasks
-        with self.completed_tasks_lock:
+        with self._changed:
             for task in reversed(self.completed_tasks):
-                if task.task_id == task_id:
-                    if task.status == TaskStatus.COMPLETED:
-                        return task.result
-                    return None
-
-        return None
+                if task.task_id == task_id and task.status == TaskStatus.COMPLETED:
+                    return task.result
+            return None
 
     def get_queue_stats(self) -> dict[str, Any]:
-        """Get current queue statistics"""
-        with self.queues_lock:
-            queue_sizes = {task_type: q.qsize() for task_type, q in self.queues.items()}
-
-        with self.stats_lock:
-            stats_copy = self.stats.copy()
-
-        with self.running_tasks_lock:
-            running_count = len(self.running_tasks)
-
-        return {
-            **stats_copy,
-            "running_tasks": running_count,
-            "queue_sizes": queue_sizes,
-            "total_queued": sum(queue_sizes.values())
-        }
+        with self._changed:
+            queue_sizes = {task_type: len(pending) for task_type, pending in self.queues.items()}
+            return {
+                **self.stats,
+                "running_tasks": len(self.running_tasks),
+                "queue_sizes": queue_sizes,
+                "total_queued": sum(queue_sizes.values()),
+            }
 
     def cancel_task(self, task_id: str) -> bool:
-        """Cancel a pending task (can't cancel running tasks)"""
-        with self.queues_lock:
-            queues = list(self.queues.values())
-
-        for q in queues:
-            # Search through queue
-            temp_tasks = []
-            found = False
-
-            while not q.empty():
-                try:
-                    task = q.get_nowait()
+        """Cancel a task that has not started yet."""
+        with self._changed:
+            for pending in self.queues.values():
+                for index, task in enumerate(pending):
                     if task.task_id == task_id:
-                        task.status = TaskStatus.CANCELLED
-                        with self.stats_lock:
-                            self.stats["cancelled"] += 1
-                        found = True
-                        logger.info(f"Task {task_id} cancelled")
-                    else:
-                        temp_tasks.append(task)
-                except queue.Empty:
-                    break
-
-            # Re-add tasks
-            for task in temp_tasks:
-                try:
-                    q.put_nowait(task)
-                except queue.Full:
-                    logger.warning(f"Could not re-add task {task.task_id} to queue")
-
-            if found:
-                return True
-
-        return False
+                        pending.pop(index)
+                        heapq.heapify(pending)
+                        self._finish(task, TaskStatus.CANCELLED)
+                        return True
+            return False
 
 
 # Global task queue manager instance

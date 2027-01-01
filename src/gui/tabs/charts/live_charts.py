@@ -111,7 +111,7 @@ def create_candlestick_chart(df: pd.DataFrame, symbol: str, title: str = "", sho
         xaxis_rangeslider_visible=False,
         height=None,  # Auto height
         autosize=True,  # Enable autosizing
-        margin=dict(l=40, r=15, t=15, b=5, autoexpand=True),
+        margin=dict(l=40, r=15, t=28, b=5, autoexpand=True),
         hovermode='x unified',
         hoverlabel=dict(
             bgcolor="rgba(30, 30, 30, 0.95)",

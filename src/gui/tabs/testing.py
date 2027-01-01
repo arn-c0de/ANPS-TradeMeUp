@@ -9,12 +9,12 @@ from datetime import UTC, datetime
 import dash
 import dash_bootstrap_components as dbc
 from dash import Input, Output, State, dcc, html
-from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from src.agents import build_agent
-from src.config.settings import settings
 from src.gui.utils.icons import icon, icon_text
+from src.models.database import engine
+from src.utils.redact import redact_text
 
 # Agent test configurations - EASY TO EXPAND
 AGENT_TESTS = {
@@ -312,9 +312,6 @@ def test_agent(agent_key):
         module = __import__(module_path, fromlist=[class_name])
         agent_class = getattr(module, class_name)
 
-        from src.models.database import normalize_database_url
-        engine = create_engine(normalize_database_url(settings.database_url))
-
         with Session(engine) as db:
             # Most agents now open their own scoped sessions and take no
             # arguments; the rest still expect a session. build_agent asks the
@@ -342,9 +339,11 @@ def test_agent(agent_key):
             return False, f"{test_result.get('message', 'Test failed')}", test_result
 
     except ImportError as e:
-        return False, f"Import Error: {str(e)}", {"error": str(e), "traceback": traceback.format_exc()}
+        message = redact_text(str(e))
+        return False, f"Import Error: {message}", {"error": message, "traceback": redact_text(traceback.format_exc())}
     except Exception as e:
-        return False, f"Error: {str(e)}", {"error": str(e), "traceback": traceback.format_exc()}
+        message = redact_text(str(e))
+        return False, f"Error: {message}", {"error": message, "traceback": redact_text(traceback.format_exc())}
 
 
 def run_agent_specific_test(agent, agent_key):
@@ -364,7 +363,7 @@ def run_agent_specific_test(agent, agent_key):
         return {"success": True, "message": "Basic initialization successful"}
 
     except Exception as e:
-        return {"success": False, "message": str(e), "traceback": traceback.format_exc()}
+        return {"success": False, "message": redact_text(str(e)), "traceback": redact_text(traceback.format_exc())}
 
 
 def _check_ingestion_agent(agent):
@@ -474,7 +473,7 @@ def _check_simulation_engine(agent):
             "decision": decision,
         }
     except Exception as e:
-        return {"success": False, "message": str(e), "traceback": traceback.format_exc()}
+        return {"success": False, "message": redact_text(str(e)), "traceback": redact_text(traceback.format_exc())}
 
 
 # Agents whose health check is more than "does this method exist".

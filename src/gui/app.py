@@ -9,7 +9,7 @@ import dash
 import dash_bootstrap_components as dbc
 from dash import dcc, html
 
-from src.config.settings import VERSION
+from src.config.settings import VERSION, settings
 from src.gui.access import dashboard_bind_host, protect_dashboard
 from src.gui.callbacks import register_charts_callbacks, register_common_callbacks
 from src.gui.components import create_navbar
@@ -28,9 +28,11 @@ from src.gui.tabs import (
 )
 from src.gui.tabs import settings as settings_tab
 from src.gui.utils.ticks import register_tick_callback, tick_stores
+from src.utils.script_logging import configure_script_logging
 from src.utils.warning_filters import silence_third_party_warnings
 
 silence_third_party_warnings()
+configure_script_logging(settings.log_level)
 
 # Attach DB log handler for the GUI process
 try:

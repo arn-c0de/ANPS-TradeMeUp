@@ -1,9 +1,7 @@
 """Chart tab callbacks: overlay modal (brackets / breaks)."""
 
-import copy
 import logging
 import re
-import uuid
 
 import dash
 import dash_bootstrap_components as dbc
@@ -13,9 +11,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from src.gui.tabs.charts.overlay_utils import (
+    OVERLAY_GROUPS,
+    create_overlay,
+    edit_overlays,
+    flatten_overlay_items,
     normalize_overlay_store,
-    open_overlay_tab,
-    save_overlays_to_db,
+    overlay_price,
+    resolve_overlay_chart,
+    sync_overlay_chart,
 )
 from src.gui.utils.icons import icon
 from src.gui.utils.triggers import component_id_of, parse_component_id
@@ -209,11 +212,9 @@ def _build_overlay_group_accordion(all_charts: dict, active_item: list, group: s
 
 
 def _apply_overlay_item_update(group, price_values, name_values, color_values, visible_values,
-                               price_ids, name_ids, color_ids, visible_ids, overlays_data, tabs_data):
-    """Shared logic for editing/deleting bracket and break overlay items.
-
-    Returns the updated overlay store or dash.no_update.
-    """
+                               price_ids, name_ids, color_ids, visible_ids, delete_clicks, delete_ids,
+                               overlays_data, tabs_data):
+    """Change one field of a stored line, or delete the clicked line."""
     if not callback_context.triggered:
         return dash.no_update
 
@@ -225,50 +226,43 @@ def _apply_overlay_item_update(group, price_values, name_values, color_values, v
     item_id = trigger_id.get("index")
     tab_id = trigger_id.get("tab")
     action_type = trigger_id.get("type")
-
-    if not tab_id:
+    chart = resolve_overlay_chart(tab_id, tabs_data)
+    if chart is None or not isinstance(item_id, str):
         return dash.no_update
 
-    overlays = normalize_overlay_store(copy.deepcopy(overlays_data))
-    tab_overlays = open_overlay_tab(overlays, tab_id)
-    items = tab_overlays.get(group, [])
+    def value_by_id(ids, values):
+        return next((value for comp_id, value in zip(ids or [], values or [])
+                     if comp_id.get("index") == item_id and comp_id.get("tab") == tab_id), None)
 
     if action_type == "overlay-item-delete":
-        tab_overlays[group] = [item for item in items if item.get("id") != item_id]
-        save_overlays_to_db(overlays, tabs_data)
-        return overlays
+        if not value_by_id(delete_ids, delete_clicks):
+            return dash.no_update
+        fields = None
+    else:
+        inputs = {
+            "overlay-item-price": ("price", price_ids, price_values),
+            "overlay-item-name": ("name", name_ids, name_values),
+            "overlay-item-color": ("color", color_ids, color_values),
+            "overlay-item-visible": ("visible", visible_ids, visible_values),
+        }
+        if action_type not in inputs:
+            return dash.no_update
+        field, ids, values = inputs[action_type]
+        value = value_by_id(ids, values)
+        if value is None:
+            return dash.no_update
+        fields = {field: "visible" in value if field == "visible" and isinstance(value, list) else value}
+        local = normalize_overlay_store(overlays_data)["tabs"].get(tab_id, {})
+        for local_group, item, _price in flatten_overlay_items(local):
+            if local_group == group and item.get("id") == item_id and item.get(field) == fields[field]:
+                return dash.no_update
 
-    def value_by_id(ids, values):
-        for comp_id, value in zip(ids, values):
-            if comp_id.get("index") == item_id and comp_id.get("tab") == tab_id:
-                return value
-        return None
-
-    for item in items:
-        if item.get("id") != item_id:
-            continue
-        if action_type == "overlay-item-price":
-            new_value = value_by_id(price_ids, price_values)
-            if new_value is not None:
-                try:
-                    item["price"] = float(new_value)
-                except (TypeError, ValueError):
-                    pass
-        elif action_type == "overlay-item-name":
-            new_value = value_by_id(name_ids, name_values)
-            if new_value is not None:
-                item["name"] = new_value or ""
-        elif action_type == "overlay-item-color":
-            new_value = value_by_id(color_ids, color_values)
-            if new_value:
-                item["color"] = new_value
-        elif action_type == "overlay-item-visible":
-            new_value = value_by_id(visible_ids, visible_values)
-            item["visible"] = "visible" in (new_value or [])
-        break
-
-    save_overlays_to_db(overlays, tabs_data)
-    return overlays
+    try:
+        lines = edit_overlays(chart, [(group, item_id, fields)])
+    except Exception as exc:
+        logger.warning("Could not edit chart overlay (%s)", type(exc).__name__)
+        return dash.no_update
+    return sync_overlay_chart(overlays_data, tab_id, tabs_data, chart, lines)
 
 
 def register_overlay_modal_callbacks(app):
@@ -418,7 +412,10 @@ def register_overlay_modal_callbacks(app):
 
         tab_id = trigger_id.get("tab")
         group = trigger_id.get("group")
-        if not tab_id or group not in ("brackets", "breaks"):
+        chart = resolve_overlay_chart(tab_id, tabs_data)
+        if chart is None or group not in OVERLAY_GROUPS:
+            return dash.no_update
+        if not any(comp_id == trigger_id and count for comp_id, count in zip(add_btn_ids or [], n_clicks or [])):
             return dash.no_update
 
         def value_for(ids, values):
@@ -435,21 +432,15 @@ def register_overlay_modal_callbacks(app):
         if price is None:
             return dash.no_update
 
-        overlays = normalize_overlay_store(copy.deepcopy(overlays_data))
-        tab_overlays = open_overlay_tab(overlays, tab_id)
-        item_prefix = "br" if group == "brackets" else "bk"
-        default_color = "#00ff88" if group == "brackets" else "#ff4444"
-
-        tab_overlays[group].append({
-            "id": f"{item_prefix}-{uuid.uuid4().hex[:8]}",
-            "price": float(price),
-            "name": name or "",
-            "color": color or default_color,
-            "visible": "visible" in (visible or [])
-        })
-
-        save_overlays_to_db(overlays, tabs_data)
-        return overlays
+        try:
+            lines = create_overlay(
+                chart, group, price=price, name=name or "", color=color or OVERLAY_GROUPS[group],
+                visible=isinstance(visible, list) and "visible" in visible,
+            )
+        except Exception as exc:
+            logger.warning("Could not add chart overlay (%s)", type(exc).__name__)
+            return dash.no_update
+        return sync_overlay_chart(overlays_data, tab_id, tabs_data, chart, lines)
 
     @app.callback(
         Output("chart-overlays-store", "data", allow_duplicate=True),
@@ -472,7 +463,7 @@ def register_overlay_modal_callbacks(app):
         """Update bracket items when fields change."""
         return _apply_overlay_item_update(
             "brackets", price_values, name_values, color_values, visible_values,
-            price_ids, name_ids, color_ids, visible_ids, overlays_data, tabs_data
+            price_ids, name_ids, color_ids, visible_ids, delete_clicks, delete_ids, overlays_data, tabs_data
         )
 
     @app.callback(
@@ -496,7 +487,7 @@ def register_overlay_modal_callbacks(app):
         """Update break items when fields change."""
         return _apply_overlay_item_update(
             "breaks", price_values, name_values, color_values, visible_values,
-            price_ids, name_ids, color_ids, visible_ids, overlays_data, tabs_data
+            price_ids, name_ids, color_ids, visible_ids, delete_clicks, delete_ids, overlays_data, tabs_data
         )
 
     @app.callback(
@@ -513,43 +504,32 @@ def register_overlay_modal_callbacks(app):
         if not relayout_data:
             return dash.no_update
 
-        # Check if shapes were modified
-        shape_updates = {}
-        for key, value in relayout_data.items():
-            if key.startswith("shapes[") and (key.endswith(".y0") or key.endswith(".y1")):
-                # Extract shape index
-                match = re.match(r"shapes\[(\d+)\]\.(y\d)", key)
-                if match:
-                    shape_idx = int(match.group(1))
-                    y_coord = match.group(2)
-                    shape_updates.setdefault(shape_idx, {})[y_coord] = value
-
-        if not shape_updates:
+        chart = resolve_overlay_chart(tab_id, tabs_data)
+        if chart is None:
             return dash.no_update
+        tab_overlays = normalize_overlay_store(overlays_data)["tabs"].get(tab_id, {})
+        items = list(flatten_overlay_items(tab_overlays))
+        changes = {}
+        for key, value in relayout_data.items():
+            match = re.fullmatch(r"shapes\[(\d{1,6})\]\.y[01]", key)
+            if not match or int(match[1]) >= len(items):
+                continue
+            group, item, current_price = items[int(match[1])]
+            item_id = item.get("id")
+            if not isinstance(item_id, str):
+                continue
+            try:
+                price = round(overlay_price(value), 2)
+            except (ValueError, OverflowError):
+                continue
+            if price != current_price:
+                changes[(group, item_id)] = {"price": price}
 
-        # Update overlays
-        overlays = normalize_overlay_store(copy.deepcopy(overlays_data))
-        tab_overlays = overlays.get("tabs", {}).get(tab_id, {})
-
-        # Collect all items to map shape index to overlay
-        all_items = []
-        for group in ["brackets", "breaks"]:
-            for item in tab_overlays.get(group, []):
-                all_items.append((group, item))
-
-        # Update prices based on shape movements
-        changed = False
-        for shape_idx, coords in shape_updates.items():
-            if shape_idx < len(all_items):
-                group, item = all_items[shape_idx]
-                # Use y0 for horizontal lines
-                new_price = coords.get("y0") or coords.get("y1")
-                if new_price and abs(float(item["price"]) - new_price) > 0.01:
-                    item["price"] = round(new_price, 2)
-                    changed = True
-                    logger.info(f"[Shape Drag] Updated {group} {item.get('name', 'N/A')} to ${new_price:.2f}")
-
-        if changed:
-            save_overlays_to_db(overlays, tabs_data)
-            return overlays
-        return dash.no_update
+        if not changes:
+            return dash.no_update
+        try:
+            lines = edit_overlays(chart, [(group, item_id, fields) for (group, item_id), fields in changes.items()])
+        except Exception as exc:
+            logger.warning("Could not move chart overlay (%s)", type(exc).__name__)
+            return dash.no_update
+        return sync_overlay_chart(overlays_data, tab_id, tabs_data, chart, lines)

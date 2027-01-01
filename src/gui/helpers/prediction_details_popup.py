@@ -1202,8 +1202,8 @@ def create_prediction_modal():
                 dbc.Button(icon("image-down"), id="export-prediction-a4-png",
                           size="sm", color="primary", outline=True,
                           title="Export as DIN A4 PNG", n_clicks=0)
-            ], className="d-flex")
-        ], className="d-flex justify-content-between align-items-center"),
+            ], className="d-flex ms-3")
+        ], className="d-flex align-items-center"),
         dbc.ModalBody(id="prediction-modal-body", className="prediction-modal-body-scroll"),
         dbc.ModalFooter(
             dbc.Button("Close", id="close-prediction-modal", className="ms-auto", n_clicks=0)

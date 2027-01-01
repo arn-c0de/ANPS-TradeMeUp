@@ -9,7 +9,14 @@ from sqlalchemy.orm import Session, load_only
 
 from src.gui.utils.callbacks import safe_callback
 from src.gui.utils.icons import icon_text
-from src.gui.utils.ticks import tab_tick
+from src.gui.utils.ticks import (
+    active_tab_state,
+    digest_output,
+    digest_state,
+    require_active_tab,
+    send_if_changed,
+    tab_tick,
+)
 from src.models.analysis import ImpactScore
 from src.models.database import SessionLocal, engine
 from src.models.processed_news import ProcessedNews, sentiment_overall_sql
@@ -240,7 +247,7 @@ def register_callbacks(app):
             return []
 
     @app.callback(
-        Output("news-feed", "children"),
+        [Output("news-feed", "children"), digest_output("news-feed")],
         [
             tab_tick("news"),
             Input("news-source-filter", "value"),
@@ -248,7 +255,9 @@ def register_callbacks(app):
             Input("news-sentiment-filter", "value"),
             Input("news-search-input", "value"),
         ],
+        [active_tab_state(), digest_state("news-feed")],
     )
-    @safe_callback(default_return=html.Div(icon_text("triangle-alert", "Unable to load news feed"), className="text-warning p-3"))
-    def update_news_feed(n, sources, events, sentiment, search):
-        return get_news_feed(engine, sources, events, sentiment, search)
+    @safe_callback(default_return=(html.Div(icon_text("triangle-alert", "Unable to load news feed"), className="text-warning p-3"), None))
+    def update_news_feed(n, sources, events, sentiment, search, active_tab, shown_digest):
+        require_active_tab(active_tab, "news")
+        return send_if_changed(get_news_feed(engine, sources, events, sentiment, search), shown_digest)

@@ -533,3 +533,16 @@
     gap: 0.4rem 0;
     font-size: 0.8rem;
 }
+
+/* The label scripts place both at the top, over the chart title and the toolbar */
+.chart-center-timestamp,
+.chart-last-update {
+    top: auto !important;
+    bottom: 2px;
+}
+.chart-center-timestamp { bottom: 26px; } /* above the other one in narrow panels */
+
+input[type="color"] {
+    min-width: 2.75rem;
+    padding: 0.25rem;
+}

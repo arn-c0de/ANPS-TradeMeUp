@@ -30,6 +30,7 @@ from src.models.trading_simulation import TradingSimulation
 from src.utils.file_tail import iter_lines_reversed, tail_lines
 from src.utils.json_helpers import ensure_dict as _ensure_dict
 from src.utils.log_retention import LOG_RETENTION_HOURS
+from src.utils.redact import redact_text
 from src.utils.urls import public_web_link
 
 logger = logging.getLogger(__name__)
@@ -771,19 +772,19 @@ def _get_server_log_lines(limit: int):
 def _format_server_logs(lines: list) -> str:
     if not lines:
         return "No logs yet. Start the pipeline or wait for activity...\n"
-    return strip_emoji("\n".join(lines)) + "\n"
+    return strip_emoji("\n".join(redact_text(line) for line in lines)) + "\n"
 
 
 def get_daily_accuracy(db_engine, days: int = 30) -> tuple[list, list[float]]:
-    """Share of correct directions per evaluation day, oldest first."""
-    day = func.date(PredictionOutcome.evaluation_timestamp)
+    """Share of correct directions by the day the horizon ended, oldest first."""
+    day = func.date(PredictionOutcome.horizon_resolved_at)
     stmt = select(
         day,
-        func.count().filter(PredictionOutcome.direction_correct.is_(True)),
+        func.count().filter(PredictionOutcome.horizon_correct.is_(True)),
         func.count(),
     ).where(
-        PredictionOutcome.direction_correct.is_not(None),
-        PredictionOutcome.evaluation_timestamp >= datetime.now(UTC) - timedelta(days=days),
+        PredictionOutcome.horizon_correct.is_not(None),
+        PredictionOutcome.horizon_resolved_at >= datetime.now(UTC) - timedelta(days=days),
     ).group_by(day).order_by(day)
     try:
         with Session(db_engine) as db:

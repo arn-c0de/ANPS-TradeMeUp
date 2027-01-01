@@ -14,7 +14,14 @@ from sqlalchemy.orm import Session, joinedload
 
 from src.gui.utils.icons import icon, icon_text
 from src.gui.utils.options import HORIZON_FILTER_OPTIONS
-from src.gui.utils.ticks import tab_tick
+from src.gui.utils.ticks import (
+    active_tab_state,
+    digest_output,
+    digest_state,
+    require_active_tab,
+    send_if_changed,
+    tab_tick,
+)
 from src.gui.utils.triggers import component_id_of, parse_component_id
 from src.models.database import engine as _engine
 from src.models.database import get_scoped_session
@@ -757,7 +764,7 @@ def register_callbacks(app):
         return get_entity_options(_engine, date_range=date_range)
 
     @app.callback(
-        Output("simulation-table", "children"),
+        [Output("simulation-table", "children"), digest_output("simulation-table")],
         [Input("sim-entity-filter", "value"),
          Input("sim-date-filter", "start_date"),
          Input("sim-date-filter", "end_date"),
@@ -768,9 +775,11 @@ def register_callbacks(app):
          tab_tick("simulations"),
          Input("portfolio-capital-input", "value"),
          Input("portfolio-currency-dropdown", "value"),
-         Input("portfolio-risk-adjustment", "value")]
+         Input("portfolio-risk-adjustment", "value")],
+        [active_tab_state(), digest_state("simulation-table")]
     )
-    def update_simulation_table(entities, start_date, end_date, horizon, decision, _, __, n_intervals, portfolio_capital, currency, risk_adjustment):
+    def update_simulation_table(entities, start_date, end_date, horizon, decision, _, __, n_intervals, portfolio_capital, currency, risk_adjustment, active_tab, shown_digest):
+        require_active_tab(active_tab, "simulations")
         date_range = (start_date, end_date) if start_date or end_date else None
 
         # Use default values if portfolio settings not configured
@@ -778,7 +787,7 @@ def register_callbacks(app):
         currency = currency or "USD"
         risk_adjustment = risk_adjustment if risk_adjustment is not None else 0.3
 
-        return get_simulation_table(
+        return send_if_changed(get_simulation_table(
             _engine,
             entity_filter=entities,
             date_range=date_range,
@@ -787,7 +796,7 @@ def register_callbacks(app):
             portfolio_capital=portfolio_capital,
             risk_adjustment=risk_adjustment,
             currency=currency
-        )
+        ), shown_digest)
 
     @app.callback(
         Output("create-sim-entity-filter", "options"),

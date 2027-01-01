@@ -39,6 +39,13 @@ def test_reversed_lines_match_a_full_read(tmp_path, text):
     assert tail_lines(path, 3) == expected[-3:]
 
 
+def test_log_tail_hides_oversized_lines_and_retains_neighboring_records(tmp_path):
+    path = tmp_path / "oversized.log"
+    path.write_text("before\n" + "x" * 250_000 + "\nafter\n", encoding="utf-8")
+
+    assert tail_lines(path, 3) == ["before", "[Log line exceeds the display limit]", "after"]
+
+
 def test_every_live_callback_listens_to_its_tab_tick():
     from src.gui.app import app
     from src.gui.utils.ticks import LIVE_TABS
@@ -271,7 +278,8 @@ def test_prediction_coverage_and_direction_summary():
         add("20d", [other], {"up": None, "flat": 1.0})
         add("20d", [other], '{"down": 1.0}')                              # SQLite-era string
         db.flush()
-        db.add(PredictionOutcome(prediction_id=scored.prediction_id, actual_return=2.0,
+        db.add(PredictionOutcome(prediction_id=scored.prediction_id, actual_return=9.0,
+                                 horizon_return=2.0,
                                  evaluation_timestamp=now))
         db.flush()
 
@@ -289,3 +297,29 @@ def test_prediction_coverage_and_direction_summary():
         rows = predictions_with_outcomes(db, Prediction.model_version == run)
         assert [(row.prediction_id, row.actual_return) for row in rows] == [(scored.prediction_id, 2.0)]
         db.rollback()
+
+
+def test_large_tables_are_only_built_while_their_tab_is_open():
+    """Mounted in hidden tabs, their components kept the browser busy all the time."""
+    import dash
+
+    from src.gui.utils.ticks import require_active_tab
+
+    require_active_tab("predictions", "predictions")
+    for hidden in ("dashboard", None):
+        with pytest.raises(dash.exceptions.PreventUpdate):
+            require_active_tab(hidden, "predictions")
+
+
+def test_unchanged_table_is_not_sent_again():
+    import dash
+    from dash import html
+
+    from src.gui.utils.ticks import send_if_changed
+
+    _, digest = send_if_changed(html.Div("a"), None)
+    with pytest.raises(dash.exceptions.PreventUpdate):
+        send_if_changed(html.Div("a"), digest)
+    content, changed = send_if_changed(html.Div("b"), digest)
+    assert content.children == "b"
+    assert changed != digest

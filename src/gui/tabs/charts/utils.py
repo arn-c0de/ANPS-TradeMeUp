@@ -9,6 +9,7 @@ import plotly.graph_objects as go
 from dash import html
 
 from src.gui.tabs.charts.live_charts import create_candlestick_chart, create_line_chart
+from src.gui.tabs.charts.overlay_utils import OVERLAY_GROUPS, flatten_overlay_items
 from src.gui.utils.icons import icon
 
 
@@ -50,34 +51,21 @@ def _build_overlay_shapes(overlays: dict):
     if not overlays:
         return shapes
 
-    def add_items(group: str, dash_style: str):
-        items = overlays.get(group, []) or []
-        for item in items:
-            price = item.get('price')
-            if price is None:
-                continue
-            try:
-                price_value = float(price)
-            except (TypeError, ValueError):
-                continue
-            color = item.get('color') or ("#00ff88" if group == "brackets" else "#ff4444")
-            visible = item.get('visible', True)
-            shapes.append({
-                "type": "line",
-                "xref": "paper",
-                "x0": 0,
-                "x1": 1,
-                "yref": "y",
-                "y0": price_value,
-                "y1": price_value,
-                "line": {"color": color, "width": 1.6, "dash": dash_style},
-                "opacity": 0.9,
-                "layer": "above",
-                "visible": bool(visible)
-            })
-
-    add_items("brackets", "solid")
-    add_items("breaks", "dot")
+    for group, item, price in flatten_overlay_items(overlays):
+        color = item.get("color") or OVERLAY_GROUPS[group]
+        shapes.append({
+            "type": "line",
+            "xref": "paper",
+            "x0": 0,
+            "x1": 1,
+            "yref": "y",
+            "y0": price,
+            "y1": price,
+            "line": {"color": color, "width": 1.6, "dash": "solid" if group == "brackets" else "dot"},
+            "opacity": 0.9,
+            "layer": "above",
+            "visible": bool(item.get("visible", True)),
+        })
     return shapes
 
 
