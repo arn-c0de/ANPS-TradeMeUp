@@ -18,6 +18,7 @@ from sqlalchemy import and_, desc, func, or_, select
 from sqlalchemy.orm import Session
 
 from src.gui.error_handling import handle_db_errors
+from src.gui.utils.plot_theme import apply_dark_theme, message_figure
 from src.models.analysis import FactVerification, ImpactScore, MarketRegime, SurpriseScore
 from src.models.data_quality import DataQualityScore
 from src.models.entities import Entity, NewsEntityMapping
@@ -37,27 +38,6 @@ SENTIMENT_THRESHOLD = 0.3
 # ---------------------------------------------------------------------------
 # Shared helpers
 # ---------------------------------------------------------------------------
-
-def _message_figure(text: str, *, color: str = "gray", size: int = 14,
-                    hide_axes: bool = True) -> go.Figure:
-    """Build an empty, transparent dark-themed figure showing a centered message."""
-    fig = go.Figure()
-    fig.add_annotation(
-        text=text,
-        xref="paper", yref="paper",
-        x=0.5, y=0.5, showarrow=False,
-        font=dict(size=size, color=color)
-    )
-    layout = dict(
-        template="plotly_dark",
-        paper_bgcolor='rgba(0,0,0,0)',
-        plot_bgcolor='rgba(0,0,0,0)'
-    )
-    if hide_axes:
-        layout.update(xaxis=dict(visible=False), yaxis=dict(visible=False))
-    fig.update_layout(**layout)
-    return fig
-
 
 def _parse_sentiment_overall(sentiment_value):
     """Extract the 'overall' score from a sentiment dict/JSON string, or None."""
@@ -344,19 +324,17 @@ def get_event_distribution_chart(engine, date_range=None):
         event_df = pd.DataFrame(event_data, columns=['event_type', 'count'])
         fig = px.bar(
             event_df, x='event_type', y='count',
-            color='event_type',
-            template="plotly_dark"
+            color='event_type'
         )
-        fig.update_layout(
-            paper_bgcolor='rgba(0,0,0,0)',
-            plot_bgcolor='rgba(0,0,0,0)',
+        apply_dark_theme(
+            fig,
             showlegend=False,
             xaxis_title="Event Type",
             yaxis_title="Count"
         )
         return fig
     except Exception:
-        return _message_figure("No data available yet<br>Run the pipeline to see event distribution")
+        return message_figure("No data available yet<br>Run the pipeline to see event distribution")
 
 
 def get_quality_distribution_chart(engine, date_range=None):
@@ -377,18 +355,16 @@ def get_quality_distribution_chart(engine, date_range=None):
         scores = [q[0] for q in quality_data if q[0] is not None]
         fig = px.histogram(
             x=scores,
-            nbins=20,
-            template="plotly_dark"
+            nbins=20
         )
-        fig.update_layout(
-            paper_bgcolor='rgba(0,0,0,0)',
-            plot_bgcolor='rgba(0,0,0,0)',
+        apply_dark_theme(
+            fig,
             xaxis_title="Quality Score",
             yaxis_title="Count"
         )
         return fig
     except Exception:
-        return _message_figure("No data available yet<br>Run the pipeline to see quality distribution")
+        return message_figure("No data available yet<br>Run the pipeline to see quality distribution")
 
 
 def get_sentiment_distribution_chart(engine, date_range=None):
@@ -406,7 +382,7 @@ def get_sentiment_distribution_chart(engine, date_range=None):
             sentiments_data = db.execute(stmt).all()
 
         if not sentiments_data:
-            return _message_figure("No sentiment data yet<br>Run content analysis")
+            return message_figure("No sentiment data yet<br>Run content analysis")
 
         sentiment_scores = []
         for (sentiment_value,) in sentiments_data:
@@ -415,7 +391,7 @@ def get_sentiment_distribution_chart(engine, date_range=None):
                 sentiment_scores.append(score)
 
         if not sentiment_scores:
-            return _message_figure("No valid sentiment scores", hide_axes=False)
+            return message_figure("No valid sentiment scores", hide_axes=False)
 
         positive = sum(1 for s in sentiment_scores if s > SENTIMENT_THRESHOLD)
         neutral = sum(1 for s in sentiment_scores if -SENTIMENT_THRESHOLD <= s <= SENTIMENT_THRESHOLD)
@@ -424,19 +400,17 @@ def get_sentiment_distribution_chart(engine, date_range=None):
         fig = px.pie(
             names=['Positive', 'Neutral', 'Negative'],
             values=[positive, neutral, negative],
-            color_discrete_sequence=['#28a745', '#6c757d', '#dc3545'],
-            template="plotly_dark"
+            color_discrete_sequence=['#28a745', '#6c757d', '#dc3545']
         )
-        fig.update_layout(
-            paper_bgcolor='rgba(0,0,0,0)',
-            plot_bgcolor='rgba(0,0,0,0)',
+        apply_dark_theme(
+            fig,
             margin=dict(l=20, r=20, t=20, b=20),
             autosize=True,
             height=None
         )
         return fig
     except Exception as e:
-        return _message_figure(f"Error: {str(e)[:30]}", size=12, hide_axes=False)
+        return message_figure(f"Error: {str(e)[:30]}", size=12, hide_axes=False)
 
 
 def get_impact_distribution_chart(engine, date_range=None):
@@ -452,7 +426,7 @@ def get_impact_distribution_chart(engine, date_range=None):
             impact_scores = db.execute(stmt).all()
 
         if not impact_scores:
-            return _message_figure("No impact scores yet<br>Run impact analysis")
+            return message_figure("No impact scores yet<br>Run impact analysis")
 
         scores = [s[0] for s in impact_scores if s[0] is not None]
 
@@ -464,12 +438,10 @@ def get_impact_distribution_chart(engine, date_range=None):
             x=['Low (<0.4)', 'Medium (0.4-0.7)', 'High (≥0.7)'],
             y=[low, medium, high],
             color=['Low', 'Medium', 'High'],
-            color_discrete_sequence=['#6c757d', '#ffc107', '#dc3545'],
-            template="plotly_dark"
+            color_discrete_sequence=['#6c757d', '#ffc107', '#dc3545']
         )
-        fig.update_layout(
-            paper_bgcolor='rgba(0,0,0,0)',
-            plot_bgcolor='rgba(0,0,0,0)',
+        apply_dark_theme(
+            fig,
             showlegend=False,
             xaxis_title="Impact Level",
             yaxis_title="Count",
@@ -481,7 +453,7 @@ def get_impact_distribution_chart(engine, date_range=None):
         fig.update_yaxes(automargin=True)
         return fig
     except Exception as e:
-        return _message_figure(f"Error: {str(e)[:30]}", size=12, hide_axes=False)
+        return message_figure(f"Error: {str(e)[:30]}", size=12, hide_axes=False)
 
 
 # ---------------------------------------------------------------------------
@@ -581,13 +553,11 @@ def _build_entity_sentiment_figure(top_entities: list) -> go.Figure:
         x='avg_sentiment',
         y='entity',
         orientation='h',
-        template="plotly_dark",
         color='avg_sentiment',
         color_continuous_scale=['#dc3545', '#6c757d', '#28a745']
     )
-    fig.update_layout(
-        paper_bgcolor='rgba(0,0,0,0)',
-        plot_bgcolor='rgba(0,0,0,0)',
+    apply_dark_theme(
+        fig,
         xaxis_title="Average Sentiment Score",
         yaxis_title="Entity",
         showlegend=False,
@@ -609,7 +579,7 @@ def get_entity_sentiment_chart(engine, date_range=None, timeframe="30d"):
             entity_sentiments = _query_entity_sentiment_rows(db, start_date, end_date)
 
         if not entity_sentiments:
-            return _message_figure(
+            return message_figure(
                 "No sentiment data available<br>Run content analysis to see entity sentiments"
             )
 
@@ -618,7 +588,7 @@ def get_entity_sentiment_chart(engine, date_range=None, timeframe="30d"):
         return _build_entity_sentiment_figure(averages[:15])
     except Exception as e:
         logger.error(f"Error creating entity sentiment chart: {e}", exc_info=True)
-        return _message_figure(f"Error loading chart<br>{str(e)[:50]}", color="red", hide_axes=False)
+        return message_figure(f"Error loading chart<br>{str(e)[:50]}", color="red", hide_axes=False)
 
 
 # ---------------------------------------------------------------------------
@@ -1008,7 +978,7 @@ def get_news_volume_chart(engine, date_range=None):
             ).order_by('date')).all()
 
         if not volume_data:
-            return _message_figure("No data available yet<br>Run the pipeline to ingest news")
+            return message_figure("No data available yet<br>Run the pipeline to ingest news")
 
         volume_df = pd.DataFrame(volume_data, columns=['date', 'count'])
 
@@ -1016,16 +986,14 @@ def get_news_volume_chart(engine, date_range=None):
             volume_df,
             x='date',
             y='count',
-            template="plotly_dark",
             markers=True
         )
         fig.update_traces(
             line=dict(color='#00d9ff', width=2),
             marker=dict(size=6)
         )
-        fig.update_layout(
-            paper_bgcolor='rgba(0,0,0,0)',
-            plot_bgcolor='rgba(0,0,0,0)',
+        apply_dark_theme(
+            fig,
             xaxis_title="Date",
             yaxis_title="Number of Articles",
             hovermode='x unified',
@@ -1034,7 +1002,7 @@ def get_news_volume_chart(engine, date_range=None):
         return fig
     except Exception as e:
         logger.error(f"Error creating news volume chart: {e}", exc_info=True)
-        return _message_figure(f"Error loading chart<br>{str(e)[:50]}", color="red")
+        return message_figure(f"Error loading chart<br>{str(e)[:50]}", color="red")
 
 
 # ---------------------------------------------------------------------------

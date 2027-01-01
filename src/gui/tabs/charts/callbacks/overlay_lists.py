@@ -1,7 +1,6 @@
 """Chart tab callbacks: per-panel overlay lists and panel refresh."""
 
 import copy
-import json
 import logging
 
 import dash
@@ -11,6 +10,7 @@ from src.gui.tabs.charts.components import (
     create_overlay_list,
     get_stock_chart_with_stats,
 )
+from src.gui.utils.triggers import parse_component_id
 
 # The shared provider singleton, not a per-module instance.
 
@@ -73,7 +73,7 @@ def register_overlay_list_callbacks(app):
             return dash.no_update
 
         try:
-            trigger_id = json.loads(trigger_prop.split('.')[0])
+            trigger_id = parse_component_id(trigger_prop)
             panel_id = trigger_id.get('index')
             overlay_id = trigger_id.get('overlay_id')
 
@@ -122,7 +122,7 @@ def register_overlay_list_callbacks(app):
             logger.debug(f"[Overlay List] Centering chart {panel_id} on price {price_value}")
             return state
 
-        except (json.JSONDecodeError, KeyError, ValueError) as e:
+        except (KeyError, ValueError) as e:
             logger.error(f"Error centering overlay line: {e}", exc_info=True)
             return dash.no_update
 

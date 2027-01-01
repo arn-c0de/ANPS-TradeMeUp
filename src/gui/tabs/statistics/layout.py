@@ -6,6 +6,35 @@ import dash_bootstrap_components as dbc
 from dash import dcc, html
 
 
+def _entity_list_card(direction: str, title: str) -> dbc.Col:
+    """Searchable, infinitely scrolling entity list for one sentiment direction."""
+    return dbc.Col([
+        dbc.Card([
+            dbc.CardHeader([
+                html.Div([
+                    html.H5(title, className="mb-0 d-inline"),
+                    dbc.Input(
+                        id=f"{direction}-entity-search-input",
+                        type="text",
+                        placeholder="Search entities...",
+                        className="d-inline-block ms-3",
+                        style={"width": "200px"},
+                        debounce=True
+                    )
+                ], className="d-flex align-items-center justify-content-between")
+            ]),
+            dbc.CardBody([
+                html.Div(
+                    id=f"top-{direction}-entities",
+                    style={"maxHeight": "650px", "overflowY": "auto", "overflowX": "hidden"}
+                ),
+                dcc.Input(id=f"{direction}-entities-scroll-trigger", type="hidden", value="0"),
+                html.Small("💡 Showing entities sorted by average sentiment score", className="text-muted d-block mt-2")
+            ])
+        ])
+    ], width=6)
+
+
 def create_layout():
     """Create statistics tab layout"""
     return dbc.Container([
@@ -183,64 +212,8 @@ def create_layout():
 
         # NEW: Top Positive & Negative Entities
         dbc.Row([
-            dbc.Col([
-                dbc.Card([
-                    dbc.CardHeader([
-                        html.Div([
-                            html.H5("📈 Positive Entities (Selected Range)", className="mb-0 d-inline"),
-                            dbc.Input(
-                                id="positive-entity-search-input",
-                                type="text",
-                                placeholder="Search entities...",
-                                className="d-inline-block ms-3",
-                                style={"width": "200px"},
-                                debounce=True
-                            )
-                        ], className="d-flex align-items-center justify-content-between")
-                    ]),
-                    dbc.CardBody([
-                        html.Div(
-                            id="top-positive-entities",
-                            style={
-                                "maxHeight": "650px",
-                                "overflowY": "auto",
-                                "overflowX": "hidden"
-                            }
-                        ),
-                        dcc.Input(id="positive-entities-scroll-trigger", type="hidden", value="0"),
-                        html.Small("💡 Showing entities sorted by average sentiment score", className="text-muted d-block mt-2")
-                    ])
-                ])
-            ], width=6),
-            dbc.Col([
-                dbc.Card([
-                    dbc.CardHeader([
-                        html.Div([
-                            html.H5("📉 Negative Entities (Selected Range)", className="mb-0 d-inline"),
-                            dbc.Input(
-                                id="negative-entity-search-input",
-                                type="text",
-                                placeholder="Search entities...",
-                                className="d-inline-block ms-3",
-                                style={"width": "200px"},
-                                debounce=True
-                            )
-                        ], className="d-flex align-items-center justify-content-between")
-                    ]),
-                    dbc.CardBody([
-                        html.Div(
-                            id="top-negative-entities",
-                            style={
-                                "maxHeight": "650px",
-                                "overflowY": "auto",
-                                "overflowX": "hidden"
-                            }
-                        ),
-                        dcc.Input(id="negative-entities-scroll-trigger", type="hidden", value="0"),
-                        html.Small("💡 Showing entities sorted by average sentiment score", className="text-muted d-block mt-2")
-                    ])
-                ])
-            ], width=6)
+            _entity_list_card("positive", "📈 Positive Entities (Selected Range)"),
+            _entity_list_card("negative", "📉 Negative Entities (Selected Range)"),
         ], className="mb-3"),
 
         # NEW: Entity Details Table

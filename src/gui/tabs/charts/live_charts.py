@@ -8,6 +8,8 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
+from src.gui.utils.plot_theme import apply_dark_theme, message_figure
+
 
 def create_candlestick_chart(df: pd.DataFrame, symbol: str, title: str = "", show_volume: bool = True, show_ma: bool = False) -> go.Figure:
     """
@@ -104,10 +106,8 @@ def create_candlestick_chart(df: pd.DataFrame, symbol: str, title: str = "", sho
         )
 
     # Update layout with modern styling
-    fig.update_layout(
-        template='plotly_dark',
-        paper_bgcolor='rgba(0,0,0,0)',
-        plot_bgcolor='rgba(0,0,0,0)',
+    apply_dark_theme(
+        fig,
         xaxis_rangeslider_visible=False,
         height=None,  # Auto height
         autosize=True,  # Enable autosizing
@@ -177,10 +177,8 @@ def create_line_chart(df: pd.DataFrame, symbol: str, column: str = 'Close') -> g
     ))
 
     # Update layout
-    fig.update_layout(
-        template='plotly_dark',
-        paper_bgcolor='rgba(0,0,0,0)',
-        plot_bgcolor='rgba(0,0,0,0)',
+    apply_dark_theme(
+        fig,
         title=f'{symbol} {column}',
         height=None,  # Allow dynamic height
         autosize=True,
@@ -218,10 +216,8 @@ def create_multi_line_chart(data_dict: dict, title: str = "Comparison") -> go.Fi
                 line=dict(color=colors[idx % len(colors)], width=2)
             ))
 
-    fig.update_layout(
-        template='plotly_dark',
-        paper_bgcolor='rgba(0,0,0,0)',
-        plot_bgcolor='rgba(0,0,0,0)',
+    apply_dark_theme(
+        fig,
         title=title,
         height=None,  # Allow dynamic height
         autosize=True,
@@ -287,27 +283,7 @@ def create_empty_chart(message: str = "No data available") -> go.Figure:
     Returns:
         Plotly Figure
     """
-    fig = go.Figure()
-
-    fig.add_annotation(
-        text=message,
-        xref="paper", yref="paper",
-        x=0.5, y=0.5,
-        showarrow=False,
-        font=dict(size=16, color="#666")
-    )
-
-    fig.update_layout(
-        template='plotly_dark',
-        paper_bgcolor='rgba(0,0,0,0)',
-        plot_bgcolor='rgba(0,0,0,0)',
-        xaxis=dict(visible=False),
-        yaxis=dict(visible=False),
-        height=None,  # Allow dynamic height
-        autosize=True
-    )
-
-    return fig
+    return message_figure(message, color="#666", size=16, height=None, autosize=True)
 
 
 def create_heatmap(data: pd.DataFrame, title: str = "Correlation Heatmap") -> go.Figure:
@@ -329,10 +305,8 @@ def create_heatmap(data: pd.DataFrame, title: str = "Correlation Heatmap") -> go
         zmid=0
     ))
 
-    fig.update_layout(
-        template='plotly_dark',
-        paper_bgcolor='rgba(0,0,0,0)',
-        plot_bgcolor='rgba(0,0,0,0)',
+    apply_dark_theme(
+        fig,
         title=title,
         height=None,  # Allow dynamic height
         autosize=True,

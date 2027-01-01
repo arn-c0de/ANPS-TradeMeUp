@@ -1,6 +1,5 @@
 """Chart tab callbacks: shared helpers."""
 
-import json
 import logging
 from typing import Any
 
@@ -8,6 +7,7 @@ from dash import callback_context
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from src.gui.utils.triggers import parse_component_id
 from src.models.database import engine as _engine
 
 # The shared provider singleton, not a per-module instance.
@@ -29,7 +29,7 @@ def _get_triggered_relayout(relayout_data_list: list, graph_ids: list) -> tuple[
         return None, None
 
     try:
-        trigger_id = json.loads(trigger.split(".")[0])
+        trigger_id = parse_component_id(trigger)
         tab_id = trigger_id.get("index")
     except Exception as e:
         logger.debug(f"Could not parse relayout trigger ID: {e}")

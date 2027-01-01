@@ -17,6 +17,12 @@ from sqlalchemy import delete, func, inspect, select, text
 from sqlalchemy.orm import Session
 
 from src.config.settings import VERSION
+from src.gui.helpers.record_browser import (
+    delete_modal,
+    delete_result,
+    register_record_browser,
+)
+from src.gui.utils.options import EXPORT_TIMERANGE_OPTIONS
 from src.models.analysis import (
     FactVerification,
     ImpactScore,
@@ -648,17 +654,51 @@ def _stat_card(title: str, value: Any, color: str = "primary") -> dbc.Col:
     )
 
 
-def _page_controls(page: int, total: int, page_size: int,
-                   prev_id: str, next_id: str, info_id: str) -> html.Div:
-    total_pages = max(1, (total + page_size - 1) // page_size)
+# ── record browser rows ───────────────────────────────────────────────────────
+def _news_cells(r: dict) -> list[html.Td]:
+    return [
+        html.Td(r["title"] + ("…" if len(r["title"]) == 80 else ""), className="small"),
+        html.Td(r["source"], className="small"),
+        html.Td(r["published_at"], className="small text-muted"),
+        html.Td("✓" if r["processed"] else "–",
+                className="text-success" if r["processed"] else "text-muted"),
+        html.Td(str(r["predictions"]),
+                className="text-warning" if r["predictions"] else "text-muted"),
+    ]
+
+
+def _news_delete_body(news_id: str) -> html.Div:
     return html.Div([
-        dbc.Button("← Prev", id=prev_id, size="sm", color="secondary",
-                   disabled=page == 0, className="me-2"),
-        html.Span(f"Page {page + 1} / {total_pages}  ({total} records)",
-                  id=info_id, className="text-muted small align-middle"),
-        dbc.Button("Next →", id=next_id, size="sm", color="secondary",
-                   disabled=page >= total_pages - 1, className="ms-2"),
-    ], className="d-flex align-items-center mt-3")
+        html.P(f"Article ID: {news_id[:18]}…", className="text-muted small"),
+        html.P("This will permanently delete the article and all directly related records "
+               "(processed data, entity mappings, impact scores, etc.).",
+               className="small"),
+    ])
+
+
+def _prediction_cells(r: dict) -> list[html.Td]:
+    return [
+        html.Td(r["prediction_id"][:18] + "…", className="small text-muted font-monospace"),
+        html.Td(r["entity_id"], className="small fw-semibold"),
+        html.Td(r["horizon"], className="small"),
+        html.Td(r["confidence"], className="small"),
+        html.Td(str(r["news_count"]), className="small text-muted"),
+        html.Td(r["created_at"], className="small text-muted"),
+    ]
+
+
+def _simulation_cells(r: dict) -> list[html.Td]:
+    decision_color = {"buy": "success", "sell": "danger", "hold": "secondary"}
+    return [
+        html.Td(r["simulation_id"][:12] + "…", className="small text-muted font-monospace"),
+        html.Td(r["entity_id"], className="small fw-semibold"),
+        html.Td(r["horizon"], className="small"),
+        html.Td(dbc.Badge(r["decision"], color=decision_color.get(r["decision"], "secondary"))),
+        html.Td(r["expected_return_pct"], className="small"),
+        html.Td(r["actual_return_pct"], className="small"),
+        html.Td(r["risk_score"], className="small"),
+        html.Td(r["created_at"], className="small text-muted"),
+    ]
 
 
 # ── create_layout ─────────────────────────────────────────────────────────────
@@ -739,14 +779,7 @@ def create_layout() -> dbc.Container:
                                         dbc.Col([
                                             dcc.Dropdown(
                                                 id="db-export-timerange",
-                                                options=[
-                                                    {"label": "All data (default)", "value": "all"},
-                                                    {"label": "Last 24 hours", "value": "1d"},
-                                                    {"label": "Last 7 days", "value": "7d"},
-                                                    {"label": "Last 30 days", "value": "30d"},
-                                                    {"label": "Last 90 days", "value": "90d"},
-                                                    {"label": "Custom range", "value": "custom"},
-                                                ],
+                                                options=EXPORT_TIMERANGE_OPTIONS,
                                                 value="all",
                                                 clearable=False,
                                                 className="mb-2",
@@ -836,14 +869,7 @@ def create_layout() -> dbc.Container:
                                             dbc.Col([
                                                 dcc.Dropdown(
                                                     id="db-import-timerange",
-                                                    options=[
-                                                        {"label": "All data (default)", "value": "all"},
-                                                        {"label": "Last 24 hours", "value": "1d"},
-                                                        {"label": "Last 7 days", "value": "7d"},
-                                                        {"label": "Last 30 days", "value": "30d"},
-                                                        {"label": "Last 90 days", "value": "90d"},
-                                                        {"label": "Custom range", "value": "custom"},
-                                                    ],
+                                                    options=EXPORT_TIMERANGE_OPTIONS,
                                                     value="all",
                                                     clearable=False,
                                                     className="mb-2",
@@ -932,51 +958,20 @@ def create_layout() -> dbc.Container:
         dcc.Store(id="db-delete-sim-id", data=None),
 
         # Delete confirmation modals
-        dbc.Modal([
-            dbc.ModalHeader(dbc.ModalTitle("Delete News Article")),
-            dbc.ModalBody([
-                html.Div(id="db-news-delete-modal-body"),
-                html.Hr(),
-                dbc.Switch(
-                    id="db-news-delete-also-preds",
-                    label="Also delete all predictions linked to this article",
-                    value=True,
-                    className="mt-2"
-                ),
-            ]),
-            dbc.ModalFooter([
-                dbc.Button("Cancel", id="db-news-delete-cancel", color="secondary",
-                           className="me-2 rounded-2"),
-                dbc.Button("Delete", id="db-news-delete-confirm", color="danger",
-                           className="rounded-2"),
-            ])
-        ], id="db-news-delete-modal", is_open=False, backdrop="static"),
-
-        dbc.Modal([
-            dbc.ModalHeader(dbc.ModalTitle("Delete Prediction")),
-            dbc.ModalBody([
-                html.Div(id="db-pred-delete-modal-body"),
-                html.P("This will also remove any associated outcomes and simulations.",
-                       className="text-warning small mt-2"),
-            ]),
-            dbc.ModalFooter([
-                dbc.Button("Cancel", id="db-pred-delete-cancel", color="secondary",
-                           className="me-2 rounded-2"),
-                dbc.Button("Delete", id="db-pred-delete-confirm", color="danger",
-                           className="rounded-2"),
-            ])
-        ], id="db-pred-delete-modal", is_open=False, backdrop="static"),
-
-        dbc.Modal([
-            dbc.ModalHeader(dbc.ModalTitle("Delete Simulation")),
-            dbc.ModalBody(html.Div(id="db-sim-delete-modal-body")),
-            dbc.ModalFooter([
-                dbc.Button("Cancel", id="db-sim-delete-cancel", color="secondary",
-                           className="me-2 rounded-2"),
-                dbc.Button("Delete", id="db-sim-delete-confirm", color="danger",
-                           className="rounded-2"),
-            ])
-        ], id="db-sim-delete-modal", is_open=False, backdrop="static"),
+        delete_modal("news", "Delete News Article", [
+            html.Hr(),
+            dbc.Switch(
+                id="db-news-delete-also-preds",
+                label="Also delete all predictions linked to this article",
+                value=True,
+                className="mt-2"
+            ),
+        ]),
+        delete_modal("pred", "Delete Prediction", [
+            html.P("This will also remove any associated outcomes and simulations.",
+                   className="text-warning small mt-2"),
+        ]),
+        delete_modal("sim", "Delete Simulation"),
 
     ], fluid=True)
 
@@ -1019,95 +1014,16 @@ def register_callbacks(app) -> None:
         return dbc.Row(cards)
 
     # ── news browser ──────────────────────────────────────────────────────────
-    @app.callback(
-        [Output("db-news-table-container", "children"),
-         Output("db-news-page-controls", "children")],
-        [Input("db-news-page", "data"),
-         Input("db-news-delete-status", "children"),
-         Input("db-browse-subtabs", "active_tab")],
-        prevent_initial_call=False,
+    register_record_browser(
+        app, "news",
+        fetch_page=_get_news_page,
+        page_size=PAGE_SIZE,
+        headers=["Title", "Source", "Published", "Processed", "Predictions"],
+        row_cells=_news_cells,
+        id_field="news_id",
+        empty_text="No news articles found.",
+        delete_body=_news_delete_body,
     )
-    def _render_news_table(page, _delete_trigger, active_sub):
-        page = page or 0
-        rows, total = _get_news_page(page)
-        if not rows:
-            table = html.P("No news articles found.", className="text-muted")
-        else:
-            table = dbc.Table([
-                html.Thead(html.Tr([
-                    html.Th("Title"), html.Th("Source"), html.Th("Published"),
-                    html.Th("Processed"), html.Th("Predictions"), html.Th(""),
-                ])),
-                html.Tbody([
-                    html.Tr([
-                        html.Td(r["title"] + ("…" if len(r["title"]) == 80 else ""),
-                                className="small"),
-                        html.Td(r["source"], className="small"),
-                        html.Td(r["published_at"], className="small text-muted"),
-                        html.Td("✓" if r["processed"] else "–",
-                                className="text-success" if r["processed"] else "text-muted"),
-                        html.Td(str(r["predictions"]),
-                                className="text-warning" if r["predictions"] else "text-muted"),
-                        html.Td(
-                            dbc.Button("🗑", id={"type": "db-news-del-btn", "index": r["news_id"]},
-                                       size="sm", color="outline-danger", className="py-0 px-2"),
-                        ),
-                    ]) for r in rows
-                ]),
-            ], bordered=False, hover=True, responsive=True, size="sm",
-               className="text-light mt-2 small")
-
-        controls = _page_controls(
-            page, total, PAGE_SIZE,
-            "db-news-prev", "db-news-next", "db-news-page-info"
-        )
-        return table, controls
-
-    @app.callback(
-        Output("db-news-page", "data", allow_duplicate=True),
-        [Input("db-news-prev", "n_clicks"), Input("db-news-next", "n_clicks")],
-        State("db-news-page", "data"),
-        prevent_initial_call=True,
-    )
-    def _news_paginate(prev, nxt, page):
-        page = page or 0
-        triggered = dash.callback_context.triggered[0]["prop_id"]
-        if "prev" in triggered:
-            return max(0, page - 1)
-        return page + 1
-
-    # ── news delete modal ─────────────────────────────────────────────────────
-    @app.callback(
-        [Output("db-news-delete-modal", "is_open"),
-         Output("db-news-delete-modal-body", "children"),
-         Output("db-delete-news-id", "data")],
-        [Input({"type": "db-news-del-btn", "index": dash.ALL}, "n_clicks"),
-         Input("db-news-delete-cancel", "n_clicks"),
-         Input("db-news-delete-confirm", "n_clicks")],
-        State("db-news-delete-modal", "is_open"),
-        prevent_initial_call=True,
-    )
-    def _news_delete_modal(del_clicks, cancel, confirm, is_open):
-        ctx = dash.callback_context
-        if not ctx.triggered:
-            return dash.no_update, dash.no_update, dash.no_update
-        trigger_id = ctx.triggered[0]["prop_id"]
-        if "db-news-del-btn" in trigger_id and any(c for c in (del_clicks or []) if c):
-            import json as _json
-            id_part = trigger_id.split(".")[0]
-            news_id = _json.loads(id_part)["index"]
-            body = html.Div([
-                html.P(f"Article ID: {news_id[:18]}…", className="text-muted small"),
-                html.P("This will permanently delete the article and all directly related records "
-                       "(processed data, entity mappings, impact scores, etc.).",
-                       className="small"),
-            ])
-            return True, body, news_id
-        if "cancel" in trigger_id:
-            return False, dash.no_update, None
-        if "confirm" in trigger_id:
-            return False, dash.no_update, dash.no_update
-        return dash.no_update, dash.no_update, dash.no_update
 
     @app.callback(
         [Output("db-news-delete-status", "children"),
@@ -1122,93 +1038,22 @@ def register_callbacks(app) -> None:
         if not n_clicks or not news_id:
             return dash.no_update, dash.no_update
         n, p = _delete_news_cascade(news_id, also_preds)
+        msg = None
         if n:
             msg = f"Deleted 1 article and {p} predictions." if p else "Deleted 1 article."
-            return dbc.Alert(msg, color="success", dismissable=True, duration=4000), page or 0
-        return dbc.Alert("Delete failed.", color="danger", dismissable=True), page or 0
+        return delete_result(msg, page)
 
     # ── predictions browser ───────────────────────────────────────────────────
-    @app.callback(
-        [Output("db-pred-table-container", "children"),
-         Output("db-pred-page-controls", "children")],
-        [Input("db-pred-page", "data"),
-         Input("db-pred-delete-status", "children"),
-         Input("db-browse-subtabs", "active_tab")],
-        prevent_initial_call=False,
+    register_record_browser(
+        app, "pred",
+        fetch_page=_get_predictions_page,
+        page_size=PAGE_SIZE,
+        headers=["Prediction ID", "Entity", "Horizon", "Confidence", "News", "Created"],
+        row_cells=_prediction_cells,
+        id_field="prediction_id",
+        empty_text="No predictions found.",
+        delete_body=lambda pred_id: html.P(f"Prediction ID: {pred_id[:36]}", className="text-muted small"),
     )
-    def _render_pred_table(page, _trigger, _active):
-        page = page or 0
-        rows, total = _get_predictions_page(page)
-        if not rows:
-            table = html.P("No predictions found.", className="text-muted")
-        else:
-            table = dbc.Table([
-                html.Thead(html.Tr([
-                    html.Th("Prediction ID"), html.Th("Entity"), html.Th("Horizon"),
-                    html.Th("Confidence"), html.Th("News"), html.Th("Created"), html.Th(""),
-                ])),
-                html.Tbody([
-                    html.Tr([
-                        html.Td(r["prediction_id"][:18] + "…", className="small text-muted font-monospace"),
-                        html.Td(r["entity_id"], className="small fw-semibold"),
-                        html.Td(r["horizon"], className="small"),
-                        html.Td(r["confidence"], className="small"),
-                        html.Td(str(r["news_count"]), className="small text-muted"),
-                        html.Td(r["created_at"], className="small text-muted"),
-                        html.Td(
-                            dbc.Button("🗑", id={"type": "db-pred-del-btn", "index": r["prediction_id"]},
-                                       size="sm", color="outline-danger", className="py-0 px-2"),
-                        ),
-                    ]) for r in rows
-                ]),
-            ], bordered=False, hover=True, responsive=True, size="sm",
-               className="text-light mt-2 small")
-
-        controls = _page_controls(
-            page, total, PAGE_SIZE,
-            "db-pred-prev", "db-pred-next", "db-pred-page-info"
-        )
-        return table, controls
-
-    @app.callback(
-        Output("db-pred-page", "data", allow_duplicate=True),
-        [Input("db-pred-prev", "n_clicks"), Input("db-pred-next", "n_clicks")],
-        State("db-pred-page", "data"),
-        prevent_initial_call=True,
-    )
-    def _pred_paginate(prev, nxt, page):
-        page = page or 0
-        triggered = dash.callback_context.triggered[0]["prop_id"]
-        if "prev" in triggered:
-            return max(0, page - 1)
-        return page + 1
-
-    @app.callback(
-        [Output("db-pred-delete-modal", "is_open"),
-         Output("db-pred-delete-modal-body", "children"),
-         Output("db-delete-pred-id", "data")],
-        [Input({"type": "db-pred-del-btn", "index": dash.ALL}, "n_clicks"),
-         Input("db-pred-delete-cancel", "n_clicks"),
-         Input("db-pred-delete-confirm", "n_clicks")],
-        State("db-pred-delete-modal", "is_open"),
-        prevent_initial_call=True,
-    )
-    def _pred_delete_modal(del_clicks, cancel, confirm, is_open):
-        ctx = dash.callback_context
-        if not ctx.triggered:
-            return dash.no_update, dash.no_update, dash.no_update
-        trigger_id = ctx.triggered[0]["prop_id"]
-        if "db-pred-del-btn" in trigger_id and any(c for c in (del_clicks or []) if c):
-            import json as _json
-            id_part = trigger_id.split(".")[0]
-            pred_id = _json.loads(id_part)["index"]
-            body = html.P(f"Prediction ID: {pred_id[:36]}", className="text-muted small")
-            return True, body, pred_id
-        if "cancel" in trigger_id:
-            return False, dash.no_update, None
-        if "confirm" in trigger_id:
-            return False, dash.no_update, dash.no_update
-        return dash.no_update, dash.no_update, dash.no_update
 
     @app.callback(
         [Output("db-pred-delete-status", "children"),
@@ -1221,95 +1066,19 @@ def register_callbacks(app) -> None:
         if not n_clicks or not pred_id:
             return dash.no_update, dash.no_update
         n = _delete_prediction(pred_id)
-        if n:
-            return dbc.Alert("Prediction deleted.", color="success", dismissable=True, duration=4000), page or 0
-        return dbc.Alert("Delete failed.", color="danger", dismissable=True), page or 0
+        return delete_result("Prediction deleted." if n else None, page)
 
     # ── simulations browser ───────────────────────────────────────────────────
-    @app.callback(
-        [Output("db-sim-table-container", "children"),
-         Output("db-sim-page-controls", "children")],
-        [Input("db-sim-page", "data"),
-         Input("db-sim-delete-status", "children"),
-         Input("db-browse-subtabs", "active_tab")],
-        prevent_initial_call=False,
+    register_record_browser(
+        app, "sim",
+        fetch_page=_get_simulations_page,
+        page_size=PAGE_SIZE,
+        headers=["ID", "Entity", "Horizon", "Decision", "Expected", "Actual", "Risk", "Created"],
+        row_cells=_simulation_cells,
+        id_field="simulation_id",
+        empty_text="No simulations found.",
+        delete_body=lambda sim_id: html.P(f"Simulation ID: {sim_id[:36]}", className="text-muted small"),
     )
-    def _render_sim_table(page, _trigger, _active):
-        page = page or 0
-        rows, total = _get_simulations_page(page)
-        if not rows:
-            table = html.P("No simulations found.", className="text-muted")
-        else:
-            decision_color = {"buy": "success", "sell": "danger", "hold": "secondary"}
-            table = dbc.Table([
-                html.Thead(html.Tr([
-                    html.Th("ID"), html.Th("Entity"), html.Th("Horizon"),
-                    html.Th("Decision"), html.Th("Expected"), html.Th("Actual"),
-                    html.Th("Risk"), html.Th("Created"), html.Th(""),
-                ])),
-                html.Tbody([
-                    html.Tr([
-                        html.Td(r["simulation_id"][:12] + "…", className="small text-muted font-monospace"),
-                        html.Td(r["entity_id"], className="small fw-semibold"),
-                        html.Td(r["horizon"], className="small"),
-                        html.Td(dbc.Badge(r["decision"], color=decision_color.get(r["decision"], "secondary"))),
-                        html.Td(r["expected_return_pct"], className="small"),
-                        html.Td(r["actual_return_pct"], className="small"),
-                        html.Td(r["risk_score"], className="small"),
-                        html.Td(r["created_at"], className="small text-muted"),
-                        html.Td(
-                            dbc.Button("🗑", id={"type": "db-sim-del-btn", "index": r["simulation_id"]},
-                                       size="sm", color="outline-danger", className="py-0 px-2"),
-                        ),
-                    ]) for r in rows
-                ]),
-            ], bordered=False, hover=True, responsive=True, size="sm",
-               className="text-light mt-2 small")
-
-        controls = _page_controls(
-            page, total, PAGE_SIZE,
-            "db-sim-prev", "db-sim-next", "db-sim-page-info"
-        )
-        return table, controls
-
-    @app.callback(
-        Output("db-sim-page", "data", allow_duplicate=True),
-        [Input("db-sim-prev", "n_clicks"), Input("db-sim-next", "n_clicks")],
-        State("db-sim-page", "data"),
-        prevent_initial_call=True,
-    )
-    def _sim_paginate(prev, nxt, page):
-        page = page or 0
-        triggered = dash.callback_context.triggered[0]["prop_id"]
-        if "prev" in triggered:
-            return max(0, page - 1)
-        return page + 1
-
-    @app.callback(
-        [Output("db-sim-delete-modal", "is_open"),
-         Output("db-sim-delete-modal-body", "children"),
-         Output("db-delete-sim-id", "data")],
-        [Input({"type": "db-sim-del-btn", "index": dash.ALL}, "n_clicks"),
-         Input("db-sim-delete-cancel", "n_clicks"),
-         Input("db-sim-delete-confirm", "n_clicks")],
-        State("db-sim-delete-modal", "is_open"),
-        prevent_initial_call=True,
-    )
-    def _sim_delete_modal(del_clicks, cancel, confirm, is_open):
-        ctx = dash.callback_context
-        if not ctx.triggered:
-            return dash.no_update, dash.no_update, dash.no_update
-        trigger_id = ctx.triggered[0]["prop_id"]
-        if "db-sim-del-btn" in trigger_id and any(c for c in (del_clicks or []) if c):
-            import json as _json
-            sim_id = _json.loads(trigger_id.split(".")[0])["index"]
-            body = html.P(f"Simulation ID: {sim_id[:36]}", className="text-muted small")
-            return True, body, sim_id
-        if "cancel" in trigger_id:
-            return False, dash.no_update, None
-        if "confirm" in trigger_id:
-            return False, dash.no_update, dash.no_update
-        return dash.no_update, dash.no_update, dash.no_update
 
     @app.callback(
         [Output("db-sim-delete-status", "children"),
@@ -1322,9 +1091,7 @@ def register_callbacks(app) -> None:
         if not n_clicks or not sim_id:
             return dash.no_update, dash.no_update
         n = _delete_simulation(sim_id)
-        if n:
-            return dbc.Alert("Simulation deleted.", color="success", dismissable=True, duration=4000), page or 0
-        return dbc.Alert("Delete failed.", color="danger", dismissable=True), page or 0
+        return delete_result("Simulation deleted." if n else None, page)
 
     # ── export custom date picker visibility ──────────────────────────────────
     @app.callback(

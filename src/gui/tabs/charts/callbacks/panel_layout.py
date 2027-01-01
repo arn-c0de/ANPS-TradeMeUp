@@ -1,7 +1,6 @@
 """Chart tab callbacks: multi-panel layout (panel config, rendering, refresh interval, interaction mode)."""
 
 import copy
-import json
 import logging
 
 import dash
@@ -11,6 +10,7 @@ from src.gui.tabs.charts.components import (
     render_multi_panel_layout,
 )
 from src.gui.tabs.charts.fullscreen_manager import get_container_classname, get_fullscreen_state
+from src.gui.utils.triggers import parse_component_id
 
 # The shared provider singleton, not a per-module instance.
 
@@ -69,7 +69,7 @@ def register_panel_layout_callbacks(app):
 
         # Handle favorite toggles
         elif 'favorite-btn' in trigger_id:
-            btn_data = json.loads(trigger_id.split('.')[0])
+            btn_data = parse_component_id(trigger_id)
             panel_id = btn_data['index']
             if panel_id in current_config.get('panels', {}):
                 current_config['panels'][panel_id]['favorite'] = not current_config['panels'][panel_id].get('favorite', False)
@@ -176,8 +176,7 @@ def register_panel_layout_callbacks(app):
             return dash.no_update
 
         # Get the clicked button's panel/tab ID
-        trigger_id = callback_context.triggered[0]["prop_id"].split(".")[0]
-        button_id = json.loads(trigger_id)
+        button_id = parse_component_id(callback_context.triggered[0]["prop_id"])
         panel_id = button_id.get("index")
 
         if not panel_id:

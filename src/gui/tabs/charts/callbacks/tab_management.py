@@ -1,7 +1,6 @@
 """Chart tab callbacks: tab management (open/close/switch, new-tab modal, overlay jump)."""
 
 import copy
-import json
 import uuid
 
 import dash
@@ -10,6 +9,7 @@ from dash import ALL, Input, Output, State, callback_context
 from src.gui.tabs.charts.overlay_utils import (
     normalize_overlay_store,
 )
+from src.gui.utils.triggers import parse_component_id
 
 # The shared provider singleton, not a per-module instance.
 from src.services.market_data import market_data
@@ -33,10 +33,9 @@ def register_tab_management_callbacks(app):
         if not callback_context.triggered or not any(n_clicks or []):
             return dash.no_update
 
-        trigger = callback_context.triggered[0]["prop_id"].split(".")[0]
         try:
-            trigger_id = json.loads(trigger)
-        except json.JSONDecodeError:
+            trigger_id = parse_component_id(callback_context.triggered[0]["prop_id"])
+        except ValueError:
             return dash.no_update
 
         tab_id = trigger_id.get("tab")
@@ -128,8 +127,7 @@ def register_tab_management_callbacks(app):
             return dash.no_update
 
         # Get the clicked tab ID
-        triggered_id = callback_context.triggered[0]["prop_id"].split(".")[0]
-        button_id = json.loads(triggered_id)
+        button_id = parse_component_id(callback_context.triggered[0]["prop_id"])
         tab_id = button_id["index"]
 
         # Verify that the tab exists before switching
@@ -154,8 +152,7 @@ def register_tab_management_callbacks(app):
             return dash.no_update
 
         # Get the clicked tab ID
-        triggered_id = callback_context.triggered[0]["prop_id"].split(".")[0]
-        button_id = json.loads(triggered_id)
+        button_id = parse_component_id(callback_context.triggered[0]["prop_id"])
         tab_id_to_close = button_id["index"]
 
         # Don't close if it's the last tab (keep at least one)

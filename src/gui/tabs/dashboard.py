@@ -16,7 +16,9 @@ from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session, joinedload
 
 from src.gui.utils.callbacks import safe_callback
+from src.gui.utils.plot_theme import apply_dark_theme
 from src.gui.utils.time_format import format_time_ago, format_time_left
+from src.gui.utils.triggers import parse_component_id
 from src.models.analysis import FactVerification, MarketRegime, SurpriseScore
 from src.models.data_quality import DataQualityScore
 from src.models.database import engine
@@ -997,10 +999,8 @@ def register_callbacks(app):
                 line=dict(color="#00d9ff", width=3),
             )
         )
-        fig.update_layout(
-            template="plotly_dark",
-            paper_bgcolor="rgba(0,0,0,0)",
-            plot_bgcolor="rgba(0,0,0,0)",
+        apply_dark_theme(
+            fig,
             xaxis_title="Date",
             yaxis_title="Accuracy",
             yaxis=dict(range=[0, 1]),
@@ -1029,8 +1029,6 @@ def register_callbacks(app):
     )
     def toggle_top_performer_modal(detail_clicks, close_click, is_open, button_ids):
         """Open/close prediction detail modal from top performers"""
-        import json
-
         from dash import callback_context
 
         if not callback_context.triggered:
@@ -1050,9 +1048,7 @@ def register_callbacks(app):
         # Detail button clicked
         if "top-perf-detail-btn" in trigger_id and ".n_clicks" in trigger_id:
             try:
-                id_str = trigger_id.split('.')[0]
-                id_dict = json.loads(id_str)
-                prediction_id = id_dict.get("index")
+                prediction_id = parse_component_id(trigger_id).get("index")
 
                 if prediction_id:
                     logger.info(f"Opening modal for prediction: {prediction_id}")

@@ -32,6 +32,29 @@ LOAD_AMOUNTS = {
 }
 
 
+# Bar size of the intraday timeframes; all others use daily bars
+INTRADAY_INTERVALS = {'1d_1m': '1m', '5d_5m': '5m'}
+
+# Periods yfinance accepts, with the number of days each one covers
+_PERIODS_BY_DAYS = ((7, '7d'), (30, '1mo'), (90, '3mo'), (180, '6mo'), (365, '1y'), (730, '2y'))
+_LONGEST_PERIOD = '5y'
+
+
+def _period_covering(days: int) -> str:
+    """Shortest yfinance period reaching ``days`` back from now."""
+    return next((period for limit, period in _PERIODS_BY_DAYS if days <= limit), _LONGEST_PERIOD)
+
+
+def _as_utc_aware(timestamp: datetime) -> datetime:
+    """Interpret a naive timestamp as UTC, the timezone of yfinance data."""
+    return pd.Timestamp(timestamp, tz='UTC') if timestamp.tzinfo is None else timestamp
+
+
+def _match_index_timezone(timestamp: datetime, index: pd.DatetimeIndex) -> datetime:
+    """Drop the timezone of an aware timestamp if the index it is compared to has none."""
+    return pd.Timestamp(timestamp).tz_localize(None) if index.tzinfo is None else timestamp
+
+
 class ChartDataManager:
     """
     Manages chart data loading and caching for infinite scroll functionality.
@@ -96,19 +119,7 @@ class ChartDataManager:
             if df is None or df.empty:
                 return None
 
-            # Cache the data
-            cache_key = self._get_cache_key(symbol, timeframe)
-            with self._lock:
-                self._cache[cache_key] = df.copy()
-                self._cache_metadata[cache_key] = {
-                    'symbol': symbol,
-                    'timeframe': timeframe,
-                    'earliest_date': df.index[0] if len(df) > 0 else None,
-                    'latest_date': df.index[-1] if len(df) > 0 else None,
-                    'data_points': len(df),
-                    'loaded_at': datetime.now()
-                }
-                self._update_access_order(cache_key)
+            self.update_cached_data(symbol, timeframe, df)
 
             logger.debug(f"Loaded initial data for {symbol} ({timeframe}): {len(df)} points")
             return df
@@ -130,53 +141,23 @@ class ChartDataManager:
             DataFrame with additional future data or None if error/no more data
         """
         try:
-            # Ensure current_latest_date is timezone-aware (yfinance data is UTC)
-            if current_latest_date.tzinfo is None:
-                current_latest_date = pd.Timestamp(current_latest_date, tz='UTC')
+            current_latest_date = _as_utc_aware(current_latest_date)
 
-            # Get current time as timezone-aware
             now_utc = pd.Timestamp.now(tz='UTC')
 
             # For future data, we typically want recent data up to now
             # Calculate period from current_latest_date to now
-            days_from_latest = (now_utc - current_latest_date).days
-
-            if days_from_latest <= 7:
-                period = '7d'
-            elif days_from_latest <= 30:
-                period = '1mo'
-            elif days_from_latest <= 90:
-                period = '3mo'
-            elif days_from_latest <= 180:
-                period = '6mo'
-            elif days_from_latest <= 365:
-                period = '1y'
-            elif days_from_latest <= 730:
-                period = '2y'
-            else:
-                period = '5y'
-
-            # Determine interval based on timeframe
-            interval = '1d'
-            if timeframe == '1d_1m':
-                interval = '1m'
-            elif timeframe == '5d_5m':
-                interval = '5m'
+            period = _period_covering((now_utc - current_latest_date).days)
 
             # Fetch data
-            df = self.market_data.get_historical_data(symbol, period=period, interval=interval)
+            df = self.market_data.get_historical_data(symbol, period=period, interval=INTRADAY_INTERVALS.get(timeframe, '1d'))
 
             if df is None or df.empty:
                 logger.debug(f"No more future data available for {symbol}")
                 return None
 
             # Filter to only data after current_latest_date
-            # Ensure timezone compatibility for comparison
-            if not df.empty and df.index.tzinfo is not None and current_latest_date.tzinfo is None:
-                current_latest_date = pd.Timestamp(current_latest_date, tz=df.index.tzinfo)
-            elif not df.empty and df.index.tzinfo is None and current_latest_date.tzinfo is not None:
-                current_latest_date = current_latest_date.tz_localize(None)
-
+            current_latest_date = _match_index_timezone(current_latest_date, df.index)
             df = df[df.index > current_latest_date]
 
             if df.empty:
@@ -206,54 +187,24 @@ class ChartDataManager:
             # Determine how much data to load
             load_amount = LOAD_AMOUNTS.get(timeframe, timedelta(days=30))
 
-            # Ensure current_earliest_date is timezone-aware (yfinance data is UTC)
-            if current_earliest_date.tzinfo is None:
-                current_earliest_date = pd.Timestamp(current_earliest_date, tz='UTC')
+            current_earliest_date = _as_utc_aware(current_earliest_date)
 
             target_start_date = current_earliest_date - load_amount
 
-            # Get current time as timezone-aware
             now_utc = pd.Timestamp.now(tz='UTC')
 
             # Calculate period string for yfinance
-            days_diff = (now_utc - target_start_date).days
-
-            if days_diff <= 7:
-                period = '7d'
-            elif days_diff <= 30:
-                period = '1mo'
-            elif days_diff <= 90:
-                period = '3mo'
-            elif days_diff <= 180:
-                period = '6mo'
-            elif days_diff <= 365:
-                period = '1y'
-            elif days_diff <= 730:
-                period = '2y'
-            else:
-                period = '5y'
-
-            # Determine interval based on timeframe
-            interval = '1d'
-            if timeframe == '1d_1m':
-                interval = '1m'
-            elif timeframe == '5d_5m':
-                interval = '5m'
+            period = _period_covering((now_utc - target_start_date).days)
 
             # Fetch data
-            df = self.market_data.get_historical_data(symbol, period=period, interval=interval)
+            df = self.market_data.get_historical_data(symbol, period=period, interval=INTRADAY_INTERVALS.get(timeframe, '1d'))
 
             if df is None or df.empty:
                 logger.debug(f"No more historical data available for {symbol}")
                 return None
 
             # Filter to only data before current_earliest_date
-            # Ensure timezone compatibility for comparison
-            if not df.empty and df.index.tzinfo is not None and current_earliest_date.tzinfo is None:
-                current_earliest_date = pd.Timestamp(current_earliest_date, tz=df.index.tzinfo)
-            elif not df.empty and df.index.tzinfo is None and current_earliest_date.tzinfo is not None:
-                current_earliest_date = current_earliest_date.tz_localize(None)
-
+            current_earliest_date = _match_index_timezone(current_earliest_date, df.index)
             df = df[df.index < current_earliest_date]
 
             if df.empty:

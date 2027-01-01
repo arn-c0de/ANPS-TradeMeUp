@@ -3,7 +3,6 @@ Statistics Tab - Callbacks
 All Dash callbacks for statistics tab
 """
 
-import json
 import logging
 from datetime import datetime, timedelta
 
@@ -15,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from src.gui.utils.callbacks import safe_callback
+from src.gui.utils.triggers import parse_component_id
 from src.models.database import engine as _engine
 from src.models.predictions import Prediction
 
@@ -37,6 +37,34 @@ from .data import (
 from .utils import _resolve_stats_date_range
 
 logger = logging.getLogger(__name__)
+
+
+ENTITY_PAGE_SIZE = 50
+
+
+def _next_entity_limit(trigger_id: str, scroll_value, limit: int) -> int:
+    """Grow the entity list when scrolled to its end, reset it when a filter changes."""
+    if "scroll-trigger" in trigger_id:
+        try:
+            if int(scroll_value or 0) > limit // ENTITY_PAGE_SIZE:
+                return limit + ENTITY_PAGE_SIZE
+        except (TypeError, ValueError):
+            pass
+    elif any(part in trigger_id for part in ("search-input", "date-range", "active-filter")):
+        return ENTITY_PAGE_SIZE
+    return limit
+
+
+def _load_entity_page(fetch, search_term, date_range, scroll_value, limit):
+    """Load one of the infinitely scrolling entity lists; returns (children, limit)."""
+    limit = limit or ENTITY_PAGE_SIZE
+    triggered = dash.callback_context.triggered
+    if triggered:
+        limit = _next_entity_limit(triggered[0]["prop_id"], scroll_value, limit)
+    result = fetch(_engine, search_term or "", show_all=True, date_range=date_range, limit=limit)
+    # On failure the loader returns a bare error component instead of a tuple.
+    entities = result[0] if isinstance(result, tuple) else result
+    return entities, limit
 
 
 def register_callbacks(app):
@@ -218,26 +246,10 @@ def register_callbacks(app):
         [State("positive-entities-limit", "data")]
     )
     def update_top_positive_entities(n, start_date, end_date, active_filter, search_term, scroll_trigger_value, current_limit):
-        from dash import callback_context
-        current_limit = current_limit or 50
-        if callback_context.triggered:
-            trigger_id = callback_context.triggered[0]["prop_id"]
-            if "scroll-trigger" in trigger_id and scroll_trigger_value:
-                try:
-                    scroll_count = int(scroll_trigger_value) if scroll_trigger_value else 0
-                    if scroll_count > (current_limit // 50):
-                        current_limit = current_limit + 50
-                except (TypeError, ValueError):
-                    pass
-            if "search-input" in trigger_id or "date-range" in trigger_id or "active-filter" in trigger_id:
-                current_limit = 50
         date_range = _resolve_stats_date_range(start_date, end_date, active_filter)
-        result = get_top_positive_entities(_engine, search_term or "", show_all=True, date_range=date_range, limit=current_limit)
-        if isinstance(result, tuple):
-            entities, _ = result
-        else:
-            entities = result
-        return entities, current_limit
+        return _load_entity_page(
+            get_top_positive_entities, search_term, date_range, scroll_trigger_value, current_limit
+        )
 
     @app.callback(
         [Output("top-negative-entities", "children"),
@@ -251,26 +263,10 @@ def register_callbacks(app):
         [State("negative-entities-limit", "data")]
     )
     def update_top_negative_entities(n, start_date, end_date, active_filter, search_term, scroll_trigger_value, current_limit):
-        from dash import callback_context
-        current_limit = current_limit or 50
-        if callback_context.triggered:
-            trigger_id = callback_context.triggered[0]["prop_id"]
-            if "scroll-trigger" in trigger_id and scroll_trigger_value:
-                try:
-                    scroll_count = int(scroll_trigger_value) if scroll_trigger_value else 0
-                    if scroll_count > (current_limit // 50):
-                        current_limit = current_limit + 50
-                except (TypeError, ValueError):
-                    pass
-            if "search-input" in trigger_id or "date-range" in trigger_id or "active-filter" in trigger_id:
-                current_limit = 50
         date_range = _resolve_stats_date_range(start_date, end_date, active_filter)
-        result = get_top_negative_entities(_engine, search_term or "", show_all=True, date_range=date_range, limit=current_limit)
-        if isinstance(result, tuple):
-            entities, _ = result
-        else:
-            entities = result
-        return entities, current_limit
+        return _load_entity_page(
+            get_top_negative_entities, search_term, date_range, scroll_trigger_value, current_limit
+        )
 
     @app.callback(
         [Output("entity-details-table", "children"),
@@ -375,9 +371,7 @@ def register_callbacks(app):
         if "close-stock-modal" in trigger_id:
             return False, dash.no_update, dash.no_update
         if "stock-pred-btn" in trigger_id and stock_clicks and any(c for c in stock_clicks if c):
-            triggered_id = callback_context.triggered[0]["prop_id"].split(".")[0]
-            button_id = json.loads(triggered_id)
-            stock_symbol = button_id["index"]
+            stock_symbol = parse_component_id(trigger_id)["index"]
             title, body = get_stock_predictions_detail(_engine, stock_symbol)
             return True, title, body
         return dash.no_update, dash.no_update, dash.no_update
@@ -400,9 +394,7 @@ def register_callbacks(app):
         ctx = dash.callback_context
         if not ctx.triggered:
             return dash.no_update, dash.no_update, dash.no_update, dash.no_update, dash.no_update
-        triggered_id = ctx.triggered[0]["prop_id"].split(".")[0]
-        button_id = json.loads(triggered_id)
-        news_id = button_id["index"]
+        news_id = parse_component_id(ctx.triggered[0]["prop_id"])["index"]
         try:
             with Session(_engine) as db:
                 predictions = db.scalars(select(Prediction)).all()

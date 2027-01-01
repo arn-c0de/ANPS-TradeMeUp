@@ -3,7 +3,6 @@ Chart tab core callbacks: ESC, fullscreen, quad mode, open-ticker, migrate IDs, 
 """
 
 import copy
-import json
 import logging
 import uuid
 
@@ -19,6 +18,7 @@ from src.gui.tabs.charts.fullscreen_manager import (
     toggle_fullscreen_state,
 )
 from src.gui.tabs.charts.overlay_utils import load_overlays_from_db, normalize_overlay_store
+from src.gui.utils.triggers import parse_component_id
 
 logger = logging.getLogger(__name__)
 
@@ -152,8 +152,7 @@ def register_charts_core(app):
 
         if not callback_context.triggered or not any(n_clicks_list):
             return dash.no_update, dash.no_update, dash.no_update
-        triggered_id = callback_context.triggered[0]["prop_id"].split(".")[0]
-        button_id = json.loads(triggered_id)
+        button_id = parse_component_id(callback_context.triggered[0]["prop_id"])
         ticker = button_id["index"]
         existing_tab = None
         for tab in tabs_data.get("tabs", []):

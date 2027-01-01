@@ -718,97 +718,53 @@ def render_multi_panel_layout(layout: str, panels_config: dict, fullscreen: bool
             ], className="py-1 px-2", style={'padding': '3px 8px'})
         ], className="mb-1", style={'marginBottom': '5px'})
 
-    # Build layout content
-    layout_content = None
+    def panel_col(panel_id: str, **col_props) -> dbc.Col:
+        """One chart panel in its grid column."""
+        panel = create_chart_panel(
+            panel_id,
+            panels_config.get(panel_id, {}),
+            overlays=get_panel_overlays(panel_id),
+            view_state=get_panel_view_state(panel_id),
+            loaded_data=get_panel_loaded_data(panel_id),
+            overlays_data=overlays_data,
+        )
+        return dbc.Col([html.Div(panel, style=panel_style)], **col_props)
+
+    margin_class = "mb-1" if fullscreen else "mb-3"
+    gutter_class = "g-1" if fullscreen else "g-3"
+
     if layout == 'single':
-        # Single large panel
-        panel_config = panels_config.get('panel-1', {})
-        if not panel_config or not panel_config.get('symbol'):
+        if not (panels_config.get('panel-1') or {}).get('symbol'):
             layout_content = dbc.Alert("No chart configured. Click ⚙️ to configure a chart.", color="info", className="mt-3")
         else:
-            layout_content = dbc.Row([
-                dbc.Col([
-                    html.Div(
-                        create_chart_panel('panel-1', panel_config, overlays=get_panel_overlays('panel-1'), view_state=get_panel_view_state('panel-1'), loaded_data=get_panel_loaded_data('panel-1'), overlays_data=overlays_data),
-                        style=panel_style
-                    )
-                ], width=12)
-            ])
+            layout_content = dbc.Row([panel_col('panel-1', width=12)])
 
     elif layout == 'split-horizontal':
         # Two panels side by side
-        margin_class = "mb-1" if fullscreen else "mb-3"
-        gutter_class = "g-1" if fullscreen else "g-3"
         layout_content = dbc.Row([
-            dbc.Col([
-                html.Div(
-                    create_chart_panel('panel-1', panels_config.get('panel-1', {}), overlays=get_panel_overlays('panel-1'), view_state=get_panel_view_state('panel-1'), loaded_data=get_panel_loaded_data('panel-1'), overlays_data=overlays_data),
-                    style=panel_style
-                )
-            ], md=6, className=margin_class),
-            dbc.Col([
-                html.Div(
-                    create_chart_panel('panel-2', panels_config.get('panel-2', {}), overlays=get_panel_overlays('panel-2'), view_state=get_panel_view_state('panel-2'), loaded_data=get_panel_loaded_data('panel-2'), overlays_data=overlays_data),
-                    style=panel_style
-                )
-            ], md=6, className=margin_class)
+            panel_col('panel-1', md=6, className=margin_class),
+            panel_col('panel-2', md=6, className=margin_class),
         ], className=gutter_class)
 
     elif layout == 'split-vertical':
         # Two panels stacked vertically
-        margin_class = "mb-1" if fullscreen else "mb-3"
+        row_class = "gx-1" if fullscreen else "gx-3"
         layout_content = html.Div([
-            dbc.Row([
-                dbc.Col([
-                    html.Div(
-                    create_chart_panel('panel-1', panels_config.get('panel-1', {}), overlays=get_panel_overlays('panel-1'), view_state=get_panel_view_state('panel-1'), loaded_data=get_panel_loaded_data('panel-1'), overlays_data=overlays_data),
-                        style=panel_style
-                    )
-                ], width=12, className=margin_class)
-            ], className="gx-1" if fullscreen else "gx-3"),
-            dbc.Row([
-                dbc.Col([
-                    html.Div(
-                    create_chart_panel('panel-2', panels_config.get('panel-2', {}), overlays=get_panel_overlays('panel-2'), view_state=get_panel_view_state('panel-2'), loaded_data=get_panel_loaded_data('panel-2'), overlays_data=overlays_data),
-                        style=panel_style
-                    )
-                ], width=12)
-            ], className="gx-1" if fullscreen else "gx-3")
+            dbc.Row([panel_col('panel-1', width=12, className=margin_class)], className=row_class),
+            dbc.Row([panel_col('panel-2', width=12)], className=row_class),
         ])
 
     elif layout == 'quad':
         # Four panels in a 2x2 grid
-        margin_class = "mb-1" if fullscreen else "mb-3"
-        gutter_class = "g-1" if fullscreen else "g-3"
         layout_content = html.Div([
             dbc.Row([
-                dbc.Col([
-                    html.Div(
-                    create_chart_panel('panel-1', panels_config.get('panel-1', {}), overlays=get_panel_overlays('panel-1'), view_state=get_panel_view_state('panel-1'), loaded_data=get_panel_loaded_data('panel-1'), overlays_data=overlays_data),
-                        style=panel_style
-                    )
-                ], md=6, className=margin_class),
-                dbc.Col([
-                    html.Div(
-                    create_chart_panel('panel-2', panels_config.get('panel-2', {}), overlays=get_panel_overlays('panel-2'), view_state=get_panel_view_state('panel-2'), loaded_data=get_panel_loaded_data('panel-2'), overlays_data=overlays_data),
-                        style=panel_style
-                    )
-                ], md=6, className=margin_class)
+                panel_col('panel-1', md=6, className=margin_class),
+                panel_col('panel-2', md=6, className=margin_class),
             ], className=gutter_class),
             dbc.Row([
-                dbc.Col([
-                    html.Div(
-                    create_chart_panel('panel-3', panels_config.get('panel-3', {}), overlays=get_panel_overlays('panel-3'), view_state=get_panel_view_state('panel-3'), loaded_data=get_panel_loaded_data('panel-3'), overlays_data=overlays_data),
-                        style=panel_style
-                    )
-                ], md=6),
-                dbc.Col([
-                    html.Div(
-                    create_chart_panel('panel-4', panels_config.get('panel-4', {}), overlays=get_panel_overlays('panel-4'), view_state=get_panel_view_state('panel-4'), loaded_data=get_panel_loaded_data('panel-4'), overlays_data=overlays_data),
-                        style=panel_style
-                    )
-                ], md=6)
-            ], className=gutter_class)
+                panel_col('panel-3', md=6),
+                panel_col('panel-4', md=6),
+            ], className=gutter_class),
         ])
 
     else:

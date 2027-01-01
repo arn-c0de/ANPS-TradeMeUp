@@ -2,7 +2,6 @@
 Simulations Tab - View trading simulation outcomes
 """
 
-import json
 import logging
 from datetime import UTC, datetime, timedelta
 
@@ -13,6 +12,8 @@ from dash.exceptions import PreventUpdate
 from sqlalchemy import delete, desc, func, select
 from sqlalchemy.orm import Session, joinedload
 
+from src.gui.utils.options import HORIZON_FILTER_OPTIONS
+from src.gui.utils.triggers import component_id_of, parse_component_id
 from src.models.database import engine as _engine
 from src.models.database import get_scoped_session
 from src.models.entities import Entity
@@ -168,12 +169,7 @@ def create_layout():
                                             html.Small("Horizon", className="text-muted d-block mb-1"),
                                             dcc.Dropdown(
                                                 id="create-sim-horizon-filter",
-                                                options=[
-                                                    {"label": "All", "value": "all"},
-                                                    {"label": "1 Day", "value": "1d"},
-                                                    {"label": "5 Days", "value": "5d"},
-                                                    {"label": "20 Days", "value": "20d"},
-                                                ],
+                                                options=HORIZON_FILTER_OPTIONS,
                                                 value="all",
                                                 clearable=False,
                                                 persistence=True,
@@ -250,12 +246,7 @@ def create_layout():
                                     html.Small("Horizon", className="text-muted d-block"),
                                     dcc.Dropdown(
                                         id="sim-horizon-filter",
-                                        options=[
-                                            {"label": "All", "value": "all"},
-                                            {"label": "1 Day", "value": "1d"},
-                                            {"label": "5 Days", "value": "5d"},
-                                            {"label": "20 Days", "value": "20d"},
-                                        ],
+                                        options=HORIZON_FILTER_OPTIONS,
                                         value="all",
                                         clearable=False,
                                         persistence=True,
@@ -935,7 +926,7 @@ def register_callbacks(app):
         ctx = dash.callback_context
         if not ctx.triggered:
             raise PreventUpdate
-        triggered_id = ctx.triggered[0]["prop_id"].split(".")[0]
+        triggered_id = component_id_of(ctx.triggered[0]["prop_id"])
         if triggered_id == "btn-confirm-clear-simulations":
             if not clear_all_clicks:
                 raise PreventUpdate
@@ -967,7 +958,7 @@ def register_callbacks(app):
         if not n_clicks or not any(n_clicks):
             raise PreventUpdate
         try:
-            button_id = json.loads(triggered_id)
+            button_id = parse_component_id(ctx.triggered[0]["prop_id"])
         except Exception:
             return dash.no_update, dash.no_update
         if not button_ids:
@@ -1023,7 +1014,7 @@ def register_callbacks(app):
         ctx = dash.callback_context
         if not ctx.triggered:
             raise PreventUpdate
-        button_id = ctx.triggered[0]["prop_id"].split(".")[0]
+        button_id = component_id_of(ctx.triggered[0]["prop_id"])
         if button_id == "btn-clear-all-simulations":
             return True
         if button_id in ("btn-cancel-clear-simulations", "btn-confirm-clear-simulations"):
@@ -1042,7 +1033,7 @@ def register_callbacks(app):
         ctx = dash.callback_context
         if not ctx.triggered:
             raise PreventUpdate
-        button_id = ctx.triggered[0]["prop_id"].split(".")[0]
+        button_id = component_id_of(ctx.triggered[0]["prop_id"])
         if button_id == "btn-resimulate-all-simulations":
             return True
         if button_id in ("btn-cancel-resimulate-simulations", "btn-confirm-resimulate-simulations"):

@@ -13,6 +13,7 @@ from dash import html
 from sqlalchemy import and_, desc, select
 from sqlalchemy.orm import Session, defer, joinedload
 
+from src.gui.utils.price_format import format_price
 from src.models.analysis import ImpactScore
 from src.models.entities import Entity
 from src.models.predictions import Prediction
@@ -25,17 +26,6 @@ from src.utils.json_helpers import ensure_list as _ensure_list
 from src.utils.prediction_math import get_actual_direction
 
 logger = logging.getLogger(__name__)
-
-
-def _format_price_ui(p):
-    """Format prices with higher precision for sub-dollar values."""
-    if p is None:
-        return "N/A"
-    try:
-        p = float(p)
-    except Exception:
-        return str(p)
-    return f"${p:.4f}" if abs(p) < 1.0 else f"${p:,.2f}"
 
 
 def _format_saved_performance(pred, entity, outcome, load_live_prices=False):
@@ -115,8 +105,8 @@ def _format_saved_performance(pred, entity, outcome, load_live_prices=False):
                         returns = hist_data_filtered['Close'].pct_change().dropna()
                         volatility = returns.std() * 100 if len(returns) > 0 else 0
 
-                    logger.info(f"   Entry: {_format_price_ui(prediction_price)}, Current: {_format_price_ui(current_price)}")
-                    logger.info(f"   High: {_format_price_ui(high_since)}, Low: {_format_price_ui(low_since)}, Vol: {volatility:.2f}%")
+                    logger.info(f"   Entry: {format_price(prediction_price)}, Current: {format_price(current_price)}")
+                    logger.info(f"   High: {format_price(high_since)}, Low: {format_price(low_since)}, Vol: {volatility:.2f}%")
                 else:
                     logger.warning("   No data since prediction date, using all available")
                     prediction_price = hist_data.iloc[0]['Close']
@@ -486,19 +476,19 @@ def _build_performance_section(performance: dict | None, pred: Prediction, load_
                         dbc.Col([
                             html.Small([
                                 html.Strong("Entry: "),
-                                html.Span(_format_price_ui(performance['prediction_price'])),
+                                html.Span(format_price(performance['prediction_price'])),
                                 html.Span(f" ({pred.timestamp.strftime('%Y-%m-%d %H:%M')})" if pred.timestamp else "", className="text-muted"),
                                 " → ",
                                 html.Strong("Now: "),
-                                html.Span(_format_price_ui(performance['current_price']), className=f"text-{return_color}"),
+                                html.Span(format_price(performance['current_price']), className=f"text-{return_color}"),
                                 html.Span(f" ({performance['timestamp'].strftime('%Y-%m-%d %H:%M')})" if performance.get('timestamp') else "", className="text-muted"),
-                                html.Span(f"({_format_price_ui(performance['current_price'] - performance['prediction_price'])})", className=f"text-{return_color}")
+                                html.Span(f"({format_price(performance['current_price'] - performance['prediction_price'])})", className=f"text-{return_color}")
                             ], className="d-block")
                         ], width=6),
                         dbc.Col([
                             html.Small([
                                 html.Strong("Range: "),
-                                html.Span(f"{_format_price_ui(performance.get('low_since_prediction'))} - {_format_price_ui(performance.get('high_since_prediction'))}"),
+                                html.Span(f"{format_price(performance.get('low_since_prediction'))} - {format_price(performance.get('high_since_prediction'))}"),
                                 " | ",
                                 html.Strong("Vol: "),
                                 html.Span(f"{performance['volatility']:.1f}%")
@@ -594,7 +584,7 @@ def _build_exit_strategy_section(simulation: TradingSimulation | None, performan
                                         html.Div([
                                             html.Small("Price:", className="text-muted"),
                                             html.Strong(
-                                                f" {_format_price_ui(simulation.stop_loss_price)}",
+                                                f" {format_price(simulation.stop_loss_price)}",
                                                 className="text-danger"
                                             )
                                         ], className="mb-1"),
@@ -619,7 +609,7 @@ def _build_exit_strategy_section(simulation: TradingSimulation | None, performan
                                         html.Div([
                                             html.Small("Price:", className="text-muted"),
                                             html.Strong(
-                                                f" {_format_price_ui(simulation.take_profit_price)}",
+                                                f" {format_price(simulation.take_profit_price)}",
                                                 className="text-success"
                                             )
                                         ], className="mb-1"),
@@ -644,7 +634,7 @@ def _build_exit_strategy_section(simulation: TradingSimulation | None, performan
                             html.Div([
                                 html.Span("🎯 ", style={"fontSize": "0.9rem"}),
                                 html.Small(
-                                    f"Take Profit: {_format_price_ui(simulation.take_profit_price)}",
+                                    f"Take Profit: {format_price(simulation.take_profit_price)}",
                                     className="text-success"
                                 )
                             ], className="mb-1"),
@@ -654,7 +644,7 @@ def _build_exit_strategy_section(simulation: TradingSimulation | None, performan
                                     value=current_pct,
                                     color="info",
                                     bar=True,
-                                    label=f"Current: {_format_price_ui(current_price)}" if current_price else "—",
+                                    label=f"Current: {format_price(current_price)}" if current_price else "—",
                                     style={"fontSize": "0.7rem"}
                                 )
                             ], value=100, color="light", className="mb-1", style={"height": "25px"}),
@@ -662,7 +652,7 @@ def _build_exit_strategy_section(simulation: TradingSimulation | None, performan
                             html.Div([
                                 html.Span("📍 ", style={"fontSize": "0.9rem"}),
                                 html.Small(
-                                    f"Entry: {_format_price_ui(entry_price)}",
+                                    f"Entry: {format_price(entry_price)}",
                                     className="text-info"
                                 )
                             ], className="mb-1"),
@@ -670,7 +660,7 @@ def _build_exit_strategy_section(simulation: TradingSimulation | None, performan
                             html.Div([
                                 html.Span("🛑 ", style={"fontSize": "0.9rem"}),
                                 html.Small(
-                                    f"Stop Loss: {_format_price_ui(simulation.stop_loss_price)}",
+                                    f"Stop Loss: {format_price(simulation.stop_loss_price)}",
                                     className="text-danger"
                                 )
                             ])
@@ -687,7 +677,7 @@ def _build_exit_strategy_section(simulation: TradingSimulation | None, performan
                         html.Small([
                             html.Strong("🔄 Trailing Stop: "),
                             html.Span(
-                                f"{_format_price_ui(simulation.trailing_stop_price)}" if simulation.trailing_stop_price else "Not activated",
+                                f"{format_price(simulation.trailing_stop_price)}" if simulation.trailing_stop_price else "Not activated",
                                 className="text-warning" if simulation.trailing_stop_price else "text-muted"
                             )
                         ], className="d-block")

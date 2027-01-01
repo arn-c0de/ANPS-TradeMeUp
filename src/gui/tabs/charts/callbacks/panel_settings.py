@@ -1,10 +1,10 @@
 """Chart tab callbacks: panel settings modal + misc UI toggles."""
 
-import json
-
 import dash
 from dash import Input, Output, State, callback_context
 from dash.exceptions import PreventUpdate
+
+from src.gui.utils.triggers import parse_component_id
 
 # The shared provider singleton, not a per-module instance.
 
@@ -38,7 +38,7 @@ def register_panel_settings_callbacks(app):
 
         # Open modal - load settings for clicked panel (only if settings button was actually clicked)
         if 'panel-settings-btn' in trigger and any(settings_clicks):
-            trigger_dict = json.loads(trigger.split('.')[0])
+            trigger_dict = parse_component_id(trigger)
             tab_id = trigger_dict['index']
 
             # Find the tab
@@ -108,7 +108,7 @@ def register_panel_settings_callbacks(app):
         # Don't focus if a settings button was clicked - check if trigger is exactly quad-panel
         if 'quad-panel' in trigger and 'panel-settings-btn' not in trigger:
             try:
-                trigger_dict = json.loads(trigger.split('.')[0])
+                trigger_dict = parse_component_id(trigger)
                 clicked_tab_id = trigger_dict['index']
 
                 # Update active tab

@@ -9,6 +9,31 @@ from src.simulations.penny_stocks import is_penny_stock, is_ultra_penny_stock
 logger = logging.getLogger(__name__)
 
 
+def _risk_reward_ratio(entry_price: float, stop_loss_price: float, take_profit_price: float) -> float:
+    """Potential gain per unit of potential loss; 0 when nothing is at risk."""
+    risk = abs(entry_price - stop_loss_price)
+    reward = abs(take_profit_price - entry_price)
+    return reward / risk if risk > 0 else 0
+
+
+def _price_levels(entry_price: float, direction: str, sl_distance: float, tp_distance: float) -> dict:
+    """Place stop loss and take profit around the entry price.
+
+    Only "down" is a short position; flat predictions are modelled as long.
+    Both levels are kept at 1% of the entry price or above, so that a wide
+    distance on a cheap stock cannot produce a negative price.
+    """
+    side = -1 if direction == "down" else 1
+    floor = entry_price * 0.01
+    stop_loss_price = max(entry_price - side * sl_distance, floor)
+    take_profit_price = max(entry_price + side * tp_distance, floor)
+    return {
+        "stop_loss_price": stop_loss_price,
+        "take_profit_price": take_profit_price,
+        "risk_reward_ratio": _risk_reward_ratio(entry_price, stop_loss_price, take_profit_price),
+    }
+
+
 class ExitStrategyCalculator:
     """Calculate stop loss and take profit levels using various methods."""
 
@@ -155,40 +180,19 @@ class ExitStrategyCalculator:
             sl_pct = (sl_distance / entry_price) * 100
             tp_pct = (tp_distance / entry_price) * 100
 
-            # Calculate prices based on direction
-            if direction == "up":
-                stop_loss_price = entry_price - sl_distance
-                take_profit_price = entry_price + tp_distance
-            elif direction == "down":
-                stop_loss_price = entry_price + sl_distance
-                take_profit_price = entry_price - tp_distance
-            else:  # flat
-                # For flat predictions, use symmetric stops
-                stop_loss_price = entry_price - sl_distance
-                take_profit_price = entry_price + tp_distance
-
-            # Ensure prices are positive
-            stop_loss_price = max(stop_loss_price, entry_price * 0.01)  # Min 1% of entry
-            take_profit_price = max(take_profit_price, entry_price * 0.01)
-
-            # Calculate risk/reward ratio
-            risk = abs(entry_price - stop_loss_price)
-            reward = abs(take_profit_price - entry_price)
-            risk_reward_ratio = reward / risk if risk > 0 else 0
+            levels = _price_levels(entry_price, direction, sl_distance, tp_distance)
 
             logger.info(
                 f"ATR-based exits for {ticker}: ATR={atr:.4f}, "
-                f"SL={stop_loss_price:.4f} (-{sl_pct:.2f}%), "
-                f"TP={take_profit_price:.4f} (+{tp_pct:.2f}%), "
-                f"R:R={risk_reward_ratio:.2f}"
+                f"SL={levels['stop_loss_price']:.4f} (-{sl_pct:.2f}%), "
+                f"TP={levels['take_profit_price']:.4f} (+{tp_pct:.2f}%), "
+                f"R:R={levels['risk_reward_ratio']:.2f}"
             )
 
             return {
-                "stop_loss_price": stop_loss_price,
+                **levels,
                 "stop_loss_pct": sl_pct,
-                "take_profit_price": take_profit_price,
                 "take_profit_pct": tp_pct,
-                "risk_reward_ratio": risk_reward_ratio,
                 "method": "atr_based",
                 "atr_value": atr,
                 "atr_multiplier_sl": sl_multiplier,
@@ -284,39 +288,20 @@ class ExitStrategyCalculator:
         sl_distance = entry_price * (sl_pct / 100)
         tp_distance = entry_price * (tp_pct / 100)
 
-        if direction == "up":
-            stop_loss_price = entry_price - sl_distance
-            take_profit_price = entry_price + tp_distance
-        elif direction == "down":
-            stop_loss_price = entry_price + sl_distance
-            take_profit_price = entry_price - tp_distance
-        else:  # flat
-            stop_loss_price = entry_price - sl_distance
-            take_profit_price = entry_price + tp_distance
-
-        # Ensure positive prices
-        stop_loss_price = max(stop_loss_price, entry_price * 0.01)
-        take_profit_price = max(take_profit_price, entry_price * 0.01)
-
-        # Calculate risk/reward ratio
-        risk = abs(entry_price - stop_loss_price)
-        reward = abs(take_profit_price - entry_price)
-        risk_reward_ratio = reward / risk if risk > 0 else 0
+        levels = _price_levels(entry_price, direction, sl_distance, tp_distance)
 
         logger.info(
             f"Risk-adjusted exits: Entry=${entry_price:.4f}, "
             f"Risk={risk_score:.2f}, Conf={confidence:.2f}, "
-            f"SL={stop_loss_price:.4f} (-{sl_pct:.2f}%), "
-            f"TP={take_profit_price:.4f} (+{tp_pct:.2f}%), "
-            f"R:R={risk_reward_ratio:.2f}"
+            f"SL={levels['stop_loss_price']:.4f} (-{sl_pct:.2f}%), "
+            f"TP={levels['take_profit_price']:.4f} (+{tp_pct:.2f}%), "
+            f"R:R={levels['risk_reward_ratio']:.2f}"
         )
 
         return {
-            "stop_loss_price": stop_loss_price,
+            **levels,
             "stop_loss_pct": sl_pct,
-            "take_profit_price": take_profit_price,
             "take_profit_pct": tp_pct,
-            "risk_reward_ratio": risk_reward_ratio,
             "method": "risk_adjusted",
             "risk_multiplier": risk_multiplier,
             "confidence_adjustment": confidence_adjustment if confidence_adj_enabled else 1.0,
@@ -350,31 +335,12 @@ class ExitStrategyCalculator:
         sl_distance = entry_price * (sl_pct / 100)
         tp_distance = entry_price * (tp_pct / 100)
 
-        if direction == "up":
-            stop_loss_price = entry_price - sl_distance
-            take_profit_price = entry_price + tp_distance
-        elif direction == "down":
-            stop_loss_price = entry_price + sl_distance
-            take_profit_price = entry_price - tp_distance
-        else:
-            stop_loss_price = entry_price - sl_distance
-            take_profit_price = entry_price + tp_distance
-
-        # Ensure positive prices
-        stop_loss_price = max(stop_loss_price, entry_price * 0.01)
-        take_profit_price = max(take_profit_price, entry_price * 0.01)
-
-        # Calculate risk/reward ratio
-        risk = abs(entry_price - stop_loss_price)
-        reward = abs(take_profit_price - entry_price)
-        risk_reward_ratio = reward / risk if risk > 0 else 0
+        levels = _price_levels(entry_price, direction, sl_distance, tp_distance)
 
         return {
-            "stop_loss_price": stop_loss_price,
+            **levels,
             "stop_loss_pct": sl_pct,
-            "take_profit_price": take_profit_price,
             "take_profit_pct": tp_pct,
-            "risk_reward_ratio": risk_reward_ratio,
             "method": "percentage_based",
         }
 
@@ -422,9 +388,9 @@ class ExitStrategyCalculator:
             result["take_profit_price"] = entry_price - tp_distance
 
         # Recalculate risk/reward
-        risk = abs(entry_price - result["stop_loss_price"])
-        reward = abs(result["take_profit_price"] - entry_price)
-        result["risk_reward_ratio"] = reward / risk if risk > 0 else 0
+        result["risk_reward_ratio"] = _risk_reward_ratio(
+            entry_price, result["stop_loss_price"], result["take_profit_price"]
+        )
 
         result["penny_stock_adjusted"] = True
         result["penny_stock_multiplier"] = multiplier

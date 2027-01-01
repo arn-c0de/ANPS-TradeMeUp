@@ -2,7 +2,6 @@
 Predictions Tab - View and Filter Predictions
 """
 
-import json
 import logging
 from datetime import UTC, datetime, timedelta
 
@@ -17,6 +16,7 @@ from src.gui.helpers.prediction_details_popup import get_prediction_details
 from src.gui.utils.callbacks import safe_callback
 from src.gui.utils.task_queue import add_gui_task, get_task_queue
 from src.gui.utils.time_format import format_time_ago
+from src.gui.utils.triggers import parse_component_id
 from src.models.analysis import SurpriseScore
 from src.models.database import engine as _engine
 from src.models.entities import Entity
@@ -27,17 +27,6 @@ from src.utils.json_helpers import ensure_dict
 from src.utils.json_helpers import ensure_list as _ensure_list
 
 logger = logging.getLogger(__name__)
-
-
-def _format_price_ui(p):
-    """Format prices with higher precision for sub-dollar values."""
-    if p is None:
-        return "N/A"
-    try:
-        p = float(p)
-    except Exception:
-        return str(p)
-    return f"${p:.4f}" if abs(p) < 1.0 else f"${p:,.2f}"
 
 
 def _find_first_valid_trigger(triggered):
@@ -60,9 +49,7 @@ def _find_first_valid_trigger(triggered):
             return "refresh", None
         if ("pred-detail-btn" in prop_id or "sim-detail-btn" in prop_id) and ".n_clicks" in prop_id:
             try:
-                id_str = prop_id.split('.')[0]
-                id_dict = json.loads(id_str)
-                return "detail", id_dict.get("index")
+                return "detail", parse_component_id(prop_id).get("index")
             except Exception as e:
                 logger.warning(f"Failed to parse detail button id from trigger: {prop_id}, error: {e}")
                 return None, None
@@ -498,34 +485,6 @@ def register_callbacks(app):
             refreshing_prediction_id=refreshing_id
         )
 
-    def _find_first_valid_trigger(triggered):
-        """Helper to find the first non-empty trigger and extract action + prediction_id
-
-        Returns:
-            tuple(action, prediction_id) where action in {'close', 'refresh', 'detail'} or (None, None)
-        """
-        if not triggered:
-            return None, None
-        for trigger in triggered:
-            prop_id = trigger.get("prop_id", "")
-            value = trigger.get("value")
-            # Skip falsy clicks (None or 0)
-            if value is None or value == 0:
-                continue
-            if "close-prediction-modal" in prop_id:
-                return "close", None
-            if "refresh-prediction-detail" in prop_id:
-                return "refresh", None
-            if ("pred-detail-btn" in prop_id or "sim-detail-btn" in prop_id) and ".n_clicks" in prop_id:
-                try:
-                    id_str = prop_id.split('.')[0]
-                    id_dict = json.loads(id_str)
-                    return "detail", id_dict.get("index")
-                except Exception as e:
-                    logger.warning(f"Failed to parse detail button id from trigger: {prop_id}, error: {e}")
-                    return None, None
-        return None, None
-
     @app.callback(
         [Output("prediction-modal", "is_open"),
          Output("prediction-detail-cache", "data"),
@@ -598,9 +557,7 @@ def register_callbacks(app):
         if trigger_value is None:
             return {}, dash.no_update, False, "", "info"
         if "pred-refresh-btn" in trigger_id and ".n_clicks" in trigger_id:
-            id_str = trigger_id.split('.')[0]
-            id_dict = json.loads(id_str)
-            prediction_id = id_dict.get("index")
+            prediction_id = parse_component_id(trigger_id).get("index")
             if prediction_id:
                 # Use the centralized performance service (same code path as the details popup)
                 def refresh_task():

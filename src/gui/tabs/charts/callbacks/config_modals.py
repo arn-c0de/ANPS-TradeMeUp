@@ -1,10 +1,10 @@
 """Chart tab callbacks: config / quick-edit / favorites modals."""
 
-import json
-
 import dash
 import dash_bootstrap_components as dbc
 from dash import ALL, Input, Output, State, callback_context, html
+
+from src.gui.utils.triggers import parse_component_id
 
 # The shared provider singleton, not a per-module instance.
 from src.services.market_data import market_data
@@ -51,7 +51,7 @@ def register_config_modal_callbacks(app):
         if 'config-btn' in trigger_id:
             # Check if this is a real click (not just initialization)
             if config_clicks and any(click for click in config_clicks if click):
-                btn_data = json.loads(trigger_id.split('.')[0])
+                btn_data = parse_component_id(trigger_id)
                 panel_id = btn_data['index']
                 panel_config = panels_config.get('panels', {}).get(panel_id, {})
 
@@ -90,7 +90,7 @@ def register_config_modal_callbacks(app):
         if 'symbol-label' in trigger_id:
             # Check if this is a real click
             if label_clicks and any(click for click in label_clicks if click):
-                btn_data = json.loads(trigger_id.split('.')[0])
+                btn_data = parse_component_id(trigger_id)
                 panel_id = btn_data['index']
                 panel_config = panels_config.get('panels', {}).get(panel_id, {})
                 current_symbol = panel_config.get('symbol', '')

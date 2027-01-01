@@ -5,6 +5,8 @@ Charts Tab - Layout Definition
 import dash_bootstrap_components as dbc
 from dash import dcc, html
 
+from src.gui.utils.options import CHART_TIMEFRAME_OPTIONS, CHART_TYPE_OPTIONS
+
 
 def create_layout():
     """Create charts tab layout with modern tab-based interface"""
@@ -179,16 +181,7 @@ def create_layout():
                 dbc.Label("Timeframe:", className="fw-bold"),
                 dcc.Dropdown(
                     id="new-tab-timeframe-selector",
-                    options=[
-                        {'label': '1 Day (1min)', 'value': '1d_1m'},
-                        {'label': '5 Days (5min)', 'value': '5d_5m'},
-                        {'label': '1 Month', 'value': '1mo'},
-                        {'label': '3 Months', 'value': '3mo'},
-                        {'label': '6 Months', 'value': '6mo'},
-                        {'label': '1 Year', 'value': '1y'},
-                        {'label': '2 Years', 'value': '2y'},
-                        {'label': '5 Years', 'value': '5y'}
-                    ],
+                    options=CHART_TIMEFRAME_OPTIONS,
                     value='1mo',
                     clearable=False,
                     className="mb-3"
@@ -197,10 +190,7 @@ def create_layout():
                 dbc.Label("Chart Type:", className="fw-bold"),
                 dcc.Dropdown(
                     id="new-tab-chart-type-selector",
-                    options=[
-                        {'label': '📊 Candlestick', 'value': 'candlestick'},
-                        {'label': '📈 Line Chart', 'value': 'line'}
-                    ],
+                    options=CHART_TYPE_OPTIONS,
                     value='candlestick',
                     clearable=False,
                     className="mb-3"
@@ -221,16 +211,7 @@ def create_layout():
                 dbc.Label("Timeframe:", className="fw-bold"),
                 dcc.Dropdown(
                     id="panel-settings-timeframe",
-                    options=[
-                        {'label': '1 Day (1min)', 'value': '1d_1m'},
-                        {'label': '5 Days (5min)', 'value': '5d_5m'},
-                        {'label': '1 Month', 'value': '1mo'},
-                        {'label': '3 Months', 'value': '3mo'},
-                        {'label': '6 Months', 'value': '6mo'},
-                        {'label': '1 Year', 'value': '1y'},
-                        {'label': '2 Years', 'value': '2y'},
-                        {'label': '5 Years', 'value': '5y'}
-                    ],
+                    options=CHART_TIMEFRAME_OPTIONS,
                     clearable=False,
                     className="mb-3"
                 ),
@@ -238,10 +219,7 @@ def create_layout():
                 dbc.Label("Chart Type:", className="fw-bold"),
                 dcc.Dropdown(
                     id="panel-settings-chart-type",
-                    options=[
-                        {'label': '📊Candlestick', 'value': 'candlestick'},
-                        {'label': '📈 Line Chart', 'value': 'line'}
-                    ],
+                    options=CHART_TYPE_OPTIONS,
                     clearable=False,
                     className="mb-3"
                 ),
@@ -284,16 +262,7 @@ def create_layout():
                 dbc.Label("Timeframe:", className="fw-bold"),
                 dcc.Dropdown(
                     id="config-timeframe-selector",
-                    options=[
-                        {'label': '1 Day (1min)', 'value': '1d_1m'},
-                        {'label': '5 Days (5min)', 'value': '5d_5m'},
-                        {'label': '1 Month', 'value': '1mo'},
-                        {'label': '3 Months', 'value': '3mo'},
-                        {'label': '6 Months', 'value': '6mo'},
-                        {'label': '1 Year', 'value': '1y'},
-                        {'label': '2 Years', 'value': '2y'},
-                        {'label': '5 Years', 'value': '5y'}
-                    ],
+                    options=CHART_TIMEFRAME_OPTIONS,
                     value='1mo',
                     clearable=False,
                     className="mb-3"
@@ -302,10 +271,7 @@ def create_layout():
                 dbc.Label("Chart Type:", className="fw-bold"),
                 dcc.Dropdown(
                     id="config-chart-type-selector",
-                    options=[
-                        {'label': '📊 Candlestick', 'value': 'candlestick'},
-                        {'label': '📈 Line Chart', 'value': 'line'}
-                    ],
+                    options=CHART_TYPE_OPTIONS,
                     value='candlestick',
                     clearable=False,
                     className="mb-3"

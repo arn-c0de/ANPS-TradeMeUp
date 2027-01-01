@@ -1,7 +1,6 @@
 """Chart tab callbacks: overlay modal (brackets / breaks)."""
 
 import copy
-import json
 import logging
 import re
 import uuid
@@ -18,6 +17,7 @@ from src.gui.tabs.charts.overlay_utils import (
     normalize_overlay_store,
     save_overlays_to_db,
 )
+from src.gui.utils.triggers import component_id_of, parse_component_id
 from src.models.database import engine as _engine
 
 # The shared provider singleton, not a per-module instance.
@@ -216,10 +216,9 @@ def _apply_overlay_item_update(group, price_values, name_values, color_values, v
     if not callback_context.triggered:
         return dash.no_update
 
-    trigger = callback_context.triggered[0]["prop_id"].split(".")[0]
     try:
-        trigger_id = json.loads(trigger)
-    except json.JSONDecodeError:
+        trigger_id = parse_component_id(callback_context.triggered[0]["prop_id"])
+    except ValueError:
         return dash.no_update
 
     item_id = trigger_id.get("index")
@@ -289,7 +288,7 @@ def register_overlay_modal_callbacks(app):
             raise PreventUpdate
 
         triggered = callback_context.triggered[0]
-        trigger = triggered["prop_id"].split(".")[0]
+        trigger = component_id_of(triggered["prop_id"])
         trigger_value = triggered.get("value")
         if trigger == "overlay-modal-close-btn":
             return False, None
@@ -298,8 +297,8 @@ def register_overlay_modal_callbacks(app):
             if not trigger_value:
                 return dash.no_update, dash.no_update
             try:
-                trigger_id = json.loads(trigger)
-            except json.JSONDecodeError:
+                trigger_id = parse_component_id(triggered["prop_id"])
+            except ValueError:
                 return dash.no_update, dash.no_update
             tab_id = trigger_id.get("index")
             return True, tab_id
@@ -409,10 +408,9 @@ def register_overlay_modal_callbacks(app):
         if not callback_context.triggered:
             return dash.no_update
 
-        trigger = callback_context.triggered[0]["prop_id"].split(".")[0]
         try:
-            trigger_id = json.loads(trigger)
-        except json.JSONDecodeError:
+            trigger_id = parse_component_id(callback_context.triggered[0]["prop_id"])
+        except ValueError:
             return dash.no_update
 
         tab_id = trigger_id.get("tab")

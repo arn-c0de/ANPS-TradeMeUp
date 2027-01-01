@@ -613,6 +613,62 @@ def get_process_output(process):
         return ""
 
 
+_LOG_RULE = "-" * 60 + "\n"
+_WATCH_TERMINAL = "Check the new terminal window for live progress!\n"
+
+# Phases the backfill script can skip, in execution order.
+_BACKFILL_PHASES = {
+    "quality": "Quality Assessment",
+    "content": "Content Understanding",
+    "entities": "Entity Mapping",
+    "facts": "Fact Verification",
+    "surprises": "Surprise Scoring",
+    "impact": "Impact Scoring",
+    "predictions": "Predictions",
+}
+
+# What every launcher updates; matches the tuple returned by _launch_wrapper.
+_PIPELINE_OUTPUTS = [
+    Output("store-pipeline-state", "data", allow_duplicate=True),
+    Output("pipeline-log", "value", allow_duplicate=True),
+    Output("badge-pipeline-status", "children", allow_duplicate=True),
+    Output("badge-pipeline-status", "color", allow_duplicate=True),
+]
+
+
+def _launch_wrapper(script: str, args: list[str], *, title: str, agent: str, run_type: str,
+                    heading: str, details: str, started: str) -> tuple[dict, str, str, str]:
+    """Run a wrapper script from ``scripts/`` in a terminal; returns _PIPELINE_OUTPUTS values.
+
+    Args:
+        script: Wrapper name without its platform-specific extension
+        args: Arguments passed to the wrapper
+        title: Terminal window title
+        agent: Name under which a failed launch is logged
+        run_type: Recorded in the pipeline state
+        heading: First line of the log shown in the GUI
+        details: Remaining log lines, below the process id
+        started: Activity-log message for a successful launch
+    """
+    wrapper = Path(f"scripts/{script}.{'bat' if IS_WINDOWS else 'sh'}").absolute()
+    if not wrapper.exists():
+        msg = f"Wrapper script not found: {wrapper}"
+        activity_logger.log_activity(msg, "ERROR")
+        return {"running": False}, msg, "ERROR", "danger"
+
+    try:
+        proc = open_terminal_with_command(wrapper, args, title)
+    except Exception as e:
+        activity_logger.log_agent_error(agent, str(e))
+        return {"running": False}, str(e), "ERROR", "danger"
+
+    now = datetime.now().strftime("%H:%M:%S")
+    state = {"running": True, "process_id": proc.pid, "start_time": now, "type": run_type}
+    log = f"[{now}] {heading}\nProcess ID: {proc.pid}\n{details}"
+    activity_logger.log_activity(f"{started} (PID: {proc.pid})", "SUCCESS")
+    return state, log, "RUNNING", "warning"
+
+
 def register_callbacks(app):
     """Register control tab callbacks (continuous pipeline, RSS fetch, status)."""
 
@@ -784,12 +840,7 @@ def register_callbacks(app):
         return dash.no_update
 
     @app.callback(
-        [
-            Output("store-pipeline-state", "data", allow_duplicate=True),
-            Output("pipeline-log", "value", allow_duplicate=True),
-            Output("badge-pipeline-status", "children", allow_duplicate=True),
-            Output("badge-pipeline-status", "color", allow_duplicate=True),
-        ],
+        _PIPELINE_OUTPUTS,
         Input("btn-run-full-pipeline", "n_clicks"),
         [State("slider-article-limit", "value"), State("check-force-refresh", "value"), State("check-verbose", "value")],
         prevent_initial_call=True,
@@ -799,34 +850,14 @@ def register_callbacks(app):
             return dash.no_update
         activity_logger.log_activity("User initiated Full MVP Pipeline from GUI", "INFO")
         activity_logger.log_pipeline_start("ANPS-TradeMeUp MVP Pipeline (GUI)")
-
-        # Use platform-specific wrapper
-        if IS_WINDOWS:
-            wrapper = Path("scripts/run_mvp_pipeline_wrapper.bat").absolute()
-        else:
-            wrapper = Path("scripts/run_mvp_pipeline_wrapper.sh").absolute()
-
-        if not wrapper.exists():
-            msg = f"Wrapper script not found: {wrapper}"
-            activity_logger.log_activity(msg, "ERROR")
-            return {"running": False}, msg, "ERROR", "danger"
-        try:
-            proc = open_terminal_with_command(wrapper, [], "ANPS-TradeMeUp MVP Pipeline")
-        except Exception as e:
-            activity_logger.log_agent_error("Full Pipeline (GUI)", str(e))
-            return {"running": False}, str(e), "ERROR", "danger"
-        state = {"running": True, "process_id": proc.pid, "start_time": datetime.now().strftime("%H:%M:%S"), "type": "full_pipeline"}
-        log = f"[{datetime.now().strftime('%H:%M:%S')}] Full MVP Pipeline console opened\nProcess ID: {proc.pid}\nArticles: {limit}\n" + "-" * 60 + "\nCheck the new terminal window for live progress!\n"
-        activity_logger.log_activity(f"Pipeline process started (PID: {proc.pid})", "SUCCESS")
-        return state, log, "RUNNING", "warning"
+        return _launch_wrapper(
+            "run_mvp_pipeline_wrapper", [],
+            title="ANPS-TradeMeUp MVP Pipeline", agent="Full Pipeline (GUI)", run_type="full_pipeline",
+            heading="Full MVP Pipeline console opened", details=f"Articles: {limit}\n" + _LOG_RULE + _WATCH_TERMINAL, started="Pipeline process started",
+        )
 
     @app.callback(
-        [
-            Output("store-pipeline-state", "data", allow_duplicate=True),
-            Output("pipeline-log", "value", allow_duplicate=True),
-            Output("badge-pipeline-status", "children", allow_duplicate=True),
-            Output("badge-pipeline-status", "color", allow_duplicate=True),
-        ],
+        _PIPELINE_OUTPUTS,
         Input("btn-run-quick-test", "n_clicks"),
         prevent_initial_call=True,
     )
@@ -835,34 +866,14 @@ def register_callbacks(app):
             return dash.no_update
         activity_logger.log_activity("User initiated Quick Test from GUI", "INFO")
 
-        # Use platform-specific wrapper
-        if IS_WINDOWS:
-            wrapper = Path("scripts/run_mvp_pipeline_wrapper.bat").absolute()
-        else:
-            wrapper = Path("scripts/run_mvp_pipeline_wrapper.sh").absolute()
-
-        if not wrapper.exists():
-            msg = f"Wrapper script not found: {wrapper}"
-            activity_logger.log_activity(msg, "ERROR")
-            return {"running": False}, msg, "ERROR", "danger"
-
-        try:
-            proc = open_terminal_with_command(wrapper, ["--quick"], "ANPS-TradeMeUp Quick Test")
-        except Exception as e:
-            activity_logger.log_agent_error("Quick Test (GUI)", str(e))
-            return {"running": False}, str(e), "ERROR", "danger"
-        state = {"running": True, "process_id": proc.pid, "start_time": datetime.now().strftime("%H:%M:%S"), "type": "quick_test"}
-        log = f"[{datetime.now().strftime('%H:%M:%S')}] Quick Test console opened\nProcess ID: {proc.pid}\n" + "-" * 60 + "\nCheck the new terminal window for live progress!\n"
-        activity_logger.log_activity(f"Quick test started (PID: {proc.pid})", "SUCCESS")
-        return state, log, "RUNNING", "warning"
+        return _launch_wrapper(
+            "run_mvp_pipeline_wrapper", ["--quick"],
+            title="ANPS-TradeMeUp Quick Test", agent="Quick Test (GUI)", run_type="quick_test",
+            heading="Quick Test console opened", details=_LOG_RULE + _WATCH_TERMINAL, started="Quick test started",
+        )
 
     @app.callback(
-        [
-            Output("store-pipeline-state", "data", allow_duplicate=True),
-            Output("pipeline-log", "value", allow_duplicate=True),
-            Output("badge-pipeline-status", "children", allow_duplicate=True),
-            Output("badge-pipeline-status", "color", allow_duplicate=True),
-        ],
+        _PIPELINE_OUTPUTS,
         Input("btn-run-full-backfill", "n_clicks"),
         State("slider-backfill-batch", "value"),
         prevent_initial_call=True,
@@ -871,34 +882,14 @@ def register_callbacks(app):
         if not n_clicks:
             return dash.no_update
         activity_logger.log_activity("User initiated Full Backfill from GUI", "INFO")
-
-        # Use platform-specific wrapper
-        if IS_WINDOWS:
-            wrapper = Path("scripts/run_backfill_wrapper.bat").absolute()
-        else:
-            wrapper = Path("scripts/run_backfill_wrapper.sh").absolute()
-
-        if not wrapper.exists():
-            msg = f"Wrapper script not found: {wrapper}"
-            activity_logger.log_activity(msg, "ERROR")
-            return {"running": False}, msg, "ERROR", "danger"
-        try:
-            proc = open_terminal_with_command(wrapper, ["--batch-size", str(_coerce_batch_size(batch_size))], "ANPS-TradeMeUp Backfill")
-        except Exception as e:
-            activity_logger.log_agent_error("Backfill (GUI)", str(e))
-            return {"running": False}, str(e), "ERROR", "danger"
-        state = {"running": True, "process_id": proc.pid, "start_time": datetime.now().strftime("%H:%M:%S"), "type": "full_backfill"}
-        log = f"[{datetime.now().strftime('%H:%M:%S')}] Full Backfill console opened\nProcess ID: {proc.pid}\nBatch: {batch_size}\n" + "-" * 60 + "\nCheck the new terminal window for live progress!\n"
-        activity_logger.log_activity(f"Full backfill started (PID: {proc.pid})", "SUCCESS")
-        return state, log, "RUNNING", "warning"
+        return _launch_wrapper(
+            "run_backfill_wrapper", ["--batch-size", str(_coerce_batch_size(batch_size))],
+            title="ANPS-TradeMeUp Backfill", agent="Backfill (GUI)", run_type="full_backfill",
+            heading="Full Backfill console opened", details=f"Batch: {batch_size}\n" + _LOG_RULE + _WATCH_TERMINAL, started="Full backfill started",
+        )
 
     @app.callback(
-        [
-            Output("store-pipeline-state", "data", allow_duplicate=True),
-            Output("pipeline-log", "value", allow_duplicate=True),
-            Output("badge-pipeline-status", "children", allow_duplicate=True),
-            Output("badge-pipeline-status", "color", allow_duplicate=True),
-        ],
+        _PIPELINE_OUTPUTS,
         Input("btn-run-selective-backfill", "n_clicks"),
         [State("check-backfill-phases", "value"), State("slider-backfill-batch", "value")],
         prevent_initial_call=True,
@@ -907,35 +898,14 @@ def register_callbacks(app):
         if not n_clicks or not selected_phases:
             return dash.no_update
         activity_logger.log_activity("User initiated Selective Backfill from GUI", "INFO")
-
-        # Use platform-specific wrapper
-        if IS_WINDOWS:
-            wrapper = Path("scripts/run_backfill_wrapper.bat").absolute()
-        else:
-            wrapper = Path("scripts/run_backfill_wrapper.sh").absolute()
-
-        if not wrapper.exists():
-            msg = f"Wrapper script not found: {wrapper}"
-            activity_logger.log_activity(msg, "ERROR")
-            return {"running": False}, msg, "ERROR", "danger"
-        all_phases = ["quality", "content", "entities", "facts", "surprises", "impact", "predictions"]
         args = ["--batch-size", str(_coerce_batch_size(batch_size))]
-        for p in all_phases:
-            if p not in selected_phases:
-                args.append(f"--skip-{p}")
-        try:
-            proc = open_terminal_with_command(wrapper, args, "ANPS-TradeMeUp Backfill")
-        except Exception as e:
-            activity_logger.log_agent_error("Backfill (GUI)", str(e))
-            return {"running": False}, str(e), "ERROR", "danger"
-        state = {"running": True, "process_id": proc.pid, "start_time": datetime.now().strftime("%H:%M:%S"), "type": "selective_backfill"}
-        phase_names = {"quality": "Quality Assessment", "content": "Content Understanding", "entities": "Entity Mapping", "facts": "Fact Verification", "surprises": "Surprise Scoring", "impact": "Impact Scoring", "predictions": "Predictions"}
-        log = f"[{datetime.now().strftime('%H:%M:%S')}] Selective Backfill started\nProcess ID: {proc.pid}\nBatch: {batch_size}\n"
-        for ph in selected_phases:
-            log += f"  ✓ {phase_names.get(ph, ph)}\n"
-        log += "-" * 60 + "\n"
-        activity_logger.log_activity(f"Selective backfill started (PID: {proc.pid})", "SUCCESS")
-        return state, log, "RUNNING", "warning"
+        args += [f"--skip-{phase}" for phase in _BACKFILL_PHASES if phase not in selected_phases]
+        phases = "".join(f"  ✓ {_BACKFILL_PHASES.get(phase, phase)}\n" for phase in selected_phases)
+        return _launch_wrapper(
+            "run_backfill_wrapper", args,
+            title="ANPS-TradeMeUp Backfill", agent="Backfill (GUI)", run_type="selective_backfill",
+            heading="Selective Backfill started", details=f"Batch: {batch_size}\n" + phases + _LOG_RULE, started="Selective backfill started",
+        )
 
     @app.callback(
         Output("recent-executions", "children"),
