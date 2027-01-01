@@ -48,4 +48,10 @@ jobs:
           OPENAI_API_KEY: test-key
           SECRET_KEY: ci-secret
         run: |
-          pytest tests/test_redaction.py tests/test_api_lifespan_logs.py tests/test_backfill_llm_config.py tests/test_entity_response.py -q
+          pytest -q \
+            tests/test_redaction.py tests/test_api_lifespan_logs.py \
+            tests/test_backfill_llm_config.py tests/test_entity_response.py \
+            tests/test_dashboard_access.py tests/test_database_connection_settings.py \
+            tests/test_ingestion_api_key_handling.py tests/test_persistence_safety.py \
+            tests/test_rss_fetch_safety.py tests/test_task_queue_safety.py \
+            tests/test_chart_overlay_persistence.py

@@ -25,6 +25,7 @@ Kinds: `route`, `table`, `api`, `env`, `def`, `mod`, `id` (Dash component ids), 
 | LLM provider, prompts, token use | `src/services/llm_service.py` | Prompt files: `config/prompts/` |
 | Market data, prices, rate limit | `src/services/market_data.py` | Use the shared `market_data` instance; a private one bypasses the rate limit |
 | Prediction model, features, training | `src/agents/prediction_agent.py` | Also `src/ml/feature_engineering.py`, `scripts/train_prediction_model.py` |
+| Accuracy at the end of the horizon | `src/services/horizon_outcomes.py` | Scoring reads it through `src/services/outcome_queries.py`; `actual_return` and `direction_correct` in the table are live values |
 | Prediction performance, outcomes | `src/services/prediction_performance_service.py` | Batch processing: `src/services/auto_prediction_processor.py` |
 | Trading simulation, risk, position size | `src/simulations/trading_simulator.py` | Stop loss and take profit: `src/simulations/exit_strategy.py` |
 | Database schema, migration | `src/models/` | Alembic revisions: `migrations/versions/` |
@@ -47,6 +48,8 @@ Kinds: `route`, `table`, `api`, `env`, `def`, `mod`, `id` (Dash component ids), 
 | Figure styling, "no data" figures | `src/gui/utils/plot_theme.py` |
 | Dropdown options, prices, time spans | `options.py`, `price_format.py`, `time_format.py` in `src/gui/utils/` |
 | Error handling of a callback | `safe_callback` in `src/gui/utils/callbacks.py` |
+| Icons (never emojis) | `icon()`, `icon_text()` in `src/gui/utils/icons.py`; SVGs in `src/gui/assets/icons.css` |
+| Key figure card, colors, spacing | `metric_card()` in `src/gui/components.py`; tokens in `src/gui/assets/theme_dark.css` |
 | Paginated table with delete dialog | `src/gui/helpers/record_browser.py` |
 
 ## Rules

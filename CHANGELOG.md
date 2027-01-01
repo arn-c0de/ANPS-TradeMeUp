@@ -6,7 +6,21 @@ All notable changes to this project will be documented in this file.
 
 ## [1.0.6] - 2027-01-01
 
+### Changed (accuracy per horizon)
+- Calibration, model weights, performance monitoring, A/B tests and the accuracy
+  chart score each prediction by the return over its own horizon. Before, 1-day,
+  5-day and 20-day predictions shared one value that kept moving with the market.
+  The live performance of a prediction is unchanged
+- New migration `horizon_outcomes`. The pipeline fills the new columns step by
+  step; `scripts/backfill_prediction_performance.py` fills them for all history
+- Training labels for news during a session start at that day's close, no longer
+  one session later, and ignore the unfinished bar of the current day. Models
+  trained before should be retrained
+
 ### Performance
+- The browser no longer works at full load while the dashboard is open. The
+  prediction, simulation, news and log tables are only mounted while their tab is
+  open, and the news and simulation tables are only sent again when they changed
 - Hidden dashboard tabs no longer query the database. All tabs stay mounted, and
   every one refreshed on each 5-second interval; now only the visible tab does,
   plus once when it is opened
@@ -34,6 +48,11 @@ All notable changes to this project will be documented in this file.
 - Embeddings are requested once per batch instead of once per article
 - RSS feeds are not downloaded again while the pipeline works off a backlog
 - LLM requests rejected for good, such as with a bad API key, are not retried
+- Impact scoring, prediction generation and the processing of new predictions load
+  their rows once per batch. A pipeline iteration needs less than half as many
+  queries
+- Quality assessment detects the language once per article instead of twice
+- Market regime detection uses the shared market data cache
 - Calibration, model weights, performance monitoring and A/B tests read the few
   columns they score in one query. Before, they loaded whole rows and passed every
   id back, which fails beyond 65535 predictions
@@ -70,6 +89,9 @@ All notable changes to this project will be documented in this file.
   silently
 
 ### Changed
+- Redesigned dashboard: grouped sidebar navigation, compact cards and tables, one
+  set of colors and spacings, and layouts for tablets and phones
+- SVG icons (Lucide) replace all emojis, also in the exported prediction image
 - All database access uses SQLAlchemy 2.0-style `select()`, and the models use
   `DeclarativeBase`
 - The extended chart callbacks are split into one module per group
