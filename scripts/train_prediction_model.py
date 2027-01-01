@@ -23,11 +23,9 @@ sys.path.insert(0, str(project_root))
 from src.config.settings import settings
 from src.ml.feature_engineering import FeatureEngineer
 from src.models.database import SessionLocal
+from src.utils.script_logging import configure_script_logging
 
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
+configure_script_logging()
 logger = logging.getLogger(__name__)
 
 # Label encoding. Must stay in sync with

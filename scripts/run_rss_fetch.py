@@ -16,11 +16,9 @@ sys.path.insert(0, str(project_root))
 from src.agents.ingestion_agent import IngestionAgent
 from src.models.database import SessionLocal
 from src.utils.activity_logger import activity_logger
+from src.utils.script_logging import configure_script_logging
 
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
+configure_script_logging()
 logger = logging.getLogger(__name__)
 
 # Global flag for graceful shutdown

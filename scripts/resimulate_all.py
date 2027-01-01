@@ -33,11 +33,9 @@ from src.models.predictions import Prediction
 from src.models.trading_simulation import TradingSimulation
 from src.simulations.trading_simulator import TradingSimulationEngine
 from src.utils.activity_logger import activity_logger
+from src.utils.script_logging import configure_script_logging
 
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
+configure_script_logging()
 logger = logging.getLogger(__name__)
 
 # Thread-safe lock for progress tracking

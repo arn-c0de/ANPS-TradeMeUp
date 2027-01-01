@@ -54,11 +54,9 @@ from src.models.raw_news import RawNews
 from src.models.system_logs import SystemLog
 from src.services.llm_service import llm_service
 from src.utils.activity_logger import activity_logger
+from src.utils.script_logging import configure_script_logging
 
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
+configure_script_logging()
 logger = logging.getLogger(__name__)
 
 # Starting batch size per phase, and the ceiling each may grow to when
