@@ -16,6 +16,12 @@ All notable changes to this project will be documented in this file.
 - Training labels for news during a session start at that day's close, no longer
   one session later, and ignore the unfinished bar of the current day. Models
   trained before should be retrained
+- Trading simulations take the return over the horizon as their actual return.
+  Before, they mostly kept the value from minutes after the prediction
+- The realised return no longer enters the risk score of a simulation. It let
+  the outcome influence decision, position size and exit levels. Risk scores are
+  slightly lower as a result
+- The prediction details show the result at the end of the horizon
 
 ### Performance
 - The browser no longer works at full load while the dashboard is open. The

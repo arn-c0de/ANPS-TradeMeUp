@@ -422,6 +422,21 @@ def _build_drivers_section(pred: Prediction) -> dbc.Card:
     ], className="mb-2")
 
 
+def _build_horizon_result(pred: Prediction):
+    """Result at the end of the prediction's horizon, which the scoring uses."""
+    outcome = pred.outcome[0] if pred.outcome else None
+    if outcome is None or outcome.horizon_return is None:
+        return html.Small(f"Result after {pred.horizon}: still open",
+                          className="text-muted d-block mb-2")
+    return html.Small([
+        html.Strong(f"Result after {pred.horizon}: "),
+        html.Span(f"{outcome.horizon_return:+.2f}% "),
+        icon("circle-check", "text-success me-1") if outcome.horizon_correct
+        else icon("circle-x", "text-danger me-1"),
+        html.Span(f"({outcome.horizon_resolved_at:%Y-%m-%d})", className="text-muted"),
+    ], className="d-block mb-2")
+
+
 def _build_performance_section(performance: dict | None, pred: Prediction, load_performance: bool):
     """Build the live performance section (metrics row + entry/current prices).
 
@@ -451,6 +466,7 @@ def _build_performance_section(performance: dict | None, pred: Prediction, load_
             dbc.Card([
                 dbc.CardHeader(html.Div(icon_text("chart-column", "Live Performance"), style={"fontWeight": "bold"}), className="py-1"),
                 dbc.CardBody([
+                    _build_horizon_result(pred),
                     dbc.Row([
                         dbc.Col([
                             dbc.Card([

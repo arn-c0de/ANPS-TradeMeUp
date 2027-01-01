@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from src.models.analysis import MarketRegime
 from src.models.database import get_scoped_session
 from src.models.entities import Entity
-from src.models.predictions import Prediction
+from src.models.predictions import Prediction, PredictionOutcome
 from src.models.trading_simulation import TradingSimulation
 from src.services.market_data import MarketDataProvider
 from src.services.prediction_performance_service import PredictionPerformanceService
@@ -26,7 +26,11 @@ from src.simulations.penny_stocks import (
 )
 from src.simulations.risk_calculations import RiskCalculator, RiskInputs
 from src.utils.json_helpers import clean_numpy_types, to_python_type
-from src.utils.prediction_math import get_expected_return_pct, get_predicted_direction
+from src.utils.prediction_math import (
+    get_actual_direction,
+    get_expected_return_pct,
+    get_predicted_direction,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -608,21 +612,22 @@ class TradingSimulationEngine:
         """
         Resolve the actual return for a prediction.
 
-        Tries live performance data first, then falls back to a saved
-        PredictionOutcome record.
+        The return over the prediction's horizon wins once it is known. Until
+        then the return so far is used: live, or as last saved.
 
         Returns:
             Tuple of (performance dict or None, actual return pct or None)
         """
+        outcome = db.scalar(select(PredictionOutcome).where(
+            PredictionOutcome.prediction_id == prediction.prediction_id
+        ).limit(1))
+        if outcome and outcome.horizon_return is not None:
+            return {"actual_direction": get_actual_direction(outcome.horizon_return)}, outcome.horizon_return
+
         performance = self.performance_service.get_prediction_performance(prediction, entity)
         actual_return_pct = performance.get("total_return_pct") if performance else None
 
-        # FALLBACK: Check PredictionOutcome table if live data unavailable
         if actual_return_pct is None:
-            from src.models.predictions import PredictionOutcome
-            outcome = db.scalar(select(PredictionOutcome).where(
-                PredictionOutcome.prediction_id == prediction.prediction_id
-            ).limit(1))
             if outcome and outcome.actual_return is not None:
                 actual_return_pct = outcome.actual_return
                 logger.info(f"Using saved PredictionOutcome for {entity.entity_id}: {actual_return_pct:.2f}%")
@@ -755,7 +760,9 @@ class TradingSimulationEngine:
         # First, calculate risk WITHOUT position adjustment
         risk_inputs = RiskInputs(
             model_uncertainty=1.0 - min(max(confidence, 0.0), 1.0),
-            divergence_pct=divergence_pct,
+            # Known only afterwards. Feeding it in let the outcome decide
+            # position size, exit levels and the trade itself.
+            divergence_pct=None,
             volatility_regime=volatility_regime,
             liquidity_stress=self._regime_liquidity_stress(regime),
             regime_confidence=regime_confidence,

@@ -17,6 +17,7 @@ from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session
 
 from src.models.predictions import Prediction, PredictionOutcome
+from src.models.trading_simulation import TradingSimulation
 from src.services.market_data import market_data, period_covering
 from src.utils.prediction_math import (
     direction_was_correct,
@@ -183,6 +184,17 @@ def _resolve_ticker(db: Session, ticker: str, rows: list, now: datetime) -> int:
                 evaluation_timestamp=result.resolved_at,
                 **values,
             ))
+        # Simulations are usually made right after the prediction, when the
+        # return so far is still close to zero
+        db.execute(
+            update(TradingSimulation)
+            .where(TradingSimulation.prediction_id == row.prediction_id)
+            .values(
+                actual_return_pct=return_pct,
+                divergence_pct=TradingSimulation.expected_return_pct - return_pct,
+            )
+            .execution_options(synchronize_session=False)
+        )
         resolved += 1
     db.commit()
     return resolved

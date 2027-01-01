@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
@@ -9,6 +10,7 @@ from sqlalchemy import select
 
 from src.services import horizon_outcomes
 from src.services.horizon_outcomes import forward_return, normalize_daily_bars
+from src.simulations.trading_simulator import TradingSimulationEngine
 
 NOW = datetime(2026, 3, 31, tzinfo=UTC)
 
@@ -46,6 +48,7 @@ def test_each_horizon_gets_its_own_frozen_return(monkeypatch):
     from src.models.database import SessionLocal
     from src.models.entities import Entity
     from src.models.predictions import Prediction, PredictionOutcome
+    from src.models.trading_simulation import TradingSimulation
     from src.services.outcome_queries import predictions_with_outcomes
 
     run = uuid.uuid4().hex[:8]
@@ -72,6 +75,9 @@ def test_each_horizon_gets_its_own_frozen_return(monkeypatch):
         # 1d already has a live outcome, 5d has none
         db.add(PredictionOutcome(prediction_id=ids["1d"], actual_return=50.0,
                                  direction_correct=True, evaluation_timestamp=now))
+        db.add(TradingSimulation(prediction_id=ids["5d"], entity_id=run, horizon="5d",
+                                 decision="buy", expected_return_pct=1.0,
+                                 actual_return_pct=0.1, divergence_pct=0.9))
         db.commit()
         try:
             horizon_outcomes.resolve_horizon_outcomes(db, max_tickers=None)
@@ -87,13 +93,64 @@ def test_each_horizon_gets_its_own_frozen_return(monkeypatch):
             assert (five.horizon_return, five.horizon_correct) == (pytest.approx(-10.0), False)
             assert one.horizon_resolved_at == start + timedelta(days=2)
 
+            simulation = db.scalar(select(TradingSimulation).where(
+                TradingSimulation.prediction_id == ids["5d"]))
+            assert simulation.decision == "buy"
+            assert simulation.actual_return_pct == pytest.approx(-10.0)
+            assert simulation.divergence_pct == pytest.approx(11.0)
+
             rows = predictions_with_outcomes(db, Prediction.model_version == run)
             assert sorted(r.actual_return for r in rows) == pytest.approx([-10.0, 2.0])
         finally:
             db.rollback()
-            for model in (PredictionOutcome, Prediction):
+            for model in (TradingSimulation, PredictionOutcome, Prediction):
                 for item in db.scalars(select(model).where(model.prediction_id.in_(ids.values()))):
                     db.delete(item)
                 db.flush()
             db.delete(db.get(Entity, run))
             db.commit()
+
+
+def simulate(actual_return_pct):
+    """Simulate one trade with everything but the realised return held constant."""
+    engine = TradingSimulationEngine()
+    engine._find_simulation = lambda *_: None
+    engine._get_latest_regime = lambda *_: None
+    engine._get_market_snapshot = lambda *_: {
+        "price": 100.0, "volume": 1_000_000, "timestamp": NOW}
+    engine._resolve_actual_return = lambda *_: (None, actual_return_pct)
+    engine.exit_calculator = SimpleNamespace(calculate_exit_levels=lambda **_: {})
+    prediction = SimpleNamespace(
+        prediction_id=uuid.uuid4(), entity_id="AAPL", horizon="5d", confidence=0.8,
+        calibrated_confidence=None, direction_probabilities={"up": 0.8, "down": 0.2},
+        expected_return={"mean": 0.03}, timestamp=NOW, created_at=NOW,
+    )
+    db = SimpleNamespace(add=lambda _: None, flush=lambda: None)
+    return engine.simulate_prediction(db, prediction, SimpleNamespace(entity_id="AAPL"))
+
+
+def test_trade_decision_does_not_know_the_outcome():
+    good, bad = simulate(3.0), simulate(-40.0)
+    assert (good.actual_return_pct, bad.actual_return_pct) == (3.0, -40.0)
+    for field in ("decision", "risk_score", "position_size_pct"):
+        assert getattr(good, field) == getattr(bad, field)
+    assert good.decision == "buy"
+
+
+def test_simulation_prefers_the_return_over_the_horizon():
+    engine = TradingSimulationEngine()
+    engine.performance_service = None  # must not be asked for live prices
+    db = SimpleNamespace(scalar=lambda _: SimpleNamespace(horizon_return=-3.0, actual_return=8.0))
+    _, realised = engine._resolve_actual_return(
+        db, SimpleNamespace(prediction_id=uuid.uuid4()), SimpleNamespace(entity_id="AAPL"))
+    assert realised == -3.0
+
+
+def test_popup_shows_the_result_after_the_horizon():
+    from src.gui.helpers.prediction_details_popup import _build_horizon_result
+
+    outcome = SimpleNamespace(horizon_return=-3.0, horizon_correct=False, horizon_resolved_at=NOW)
+    assert "-3.00%" in str(_build_horizon_result(SimpleNamespace(horizon="5d", outcome=[outcome])))
+    outcome.horizon_return = None
+    for outcomes in ([outcome], []):
+        assert "still open" in str(_build_horizon_result(SimpleNamespace(horizon="5d", outcome=outcomes)))

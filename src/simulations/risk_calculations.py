@@ -49,7 +49,7 @@ class RiskInputs:
     """Inputs required for risk score calculation."""
 
     model_uncertainty: float
-    divergence_pct: float
+    divergence_pct: float | None  # None before the outcome is known
     volatility_regime: str | None = None
     liquidity_stress: float | None = None
     regime_confidence: float | None = None
