@@ -1,5 +1,7 @@
 # 🎉 TradeMeUp MVP - Complete Status Report
 
+**Last updated:** 2026-04-28
+
 > Historical snapshot from January 22, 2026. Several metrics, paths, and infrastructure details below describe the MVP state at that time and do not reflect the current refactored repository layout.
 
 **Date:** January 22, 2026  

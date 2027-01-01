@@ -1,11 +1,15 @@
 # PostgreSQL Setup
 
+**Last updated:** 2027-01-01  
+**Project version:** 1.0.6
+
 The recommended setup uses Docker and the bundled `pgvector` image.
 
 ## Recommended: Docker
 
 ```bash
-cp .env.example .env.local
+cp .env.example .env         # read by Compose: set POSTGRES_PASSWORD and SECRET_KEY
+cp .env.example .env.local   # read by the app: DATABASE_URL must use the same password
 docker compose up -d postgres
 python scripts/db/test_db_connection.py
 alembic upgrade head
@@ -17,7 +21,7 @@ Default local database values:
 - port: `5432`
 - database: `trademeup`
 - user: `trademeup_user`
-- password: `trademeup_pass`
+- password: the `POSTGRES_PASSWORD` value from `.env` (required, no default)
 
 ## Native PostgreSQL
 

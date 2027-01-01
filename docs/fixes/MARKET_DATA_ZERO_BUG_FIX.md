@@ -1,5 +1,7 @@
 # Market Data Bug Fix - Summary
 
+**Last updated:** 2026-01-25
+
 ## Problem
 Some simulations and predictions showed `$0.00` for market data (Entry, Current Price, Range, Volume) even though the stocks exist. Example: "Oppenheimer" showed all zeros when it's not actually a tradeable stock.
 

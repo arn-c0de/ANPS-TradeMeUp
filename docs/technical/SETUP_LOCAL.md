@@ -1,235 +1,177 @@
 # TradeMeUp - Local Setup Guide (without app containers)
 
-> Status note: this guide now assumes PostgreSQL as the active database backend. Older SQLite instructions are obsolete unless you are working on archived migration tasks.
+**Last updated:** 2027-01-01  
+**Project version:** 1.0.6
 
-## Schnellstart für lokale Entwicklung
+> This guide assumes PostgreSQL as the active database backend. Older SQLite instructions are obsolete unless you are working on archived migration tasks.
+
+## Quick Start for Local Development
 
 ### 1. Prerequisites
 
-- **Python 3.11+** installiert
-- **Ollama** (für lokales LLM) ODER **OpenAI API Key**
+- **Python 3.11+**
+- **Ollama** (for a local LLM) OR an **OpenAI** / **Anthropic API key**
 - Docker or native PostgreSQL 16+ with `pgvector`
 
-### 2. Ollama Setup (Empfohlen für lokal)
+### 2. Ollama Setup (optional, for a local LLM)
 
 ```bash
-# Ollama installieren (https://ollama.ai)
-# Windows: Download von https://ollama.ai/download
+# Install Ollama (https://ollama.ai)
+# Windows: download from https://ollama.ai/download
 
-# Nach Installation:
-ollama serve  # Server starten
+# After installation:
+ollama serve  # Start the server
 
-# In neuem Terminal: Model herunterladen
+# In a new terminal: download a model
 ollama pull llama2
-# ODER für bessere Ergebnisse:
+# OR for better results:
 ollama pull mistral
 ```
 
-### 3. Projekt Setup
+### 3. Project Setup
 
 ```bash
-# 1. Repository klonen oder in Projekt-Ordner navigieren
-cd "D:\Projects\PYTHON - FOLDER\TradeMeUp"
+# 1. Clone the repository or change into the project folder
+cd TradeMeUp
 
-# 2. Virtual Environment erstellen
+# 2. Create a virtual environment
 python -m venv venv
 
-# 3. Virtual Environment aktivieren
+# 3. Activate the virtual environment
 # Windows:
 venv\Scripts\activate
 # Linux/Mac:
 source venv/bin/activate
 
-# 4. Dependencies installieren
+# 4. Install the dependencies
 pip install -r requirements.txt
-
-# ODER mit Poetry:
-poetry install
-poetry shell
 ```
 
-### 4. Konfiguration
+### 4. Configuration
+
+Two files are involved:
+
+- `.env` is read by Docker Compose. It must contain `POSTGRES_PASSWORD` and `SECRET_KEY`.
+- `.env.local` is read by the application when it runs outside Docker.
+
+Create both from `.env.example`, then adjust the most important settings in `.env.local`:
 
 ```bash
-# .env.local Datei anpassen
-# Wichtigste Einstellungen:
-
-# Für Ollama (lokal):
+# For Ollama (local):
 LLM_PROVIDER=ollama
 OLLAMA_BASE_URL=http://localhost:11434
 OLLAMA_MODEL=llama2
 
-# Für OpenAI (Cloud):
+# For OpenAI (cloud):
 LLM_PROVIDER=openai
-OPENAI_API_KEY=dein-api-key-hier
-OPENAI_MODEL=gpt-3.5-turbo
+OPENAI_API_KEY=your-api-key-here
+OPENAI_MODEL=gpt-4o-mini
 
-# Für Anthropic Claude (Cloud):
+# For Anthropic Claude (cloud):
 LLM_PROVIDER=anthropic
-ANTHROPIC_API_KEY=dein-api-key-hier
+ANTHROPIC_API_KEY=your-api-key-here
 
-# Database (PostgreSQL required):
-DATABASE_URL=postgresql://trademeup_user:trademeup_pass@localhost:5432/trademeup
+# Database (PostgreSQL required, same password as POSTGRES_PASSWORD in .env):
+DATABASE_URL=postgresql://trademeup_user:your-password@localhost:5432/trademeup
 ```
 
-### 5. Datenbank initialisieren
+### 5. Initialize the Database
 
 ```bash
 docker compose up -d postgres
 
-# Migration ausführen
+# Run the migrations
 alembic upgrade head
 ```
 
-### 6. Pipeline testen
+### 6. Test the Pipeline
 
 ```bash
-# Einzelne Agents testen:
-
-# Agent 1: Daten holen
+# Fetch news only
 python scripts/run_ingestion.py
 
-# Komplette Pipeline (Agents 1, 1.5, 2, 3):
+# Full pipeline
 python scripts/run_full_pipeline.py
 ```
 
-### 7. API starten
+### 7. Start the API and Dashboard
 
 ```bash
-# FastAPI Server starten
+# Start the FastAPI server
 uvicorn src.api.main:app --reload
 
-# API testen:
+# Test the API:
 # Browser: http://localhost:8000/docs
-# Oder: curl http://localhost:8000/health
+# Or: curl http://localhost:8000/health
+
+# Start the dashboard (http://localhost:8050)
+python scripts/runtime/run_dashboard.py
 ```
 
-## Verfügbare Commands
-
-### Pipeline Befehle
+## Database Commands
 
 ```bash
-# Nur News holen
-python scripts/run_ingestion.py
+# Create a new migration
+alembic revision --autogenerate -m "Description"
 
-# Komplette Pipeline
-python scripts/run_full_pipeline.py
-```
-
-### API Befehle
-
-```bash
-# API starten
-uvicorn src.api.main:app --reload --host 0.0.0.0 --port 8000
-
-# Mit auto-reload (für Development)
-uvicorn src.api.main:app --reload
-```
-
-### Database Befehle
-
-```bash
-# Neue Migration erstellen
-alembic revision --autogenerate -m "Beschreibung"
-
-# Migrationen ausführen
+# Run migrations
 alembic upgrade head
 
-# Rollback (1 Version zurück)
+# Roll back one version
 alembic downgrade -1
 
-# Status anzeigen
+# Show the current state
 alembic current
 ```
 
 ## Troubleshooting
 
-### Ollama verbindet nicht
+### Ollama does not connect
 
 ```bash
-# Prüfen ob Ollama läuft:
+# Check whether Ollama is running:
 curl http://localhost:11434/api/tags
 
-# Wenn nicht, Ollama starten:
+# If not, start Ollama:
 ollama serve
 ```
 
 ### Database reset
 
+This deletes all data in the PostgreSQL volume:
+
 ```bash
-# Reset PostgreSQL schema:
 docker compose down -v
 docker compose up -d postgres
 alembic upgrade head
 ```
 
-### Import Fehler
+### Import errors
 
 ```bash
-# Virtual Environment neu erstellen:
+# Recreate the virtual environment:
 deactivate
 rm -rf venv
 python -m venv venv
-venv\Scripts\activate
+source venv/bin/activate  # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-### LLM API Fehler
+### LLM API errors
 
-```bash
-# Prüfen ob API Keys gesetzt sind:
-# Für Windows PowerShell:
-$env:OPENAI_API_KEY
+Check that the API key for the configured `LLM_PROVIDER` is set in `.env.local`.
 
-# Für Linux/Mac:
-echo $OPENAI_API_KEY
+## Performance Tips
 
-# Falls nicht gesetzt, in .env.local eintragen
-```
-
-## Performance Tipps
-
-### Für schnellere Entwicklung:
-
-1. **Kleinere Batches**: In `run_full_pipeline.py` die `limit` Parameter reduzieren
-2. **Lokales LLM**: Ollama ist langsamer aber kostenlos
-3. **Cloud LLM**: OpenAI ist schneller aber kostet $
-4. **SQLite**: Für Development ausreichend, für Production PostgreSQL
-
-### Empfohlene LLM-Models:
-
-- **Schnell & kostenlos**: Ollama mit `llama2` oder `mistral`
-- **Beste Qualität**: OpenAI `gpt-4-turbo` oder Anthropic `claude-3-sonnet`
-- **Günstig & gut**: OpenAI `gpt-3.5-turbo`
-
-## Nächste Schritte
-
-Nach erfolgreichem Setup:
-
-1. ✅ Pipeline testen mit `run_full_pipeline.py`
-2. ✅ API testen unter http://localhost:8000/docs
-3. 🔄 Agent 4: Impact Scoring implementieren
-4. 🔄 Agent 5: Regime Detection implementieren
-5. 🔄 Agent 6: Prediction Model trainieren
-
-## Status
-
-**Implementiert (4 von 17 Agents):**
-- ✅ Agent 1: Data Ingestion (RSS, News API)
-- ✅ Agent 1.5: Data Quality (Validierung, Duplikate)
-- ✅ Agent 2: Content Understanding (NLP mit LLM)
-- ✅ Agent 3: Entity Mapping (Ticker-Erkennung)
-
-**Als Nächstes:**
-- ⬜ Agent 4: Impact Scoring
-- ⬜ Agent 4.5: Surprise Quantification
-- ⬜ Agent 5: Market Regime Detection
-- ⬜ Agent 6: Prediction (XGBoost)
+1. **Smaller batches**: Reduce the `limit` parameters in `run_full_pipeline.py`
+2. **Local LLM**: Ollama is slower but free
+3. **Cloud LLM**: OpenAI and Anthropic are faster but cost money
 
 ## Support
 
-Bei Problemen:
-1. Logs prüfen (console output)
-2. `.env.local` Konfiguration prüfen
-3. Dependencies neu installieren
-4. Issue in GitHub erstellen
+If you run into problems:
+
+1. Check the logs (console output and `logs/`)
+2. Check the `.env.local` configuration
+3. Reinstall the dependencies
+4. Open an issue on GitHub

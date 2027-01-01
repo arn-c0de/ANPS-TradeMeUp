@@ -1,5 +1,7 @@
 # Agent Control Tab - Documentation
 
+**Last updated:** 2026-01-26
+
 ## 🎮 Overview
 
 The Agent Control Tab allows you to control the TradeMeUp pipeline directly from the GUI.
@@ -369,6 +371,5 @@ scripts/run_ingestion.py         # Ingestion-only script
 
 ---
 
-**Last Updated:** 2026-01-22  
 **Version:** 1.0.0  
 **Status:** ✅ Functional

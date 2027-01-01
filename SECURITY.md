@@ -1,5 +1,8 @@
 # Security Policy
 
+**Last updated:** 2027-01-01  
+**Project version:** 1.0.6
+
 ## Supported Versions
 
 We actively support security updates for the following versions:
@@ -53,7 +56,7 @@ When using ANPS-TradeMeUp:
    - Restrict CORS origins appropriately
 
 4. **Dependencies**:
-   - Regularly update dependencies: `poetry update` or `pip install --upgrade`
+   - Regularly update dependencies: `pip install --upgrade -r requirements.txt`
    - Review security advisories for dependencies
 
 5. **Access Control**:
@@ -73,7 +76,7 @@ When using ANPS-TradeMeUp:
 Security updates will be released as patch versions (e.g., 1.0.3 → 1.0.4) and will be documented in:
 - GitHub Releases
 - Security Advisories (for critical issues)
-- CHANGELOG.md (if maintained)
+- CHANGELOG.md
 
 ---
 

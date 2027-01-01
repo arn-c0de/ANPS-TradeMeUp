@@ -1,16 +1,26 @@
 # Quickstart
 
+**Last updated:** 2027-01-01  
+**Project version:** 1.0.6
+
 ## Prerequisites
 
 - Python 3.11+
 - Docker with Compose
-- A configured `.env.local`
 - One LLM provider:
   - Ollama
   - OpenAI
   - Anthropic
 
 ## Fastest path: full Docker stack
+
+```bash
+./run.sh install   # venv, .env with generated secrets, images
+./run.sh start     # start the stack and wait until it is healthy
+./run.sh smoke     # verify connectivity and run the test suite
+```
+
+`./run.sh help` lists all commands. To use Compose directly, create `.env` from `.env.example` first and set `POSTGRES_PASSWORD` and `SECRET_KEY`; Compose does not start without them:
 
 ```bash
 docker compose up --build
@@ -24,6 +34,7 @@ Open:
 Default services:
 
 - `postgres`
+- `redis`
 - `api`
 - `gui`
 
@@ -43,7 +54,7 @@ COMPOSE_PROFILES=worker docker-compose up -d --no-recreate worker
 
 ## One-shot pipeline with OpenAI in Docker
 
-Set `OPENAI_API_KEY` in `.env.local`, then run:
+Set `OPENAI_API_KEY` in `.env`, then run:
 
 ```bash
 docker compose exec -T \
@@ -57,7 +68,8 @@ docker compose exec -T \
 ## Local app with Dockerized PostgreSQL
 
 ```bash
-cp .env.example .env.local
+cp .env.example .env         # read by Compose: set POSTGRES_PASSWORD and SECRET_KEY
+cp .env.example .env.local   # read by the app: DATABASE_URL must use the same password
 docker compose up -d postgres
 
 python -m venv venv
@@ -91,7 +103,7 @@ python scripts/db/test_db_connection.py
 ## Notes
 
 - The Docker path uses an internal container database URL and runs Alembic plus schema bootstrap automatically.
-- `.env.local` is optional for the default Docker boot path; it is mainly needed for local non-container development or custom API keys/settings.
+- Docker reads `.env`, including API keys. `.env.local` is only needed for local non-container development.
 - `OPENAI_MODEL` defaults to `gpt-4o-mini`.
 
 ## Database management
@@ -103,7 +115,7 @@ docker compose stop postgres
 docker compose down
 ```
 
-Oder mit dem Hilfsskript:
+Or with the helper script:
 
 ```bash
 scripts/docker/manage-containers.sh start

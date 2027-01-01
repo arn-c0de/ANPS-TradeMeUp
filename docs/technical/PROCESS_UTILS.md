@@ -1,5 +1,7 @@
 # Process Utilities Documentation
 
+**Last updated:** 2026-01-23
+
 ## Overview
 The `src/utils/process_utils.py` module provides robust subprocess management for the TradeMeUp GUI, replacing fragile hardcoded paths with environment-aware process handling.
 
@@ -172,5 +174,4 @@ Potential improvements:
 
 ---
 
-**Last Updated**: January 23, 2026  
 **Version**: 1.1.0

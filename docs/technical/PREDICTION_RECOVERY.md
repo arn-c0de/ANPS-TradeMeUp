@@ -1,5 +1,7 @@
 # Prediction Recovery Guide
 
+**Last updated:** 2026-04-28
+
 > Status note: this document describes a historical recovery incident from January 23, 2026. The current codebase uses PostgreSQL, current runtime paths under `scripts/`, and the refactored repository layout.
 
 ## Problem Solved ✅
@@ -91,6 +93,5 @@ python scripts/backfill_all_agents.py --batch-size 100 --skip-quality --skip-con
 
 ---
 
-**Last Updated**: 2026-01-23 22:44
 **Fixed By**: GitHub Copilot
 **Status**: ✅ OPERATIONAL

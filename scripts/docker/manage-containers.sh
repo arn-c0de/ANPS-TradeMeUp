@@ -15,9 +15,9 @@ Usage:
   scripts/docker/manage-containers.sh <start|stop|restart|status|logs> [service ...]
 
 Description:
-  Startet, stoppt oder zeigt den Status der Docker-Compose-Services.
-  Ohne Service-Angabe werden standardmaessig `postgres api gui` verwendet.
-  Fuer `worker` wird automatisch das Compose-Profil aktiviert.
+  Starts, stops or shows the status of the Docker Compose services.
+  Without a service argument, `postgres api gui` is used by default.
+  The Compose profile for `worker` is enabled automatically.
 
 Examples:
   scripts/docker/manage-containers.sh start
@@ -35,7 +35,7 @@ detect_compose_command() {
   elif command -v docker-compose >/dev/null 2>&1; then
     COMPOSE_MODE="v1"
   else
-    echo "Weder 'docker compose' noch 'docker-compose' wurde gefunden." >&2
+    echo "Neither 'docker compose' nor 'docker-compose' was found." >&2
     exit 1
   fi
 }
@@ -64,8 +64,8 @@ normalize_services() {
 
   for service in "${raw_services[@]}"; do
     if ! is_valid_service "$service"; then
-      echo "Unbekannter Service: $service" >&2
-      echo "Erlaubt: ${ALL_SERVICES[*]}" >&2
+      echo "Unknown service: $service" >&2
+      echo "Allowed: ${ALL_SERVICES[*]}" >&2
       exit 1
     fi
 
@@ -115,7 +115,7 @@ main() {
       exit 0
       ;;
     *)
-      echo "Unbekannte Aktion: $action" >&2
+      echo "Unknown action: $action" >&2
       usage
       exit 1
       ;;

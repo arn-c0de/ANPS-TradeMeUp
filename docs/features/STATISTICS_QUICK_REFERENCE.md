@@ -1,5 +1,7 @@
 # 📊 Statistics Tab - Quick Reference
 
+**Last updated:** 2026-01-23
+
 ## Layout Overview
 
 ```

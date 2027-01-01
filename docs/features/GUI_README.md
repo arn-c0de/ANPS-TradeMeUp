@@ -1,5 +1,7 @@
 # GUI README
 
+**Last updated:** 2026-04-28
+
 ## Current entrypoint
 
 Start the dashboard with one of these commands:

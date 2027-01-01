@@ -1,5 +1,8 @@
 # Repository Structure
 
+**Last updated:** 2027-01-01  
+**Project version:** 1.0.6
+
 This repository follows a simple separation of concerns:
 
 ## Top level
@@ -9,6 +12,7 @@ This repository follows a simple separation of concerns:
 - `tests/`: automated tests and data checks
 - `docs/`: active documentation and historical reports
 - `migrations/`: Alembic environment and SQL migration assets
+- `run.sh`: control script for setup, lifecycle, smoke checks and logs
 - `archive/`: retired or diagnostic files that should not be part of the default workflow
 
 ## `src/`
@@ -28,6 +32,8 @@ This repository follows a simple separation of concerns:
 - `scripts/runtime/`: human-facing startup scripts and runtime entrypoints
 - `scripts/setup/`: local environment setup helpers
 - `scripts/db/`: database utilities and bootstrap helpers
+- `scripts/docker/`: container entrypoint and Compose helpers
+- `scripts/lib/`: shared shell helpers
 - `scripts/backfills/`: backfill orchestration scripts
 - root `scripts/*.py` files: pipeline jobs and project utilities still intended for active use
 

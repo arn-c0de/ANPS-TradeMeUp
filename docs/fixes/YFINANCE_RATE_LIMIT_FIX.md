@@ -1,5 +1,7 @@
 # yFinance Rate Limiting Fix
 
+**Last updated:** 2026-01-28
+
 **Date:** 2026-01-28  
 **Issue:** "Invalid/too-small price" warnings during `resimulate_all.py` causing 0.0 prices  
 **Root Cause:** yFinance API rate limiting ("Too Many Requests") when running parallel simulations

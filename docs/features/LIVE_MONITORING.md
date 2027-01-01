@@ -1,5 +1,7 @@
 # Live Monitoring
 
+**Last updated:** 2026-04-28
+
 ## Overview
 
 The dashboard includes live activity monitoring and log views for pipeline execution.

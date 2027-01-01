@@ -1,5 +1,7 @@
 # Database Migrations
 
+**Last updated:** 2026-01-26
+
 This directory contains database migration scripts for TradeMeUp.
 
 ## Migration Files

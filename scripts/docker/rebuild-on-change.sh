@@ -57,7 +57,7 @@ detect_compose_command() {
   elif command -v docker-compose >/dev/null 2>&1; then
     COMPOSE_MODE="v1"
   else
-    echo "Weder 'docker compose' noch 'docker-compose' wurde gefunden." >&2
+    echo "Neither 'docker compose' nor 'docker-compose' was found." >&2
     exit 1
   fi
 }
@@ -181,16 +181,16 @@ process_changes() {
   local services=()
 
   if (( ${#changed_files[@]} == 0 )); then
-    echo "Keine geänderten Dateien gefunden."
+    echo "No changed files found."
     return 0
   fi
 
   mapfile -t services < <(classify_services "${changed_files[@]}" || true)
 
-  print_summary "Geänderte Dateien" "${changed_files[@]}"
+  print_summary "Changed files" "${changed_files[@]}"
 
   if (( ${#services[@]} == 0 )); then
-    echo "Nur Doku/Test-Dateien geändert. Kein Docker-Rebuild nötig."
+    echo "Only docs/test files changed. No Docker rebuild needed."
     return 0
   fi
 
@@ -202,7 +202,7 @@ watch_loop() {
   local current_signature=""
   local changed_files=()
 
-  echo "Watch-Modus aktiv. Prüfe alle ${POLL_SECONDS}s auf Änderungen."
+  echo "Watch mode active. Checking for changes every ${POLL_SECONDS}s."
 
   while true; do
     mapfile -t changed_files < <(collect_changed_files)
@@ -212,7 +212,7 @@ watch_loop() {
       if (( ${#changed_files[@]} > 0 )); then
         process_changes "${changed_files[@]}"
       else
-        echo "Keine geänderten Dateien gefunden."
+        echo "No changed files found."
       fi
       last_signature="$current_signature"
     fi
@@ -245,7 +245,7 @@ while (( $# > 0 )); do
 done
 
 if [[ -z "${POLL_SECONDS}" || ! "${POLL_SECONDS}" =~ ^[0-9]+$ ]]; then
-  echo "--interval muss eine ganze Zahl sein." >&2
+  echo "--interval must be an integer." >&2
   exit 1
 fi
 

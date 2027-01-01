@@ -1,5 +1,8 @@
 # Third-Party Licenses
 
+**Last updated:** 2027-01-01  
+**Project version:** 1.0.6
+
 This document contains the licenses of all third-party dependencies used in the TradeMeUp project.
 
 ## License Compatibility Summary
@@ -9,19 +12,19 @@ This document contains the licenses of all third-party dependencies used in the 
 ## Core Web Framework Dependencies
 
 ### FastAPI
-- **Version:** 0.128.0
+- **Version:** 0.136.1
 - **License:** MIT License
 - **Homepage:** https://github.com/tiangolo/fastapi
 - **Copyright:** Copyright (c) 2018 Sebastián Ramírez
 
 ### Uvicorn
-- **Version:** 0.27.0
+- **Version:** 0.46.0
 - **License:** BSD 3-Clause License
 - **Homepage:** https://github.com/encode/uvicorn
 - **Copyright:** Copyright © 2017-present, Encode OSS Ltd.
 
 ### Python-Multipart
-- **Version:** 0.0.21+
+- **Version:** 0.0.31+
 - **License:** Apache License 2.0
 - **Homepage:** https://github.com/andrew-d/python-multipart
 
@@ -30,41 +33,46 @@ This document contains the licenses of all third-party dependencies used in the 
 ## Database & ORM
 
 ### SQLAlchemy
-- **Version:** 2.0.25
+- **Version:** 2.0.49
 - **License:** MIT License
 - **Homepage:** https://github.com/sqlalchemy/sqlalchemy
 - **Copyright:** Copyright (c) 2005-2024 Michael Bayer and contributors
 
 ### Alembic
-- **Version:** 1.18.1
+- **Version:** 1.18.4
 - **License:** MIT License
 - **Homepage:** https://github.com/sqlalchemy/alembic
 - **Copyright:** Copyright (c) 2009-2024 Michael Bayer
 
-### Psycopg2-binary
-- **Version:** 2.9.9
+### Psycopg
+- **Version:** 3.3.3
 - **License:** GNU Lesser General Public License v3 (LGPLv3)
-- **Homepage:** https://github.com/psycopg/psycopg2
-- **Copyright:** Copyright (c) 2001-2024 Federico Di Gregorio and contributors
+- **Homepage:** https://github.com/psycopg/psycopg
+- **Copyright:** Copyright (c) The Psycopg Team
 - **Note:** LGPLv3 allows linking with proprietary software
+
+### pgvector (Python Client)
+- **Version:** 0.4.2+
+- **License:** MIT License
+- **Homepage:** https://github.com/pgvector/pgvector-python
 
 ---
 
 ## Configuration Management
 
 ### Pydantic
-- **Version:** 2.12.5
+- **Version:** 2.13.3
 - **License:** MIT License
 - **Homepage:** https://github.com/pydantic/pydantic
 - **Copyright:** Copyright (c) 2017-2024 Samuel Colvin and contributors
 
 ### Pydantic-Settings
-- **Version:** 2.12.0
+- **Version:** 2.14.2
 - **License:** MIT License
 - **Homepage:** https://github.com/pydantic/pydantic-settings
 
 ### Python-Dotenv
-- **Version:** 1.2.1
+- **Version:** 1.2.2
 - **License:** BSD 3-Clause License
 - **Homepage:** https://github.com/theskumar/python-dotenv
 - **Copyright:** Copyright (c) 2014-2024 Saurabh Kumar and contributors
@@ -74,13 +82,13 @@ This document contains the licenses of all third-party dependencies used in the 
 ## Data Processing
 
 ### Pandas
-- **Version:** 3.0.0
+- **Version:** 3.0.2
 - **License:** BSD 3-Clause License
 - **Homepage:** https://github.com/pandas-dev/pandas
 - **Copyright:** Copyright (c) 2008-2024, AQR Capital Management, LLC, Lambda Foundry, Inc. and PyData Development Team
 
 ### NumPy
-- **Version:** 2.4.1
+- **Version:** 2.4.4
 - **License:** BSD 3-Clause License
 - **Homepage:** https://github.com/numpy/numpy
 - **Copyright:** Copyright (c) 2005-2024, NumPy Developers
@@ -96,35 +104,29 @@ This document contains the licenses of all third-party dependencies used in the 
 - **Copyright:** Copyright (c) 2007-2024 The scikit-learn developers
 
 ### XGBoost
-- **Version:** 3.1.3
+- **Version:** 3.2.0
 - **License:** Apache License 2.0
 - **Homepage:** https://github.com/dmlc/xgboost
 - **Copyright:** Copyright (c) 2015-2024 by Contributors
-
-### LightGBM
-- **Version:** 4.6.0
-- **License:** MIT License
-- **Homepage:** https://github.com/microsoft/LightGBM
-- **Copyright:** Copyright (c) 2016-2024 Microsoft Corporation
 
 ---
 
 ## Natural Language Processing & AI
 
 ### Anthropic
-- **Version:** 0.76.0
+- **Version:** 0.97.0
 - **License:** MIT License
 - **Homepage:** https://github.com/anthropics/anthropic-sdk-python
 - **Copyright:** Copyright (c) 2023-2024 Anthropic PBC
 
 ### OpenAI
-- **Version:** 2.15.0
+- **Version:** 2.33.0
 - **License:** Apache License 2.0
 - **Homepage:** https://github.com/openai/openai-python
 - **Copyright:** Copyright (c) 2020-2024 OpenAI
 
 ### Sentence-Transformers
-- **Version:** 5.2.0
+- **Version:** 5.6.1
 - **License:** Apache License 2.0
 - **Homepage:** https://github.com/UKPLab/sentence-transformers
 - **Copyright:** Copyright (c) 2019-2024 UKP Lab, Technische Universität Darmstadt
@@ -140,7 +142,7 @@ This document contains the licenses of all third-party dependencies used in the 
 ## Data Collection & Web Scraping
 
 ### Feedparser
-- **Version:** 6.0.11
+- **Version:** 6.0.12
 - **License:** BSD 2-Clause License
 - **Homepage:** https://github.com/kurtmckee/feedparser
 - **Copyright:** Copyright (c) 2010-2024 Kurt McKee, 2004-2008 Mark Pilgrim
@@ -152,19 +154,19 @@ This document contains the licenses of all third-party dependencies used in the 
 - **Copyright:** Copyright (c) 2004-2024 Leonard Richardson
 
 ### Requests
-- **Version:** 2.32.5
+- **Version:** 2.33.1
 - **License:** Apache License 2.0
 - **Homepage:** https://github.com/psf/requests
 - **Copyright:** Copyright (c) 2019-2024 Kenneth Reitz and contributors
 
 ### Aiohttp
-- **Version:** 3.13.3
+- **Version:** 3.14.5
 - **License:** Apache License 2.0
 - **Homepage:** https://github.com/aio-libs/aiohttp
 - **Copyright:** Copyright (c) 2013-2024 aiohttp contributors
 
 ### yfinance
-- **Version:** 1.0
+- **Version:** 1.3.0
 - **License:** Apache License 2.0
 - **Homepage:** https://github.com/ranaroussi/yfinance
 - **Copyright:** Copyright (c) 2017-2024 Ran Aroussi
@@ -174,13 +176,13 @@ This document contains the licenses of all third-party dependencies used in the 
 ## Task Queue & Workflow
 
 ### Redis (Python Client)
-- **Version:** 7.1.0
+- **Version:** 7.4.0
 - **License:** MIT License
 - **Homepage:** https://github.com/redis/redis-py
 - **Copyright:** Copyright (c) 2012-2024 Andy McCurdy and redis-py contributors
 
 ### Celery
-- **Version:** 5.6.2
+- **Version:** 5.6.3
 - **License:** BSD 3-Clause License
 - **Homepage:** https://github.com/celery/celery
 - **Copyright:** Copyright (c) 2009-2024 Ask Solem and contributors
@@ -190,13 +192,13 @@ This document contains the licenses of all third-party dependencies used in the 
 ## Visualization & Dashboard
 
 ### Plotly
-- **Version:** 6.5.2
+- **Version:** 6.7.0
 - **License:** MIT License
 - **Homepage:** https://github.com/plotly/plotly.py
 - **Copyright:** Copyright (c) 2016-2024 Plotly, Inc.
 
 ### Dash
-- **Version:** 3.4.0
+- **Version:** 4.1.0
 - **License:** MIT License
 - **Homepage:** https://github.com/plotly/dash
 - **Copyright:** Copyright (c) 2018-2024 Plotly, Inc.
@@ -212,7 +214,7 @@ This document contains the licenses of all third-party dependencies used in the 
 ## Testing
 
 ### Pytest
-- **Version:** 9.0.2
+- **Version:** 9.0.3
 - **License:** MIT License
 - **Homepage:** https://github.com/pytest-dev/pytest
 - **Copyright:** Copyright (c) 2004-2024 Holger Krekel and pytest-dev team
@@ -228,13 +230,13 @@ This document contains the licenses of all third-party dependencies used in the 
 ## Utilities
 
 ### Tenacity
-- **Version:** 9.1.2
+- **Version:** 9.1.4
 - **License:** Apache License 2.0
 - **Homepage:** https://github.com/jd/tenacity
 - **Copyright:** Copyright (c) 2016-2024 Julien Danjou and contributors
 
 ### Psutil
-- **Version:** 7.2.1
+- **Version:** 7.2.2
 - **License:** BSD 3-Clause License
 - **Homepage:** https://github.com/giampaolo/psutil
 - **Copyright:** Copyright (c) 2009-2024 Giampaolo Rodola
@@ -345,7 +347,7 @@ Your project uses a **Proprietary Source-Available License** which is compatible
 1. **MIT License** - Extremely permissive, allows use in proprietary software with only attribution required
 2. **BSD License** - Very permissive, allows use in proprietary software with attribution
 3. **Apache 2.0** - Permissive, allows use in proprietary software with attribution and patent grant
-4. **LGPLv3** (Psycopg2) - Allows linking with proprietary software as long as the LGPL library itself remains separate
+4. **LGPLv3** (Psycopg) - Allows linking with proprietary software as long as the LGPL library itself remains separate
 
 None of these licenses have "copyleft" requirements that would force your proprietary code to be open-sourced.
 
@@ -370,7 +372,6 @@ This license compatibility analysis is provided for informational purposes and d
 
 ---
 
-**Last Updated:** January 26, 2026  
 **Project:** TradeMeUp (ANPS - AI News Prediction System)  
 **Maintainer:** arn-c0de  
 **Contact:** arn-c0de@protonmail.com
