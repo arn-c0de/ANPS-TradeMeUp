@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from src.gui.utils.callbacks import safe_callback
 from src.gui.utils.icons import icon_text, strip_emoji
-from src.gui.utils.ticks import require_active_tab, tab_tick
+from src.gui.utils.ticks import live_callback, require_active_tab, tab_tick
 from src.models.analysis import (
     FactVerification,
     ImpactScore,
@@ -54,7 +54,7 @@ def create_layout():
             dbc.Col([
                 dbc.Card([
                     dbc.CardHeader(html.H5(icon_text("bot", "Agent Pipeline Status"))),
-                    dbc.CardBody(html.Div(id="agent-status"))
+                    dbc.CardBody(html.Div(id="agent-status", className="load-area"))
                 ])
             ], width=12)
         ], className="mb-3"),
@@ -62,17 +62,17 @@ def create_layout():
         # Row 2 — DB stats + pipeline stats
         dbc.Row([
             dbc.Col([
-                dbc.Card([
+                dbc.Card(className="h-100", children=[
                     dbc.CardHeader(html.H5(icon_text("chart-column", "Database Statistics"))),
-                    dbc.CardBody(html.Div(id="db-statistics"))
+                    dbc.CardBody(html.Div(id="db-statistics", className="load-area"))
                 ])
-            ], width=6),
+            ], lg=6),
             dbc.Col([
-                dbc.Card([
+                dbc.Card(className="h-100", children=[
                     dbc.CardHeader(html.H5(icon_text("zap", "Processing Pipeline"))),
-                    dbc.CardBody(html.Div(id="pipeline-stats"))
+                    dbc.CardBody(html.Div(id="pipeline-stats", className="load-area"))
                 ])
-            ], width=6)
+            ], lg=6)
         ], className="mb-3"),
 
         # Row 3 — Server Log Viewer
@@ -80,32 +80,17 @@ def create_layout():
             dbc.Col([
                 dbc.Card([
                     dbc.CardHeader([
-                        dbc.Row([
-                            dbc.Col(html.H5(icon_text("server", "Server Logs"), className="mb-0"), width="auto"),
-                            dbc.Col([
-                                dbc.Switch(
-                                    id="logs-live-toggle",
-                                    label="Live tail",
-                                    value=False,
-                                    className="mb-0 ms-3",
-                                )
-                            ], width="auto", className="d-flex align-items-center"),
-                            dbc.Col(
-                                dbc.Button(icon_text("refresh-cw", "Refresh"), id="logs-refresh-btn",
-                                           size="sm", color="secondary", outline=True),
-                                width="auto", className="ms-auto"
-                            ),
-                            dbc.Col(
-                                dbc.Button(icon_text("download", "Export"), id="logs-export-btn",
-                                           size="sm", color="info", outline=True),
-                                width="auto"
-                            ),
-                            dbc.Col(
-                                dbc.Button(icon_text("trash-2", "Clear"), id="logs-clear-btn",
-                                           size="sm", color="danger", outline=True),
-                                width="auto"
-                            ),
-                        ], align="center", className="g-2")
+                        html.H5(icon_text("server", "Server Logs")),
+                        html.Div([
+                            html.Div(id="logs-count-badge"),
+                            dbc.Switch(id="logs-live-toggle", label="Live tail", value=False, className="mb-0"),
+                            dbc.Button(icon_text("refresh-cw", "Refresh"), id="logs-refresh-btn",
+                                       size="sm", color="secondary", outline=True),
+                            dbc.Button(icon_text("download", "Export"), id="logs-export-btn",
+                                       size="sm", color="secondary", outline=True),
+                            dbc.Button(icon_text("trash-2", "Clear"), id="logs-clear-btn",
+                                       size="sm", color="danger", outline=True),
+                        ], className="card-tools"),
                     ]),
                     dbc.CardBody([
                         # Filter bar
@@ -125,7 +110,7 @@ def create_layout():
                                 dbc.Label("Level", className="small text-muted mb-1"),
                                 dcc.Dropdown(
                                     id="logs-level-filter",
-                                    options=[{"label": level, "value": level} for level in _LEVELS],
+                                    options=[{"label": level.capitalize(), "value": level} for level in _LEVELS],
                                     value="all",
                                     clearable=False,
                                 )
@@ -148,20 +133,18 @@ def create_layout():
                                     debounce=True,
                                     maxLength=200,
                                 )
-                            ], md=4),
-                            dbc.Col([
-                                html.Div(id="logs-count-badge", className="mt-4")
-                            ], md=2),
+                            ], md=6),
                         ], className="mb-3"),
 
                         # Log table
                         html.Div(
                             id="logs-table-container",
+                            className="load-area",
                             style={
                                 "maxHeight": "520px",
                                 "overflowY": "auto",
                                 "fontFamily": "monospace",
-                                "fontSize": "0.78rem",
+                                "fontSize": "0.74rem",
                             }
                         ),
                         html.Div(id="logs-action-status", className="mt-2"),
@@ -338,11 +321,11 @@ def get_pipeline_stats(engine):
         rate = (processed / total_news * 100) if total_news > 0 else 0
         return html.Div([
             html.Div([
-                html.H4(f"{rate:.1f}%", className="text-success"),
-                html.P("Processing Completion Rate", className="text-muted"),
-            ], className="text-center mb-3"),
+                html.Span("Articles analysed", className="text-muted small"),
+                html.Div(f"{rate:.1f}%", className="metric-value"),
+            ], className="mb-2"),
             dbc.Progress(value=rate, color="success", className="mb-2"),
-            html.Small(f"{processed:,} of {total_news:,} articles processed", className="text-muted"),
+            html.Small(f"{processed:,} of {total_news:,} articles", className="text-muted"),
         ])
     except Exception:
         return html.Div([
@@ -355,19 +338,22 @@ def get_pipeline_stats(engine):
 def register_callbacks(app):
 
     # ── existing callbacks ────────────────────────────────────────────────────
-    @app.callback(Output("agent-status", "children"),
-                  tab_tick("system"))
+    @live_callback(app, Output("agent-status", "children"),
+                  tab_tick("system"),
+                  prevent_initial_call=True)
     def _agent_status(n):
         return get_agent_status()
 
-    @app.callback(Output("db-statistics", "children"),
-                  tab_tick("system"))
+    @live_callback(app, Output("db-statistics", "children"),
+                  tab_tick("system"),
+                  prevent_initial_call=True)
     @safe_callback(default_return=html.Div("Unable to load statistics", className="text-warning"))
     def _db_stats(n):
         return get_db_statistics(_engine)
 
-    @app.callback(Output("pipeline-stats", "children"),
-                  tab_tick("system"))
+    @live_callback(app, Output("pipeline-stats", "children"),
+                  tab_tick("system"),
+                  prevent_initial_call=True)
     @safe_callback(default_return=html.Div("Unable to load pipeline statistics", className="text-warning"))
     def _pipeline_stats(n):
         return get_pipeline_stats(_engine)
@@ -393,7 +379,7 @@ def register_callbacks(app):
          Input("logs-search",        "value"),
          Input("logs-action-status", "children"),
          Input("tabs", "active_tab")],
-        prevent_initial_call=False,
+        prevent_initial_call=True,
     )
     def _refresh_logs(btn, live_n, source, level, count, search, _action, active_tab):
         require_active_tab(active_tab, "system")

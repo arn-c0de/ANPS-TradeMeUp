@@ -10,6 +10,7 @@ import dash_bootstrap_components as dbc
 from dash import Input, Output, State, html
 
 from src.gui.utils.icons import icon, icon_text
+from src.gui.utils.ticks import require_active_tab
 from src.gui.utils.triggers import parse_component_id
 
 
@@ -24,7 +25,7 @@ def page_controls(page: int, total: int, page_size: int,
                   id=info_id, className="text-muted small align-middle"),
         dbc.Button(["Next ", icon("chevron-right")], id=next_id, size="sm", color="secondary",
                    disabled=page >= total_pages - 1, className="ms-2"),
-    ], className="d-flex align-items-center mt-3")
+    ], className="d-flex align-items-center mt-2")
 
 
 def delete_modal(kind: str, title: str, extra_body: list | None = None) -> dbc.Modal:
@@ -76,10 +77,12 @@ def register_record_browser(
          Output(f"db-{kind}-page-controls", "children")],
         [Input(f"db-{kind}-page", "data"),
          Input(f"db-{kind}-delete-status", "children"),
-         Input("db-browse-subtabs", "active_tab")],
-        prevent_initial_call=False,
+         Input("db-browse-subtabs", "active_tab"),
+         Input("tabs", "active_tab")],
+        prevent_initial_call=True,
     )
-    def _render_table(page, _trigger, _active):
+    def _render_table(page, _trigger, _active, active_tab):
+        require_active_tab(active_tab, "databases")
         page = page or 0
         rows, total = fetch_page(page)
         if not rows:
@@ -97,7 +100,7 @@ def register_record_browser(
                     ]) for row in rows
                 ]),
             ], bordered=False, hover=True, responsive=True, size="sm",
-               className="text-light mt-2 small")
+               className="text-light small")
 
         controls = page_controls(
             page, total, page_size,

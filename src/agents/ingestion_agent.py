@@ -2,6 +2,7 @@
 import hashlib
 import json
 import logging
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -14,7 +15,7 @@ import httpx
 import requests
 from bs4 import BeautifulSoup
 from sqlalchemy import or_, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from src.config.settings import VERSION
@@ -28,6 +29,7 @@ logger = logging.getLogger(__name__)
 MAX_PARALLEL_HOSTS = 6
 MAX_FEED_BYTES = 4 * 1024 * 1024
 MAX_FEED_REDIRECTS = 3
+ARTICLE_LOOKUP_BATCH_SIZE = 500
 FEED_TIMEOUT_SECONDS = 15
 USER_AGENT = f"ANPS-TradeMeUp/{VERSION} (Educational Research)"
 
@@ -259,7 +261,9 @@ class IngestionAgent:
             content_hash = self._calculate_content_hash(article.full_text)
 
             # Create database object
+            news_id = uuid.uuid4()
             raw_news = RawNews(
+                news_id=news_id,
                 source=article.source,
                 source_url=article.metadata.get('feed_url') if article.metadata else None,
                 title=article.title,
@@ -276,10 +280,9 @@ class IngestionAgent:
             # Save to database
             self.db.add(raw_news)
             self.db.commit()
-            self.db.refresh(raw_news)
 
-            logger.info(f"Saved article: {raw_news.news_id} - {article.title[:50]}")
-            return str(raw_news.news_id)
+            logger.info(f"Saved article: {news_id} - {article.title[:50]}")
+            return str(news_id)
 
         except IntegrityError:
             self.db.rollback()
@@ -292,35 +295,41 @@ class IngestionAgent:
             logger.error(f"Error saving article: {e}")
             return None
 
-    def _save_articles(self, articles: list[NewsArticle]) -> int:
-        """Save articles and return how many were new.
+    def _save_articles(self, articles: list[NewsArticle], limit: int | None = None) -> int:
+        """Filter existing articles in bounded queries and count successful inserts."""
+        saved = 0
+        for offset in range(0, len(articles), ARTICLE_LOOKUP_BATCH_SIZE):
+            if limit is not None and saved >= limit:
+                break
+            batch = articles[offset:offset + ARTICLE_LOOKUP_BATCH_SIZE]
+            candidates = [(article, self._calculate_content_hash(article.full_text)) for article in batch]
+            known_urls, known_hashes = set(), set()
+            try:
+                for url, content_hash in self.db.execute(select(RawNews.url, RawNews.content_hash).where(
+                    or_(
+                        RawNews.url.in_({article.url for article in batch}),
+                        RawNews.content_hash.in_({content_hash for _, content_hash in candidates}),
+                    )
+                )):
+                    known_urls.add(url)
+                    known_hashes.add(content_hash)
+            except SQLAlchemyError as exc:
+                self.db.rollback()
+                if saved == 0:
+                    raise
+                logger.error("Article lookup failed after %d inserts (%s)", saved, type(exc).__name__)
+                break
 
-        Feeds mostly repeat what is already stored. Those articles are filtered
-        out with one query; attempting the insert cost a failed transaction each.
-        """
-        if not articles:
-            return 0
-
-        hashes = {self._calculate_content_hash(article.full_text) for article in articles}
-        known_urls, known_hashes = set(), set()
-        for url, content_hash in self.db.execute(select(RawNews.url, RawNews.content_hash).where(
-            or_(
-                RawNews.url.in_({article.url for article in articles}),
-                RawNews.content_hash.in_(hashes),
-            )
-        )):
-            known_urls.add(url)
-            known_hashes.add(content_hash)
-
-        fresh = [
-            article for article in articles
-            if article.url not in known_urls
-            and self._calculate_content_hash(article.full_text) not in known_hashes
-        ]
-        if len(fresh) < len(articles):
-            logger.info(f"Skipped {len(articles) - len(fresh)} articles already in DB")
-        # _save_article still handles duplicates within this batch
-        return sum(1 for article in fresh if self._save_article(article))
+            for article, content_hash in candidates:
+                if article.url in known_urls or content_hash in known_hashes:
+                    continue
+                if self._save_article(article):
+                    saved += 1
+                    known_urls.add(article.url)
+                    known_hashes.add(content_hash)
+                    if limit is not None and saved >= limit:
+                        return saved
+        return saved
 
     def _fetch_feeds(self, feeds: list[dict]) -> list[list[NewsArticle]]:
         """Download feeds concurrently; results are in the order of ``feeds``.
@@ -364,7 +373,7 @@ class IngestionAgent:
             # Save articles
             saved_count = self._save_articles(articles)
 
-            results[source_name] = saved_count
+            results[source_name] = results.get(source_name, 0) + saved_count
             logger.info(f"{source_name}: {saved_count} new articles saved (from {len(articles)} fetched)")
 
         total_new = sum(results.values())
@@ -440,6 +449,8 @@ class IngestionAgent:
 
     def process_batch(self, limit: int = 50) -> dict:
         """Process batch of RSS feeds and save articles."""
+        if limit <= 0:
+            return {'success': True, 'articles_saved': 0, 'feeds_processed': 0}
         total_saved = 0
         feeds_processed = 0
 
@@ -449,7 +460,7 @@ class IngestionAgent:
                     feed_config['url'],
                     feed_config['name']
                 )
-                saved = self._save_articles(articles)
+                saved = self._save_articles(articles, limit=limit - total_saved)
                 total_saved += saved
                 feeds_processed += 1
 
@@ -459,8 +470,8 @@ class IngestionAgent:
                 sleep(self.rate_limit_delay)
 
             except Exception as e:
-                logger.error(f"Error processing feed {feed_config['name']}: {e}")
-                continue
+                self.db.rollback()
+                logger.error("Error processing feed %s (%s)", feed_config['name'], type(e).__name__)
 
         return {
             'success': feeds_processed > 0 or not self.RSS_FEEDS,

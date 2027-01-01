@@ -66,6 +66,7 @@ def create_layout():
             dbc.Row([
                 dbc.Col([
                     dbc.Card([
+                        dbc.CardHeader(html.H5(icon_text("target", "Active Predictions"))),
                         dbc.CardBody([
                             dbc.Row([
                                 dbc.Col([
@@ -121,20 +122,14 @@ def create_layout():
                                     )
                                 ], width=2)
                             ])
-                        ])
-                    ])
-                ], width=12)
-            ], className="mb-3"),
-            dbc.Row([
-                dbc.Col([
-                    dbc.Card([
-                        dbc.CardHeader(html.H5(icon_text("target", "Active Predictions"))),
+                        ], className="filter-bar"),
                         dbc.CardBody([
                             html.Div(
                                 id="predictions-table",
-                                style={"maxHeight": "800px", "overflowY": "auto"}
+                                className="load-area",
+                                style={"maxHeight": "calc(100vh - 225px)", "minHeight": "320px", "overflow": "auto"}
                             )
-                        ])
+                        ], className="py-1")
                     ])
                 ], width=12)
             ]),
@@ -357,28 +352,29 @@ def get_predictions_table(engine, entity_filter=None, date_range=None, min_confi
                     row_class = "refreshing-row"  # CSS class to disable hover
 
                 rows.append(html.Tr([
-                    html.Td(pred.created_at.strftime("%Y-%m-%d %H:%M") if pred.created_at else "N/A"),
-                    html.Td(entity.entity_name if entity else "Unknown", className="text-primary"),
+                    html.Td(pred.created_at.strftime("%Y-%m-%d %H:%M") if pred.created_at else "N/A",
+                            className="text-muted text-nowrap"),
+                    html.Td(entity.entity_name if entity else "Unknown", className="cell-name"),
                     html.Td([direction_icon(direction), " ", direction.upper()], className="text-nowrap"),
-                    html.Td(f"{pred.confidence:.2%}" if pred.confidence else "N/A", className=conf_color),
+                    html.Td(f"{pred.confidence:.1%}" if pred.confidence else "N/A", className=conf_color),
                     decision_display,
                     risk_display,
                     perf_display,  # Live Return
                     result_display,  # Strategy Result
                     return_24h_display,  # 24h Return
                     html.Td(pred.horizon if pred.horizon else "N/A"),
-                    html.Td([
+                    html.Td(html.Div([
                         dbc.Button(
                             icon("loader-circle", "icon-spin") if is_refreshing else icon("refresh-cw"),
                             id={"type": "pred-refresh-btn", "index": str(pred.prediction_id)},
-                            size="sm", color="success", outline=True, className="me-1 touch-button",
+                            size="sm", color="success", outline=True, className="touch-button",
                             title="Refreshing..." if is_refreshing else "Load & Save Performance",
                             disabled=is_refreshing
                         ),
-                        dbc.Button("Details",
+                        dbc.Button(icon("eye"), title="Details",
                                    id={"type": "pred-detail-btn", "index": str(pred.prediction_id)},
                                    size="sm", color="info", outline=True, className="touch-button")
-                    ], style={"whiteSpace": "nowrap", "position": "relative"})
+                    ], className="table-actions"))
                 ], style=row_style, className=row_class if row_class else None))
 
             return dbc.Table([
@@ -388,15 +384,15 @@ def get_predictions_table(engine, entity_filter=None, date_range=None, min_confi
                     html.Th("Direction"),
                     html.Th("Confidence"),
                     html.Th("Decision", title="Simulation decision"),
-                    html.Th("Risk", title="Composite risk score (0-1)"),
+                    html.Th("Risk", title="Composite risk score (0-1)", className="text-center"),
                     html.Th("Performance", title="Use the refresh button to load live data"),
-                    html.Th("Result", title="Strategy outcome"),
-                    html.Th("24h", title="24h performance"),
+                    html.Th("Result", title="Strategy outcome", className="text-center"),
+                    html.Th("24h", title="24h performance", className="text-center"),
                     html.Th("Horizon"),
                     html.Th("Actions")
                 ])),
                 html.Tbody(rows)
-            ], bordered=True, hover=False, striped=True, className="table-dark predictions-table-no-hover")
+            ], hover=True)
     except Exception as e:
         return dbc.Alert(
             icon_text("triangle-alert", f"Unable to load predictions: {str(e)}"),
@@ -429,7 +425,8 @@ def register_callbacks(app):
 
     @app.callback(
         Output("pred-entity-filter", "options"),
-        tab_tick("predictions")
+        tab_tick("predictions"),
+        prevent_initial_call=True,
     )
     @safe_callback(default_return=[])
     def update_entity_filter_options(n):
@@ -446,7 +443,8 @@ def register_callbacks(app):
          Input("pred-confidence-filter", "value"),
          Input("refresh-loading-state", "data"),
          Input("simulation-sync-trigger", "data"),  # Triggered when simulations update
-         Input("tabs", "active_tab")]
+         Input("tabs", "active_tab")],
+        prevent_initial_call=True,
     )
     def update_predictions_table(entities, start_date, end_date, horizon, surprise_filter, min_conf, loading_state, sim_sync, active_tab):
         """Update predictions table with filters (removed interval for performance)"""

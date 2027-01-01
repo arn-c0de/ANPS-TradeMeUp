@@ -26,6 +26,7 @@ x-app-env: &app-env
   ENABLE_META_STRATEGY: ${ENABLE_META_STRATEGY:-true}
   ENABLE_SCENARIOS: ${ENABLE_SCENARIOS:-true}
   MIN_PREDICTION_IMPACT_THRESHOLD: ${MIN_PREDICTION_IMPACT_THRESHOLD:-0.4}
+  PIPELINE_INTERVAL_MINUTES: ${PIPELINE_INTERVAL_MINUTES:-5}
 
 x-provider-keys: &provider-keys
   OPENAI_API_KEY: ${OPENAI_API_KEY:-}
@@ -145,6 +146,7 @@ services:
 
   worker:
     <<: *app-common
+    restart: on-failure
     environment:
       <<: [*app-env, *provider-keys]
     container_name: trademeup_worker

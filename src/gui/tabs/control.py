@@ -20,7 +20,7 @@ from dash import Input, Output, State, dcc, html
 from sqlalchemy import select
 
 from src.gui.utils.icons import icon_text
-from src.gui.utils.ticks import tab_tick
+from src.gui.utils.ticks import live_callback, tab_tick
 from src.models.database import SessionLocal
 from src.models.system_logs import SystemLog
 from src.utils.activity_logger import activity_logger
@@ -392,11 +392,11 @@ def create_layout():
                         id="pipeline-log",
                         value="Waiting for pipeline execution...\n",
                         className="log-view",
-                        style={"width": "100%", "height": "340px"},
+                        style={"width": "100%", "minHeight": "340px"},
                         readOnly=True,
                     )),
                 ], className="mb-3"),
-            ], lg=5),
+            ], lg=5, className="fill-col"),
         ]),
 
         # Recent Executions
@@ -405,7 +405,7 @@ def create_layout():
                 dbc.Card([
                     dbc.CardHeader(html.H6(icon_text("history", "Recent Executions"))),
                     dbc.CardBody([
-                        html.Div(id="recent-executions")
+                        html.Div(id="recent-executions", className="load-area")
                     ])
                 ])
             ], width=12)
@@ -818,9 +818,11 @@ def register_callbacks(app):
             heading="Selective Backfill started", details=f"Batch: {batch_size}\n" + phases + _LOG_RULE, started="Selective backfill started",
         )
 
-    @app.callback(
+    @live_callback(
+        app,
         Output("recent-executions", "children"),
         tab_tick("control"),
+        prevent_initial_call=True,
     )
     def update_recent_executions_cb(n):
         return get_recent_executions()

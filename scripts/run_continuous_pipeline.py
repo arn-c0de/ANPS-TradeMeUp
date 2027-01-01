@@ -22,6 +22,7 @@ from pathlib import Path
 
 import psutil
 from sqlalchemy import func, select
+from sqlalchemy.engine import Connection
 
 # Add project root to path
 project_root = Path(__file__).parent.parent
@@ -54,6 +55,12 @@ from src.models.raw_news import RawNews
 from src.models.system_logs import SystemLog
 from src.services.llm_service import llm_service
 from src.utils.activity_logger import activity_logger
+from src.utils.pipeline_lock import (
+    PipelineLock,
+    PipelineLockLostError,
+    try_pipeline_lock,
+    verify_pipeline_lock,
+)
 from src.utils.script_logging import configure_script_logging
 
 configure_script_logging()
@@ -259,10 +266,7 @@ class ContinuousPipeline:
 
     def _signal_handler(self, signum, frame):
         """Handle shutdown signals gracefully"""
-        logger.info(f"Received signal {signum}, initiating graceful shutdown...")
-        activity_logger.log_activity(f"Shutdown signal received: {signum}", "WARNING")
-        # Only flag the request: closing the session here would pull it out from
-        # under the phase this signal interrupted.
+        # The signal can interrupt an active database call or a log write.
         self._stop_requested = True
         self.running = False
 
@@ -326,12 +330,10 @@ class ContinuousPipeline:
     def _check_for_external_stop(self):
         """Stop the worker when the GUI sends a shared stop request."""
         if self._stop_requested:
-            self.stop()
             raise KeyboardInterrupt
         if self._stop_requested_via_db():
             logger.info("External stop request detected from GUI control.")
             activity_logger.log_activity("Continuous Pipeline stop request acknowledged", "INFO")
-            self.stop()
             raise KeyboardInterrupt
 
     def _sleep_with_stop_check(self, seconds: int):
@@ -346,6 +348,18 @@ class ContinuousPipeline:
 
     def run(self):
         """Run the pipeline continuously with performance monitoring"""
+        with try_pipeline_lock(PipelineLock.CONTINUOUS) as singleton:
+            if singleton is None:
+                logger.info("A continuous worker is already running on this database.")
+                return
+            try:
+                self._run_loop(singleton)
+            except KeyboardInterrupt:
+                logger.info("Stop requested. Shutting down the continuous pipeline.")
+            finally:
+                self.stop()
+
+    def _run_loop(self, singleton: Connection):
         self.running = True
         self.started_at_utc = datetime.now(UTC)
         activity_logger.log_activity("Continuous Pipeline Mode STARTED", "SUCCESS")
@@ -356,7 +370,40 @@ class ContinuousPipeline:
         while self.running:
             try:
                 self._check_for_external_stop()
-                iteration += 1
+                verify_pipeline_lock(singleton)
+                with try_pipeline_lock(PipelineLock.WORK) as work:
+                    if work is not None:
+                        iteration += 1
+                        pending = self._run_locked_iteration(iteration, singleton, work)
+
+                if work is None:
+                    logger.info("A manual pipeline job is active. Waiting to run the next iteration.")
+                    self._sleep_with_stop_check(min(self.check_interval, 10))
+                elif self._backlog_is_shrinking(pending):
+                    breakdown = ", ".join(f"{stage}:{count}" for stage, count in pending.items())
+                    logger.info(f"Found {sum(pending.values())} items pending ({breakdown})")
+                    self._sleep_with_stop_check(BACKLOG_PAUSE_SECONDS)
+                else:
+                    logger.info(f"Waiting {self.check_interval}s before the next iteration.")
+                    self._sleep_with_stop_check(self.check_interval)
+            except PipelineLockLostError:
+                raise
+            except Exception as e:
+                self.error_count += 1
+                self.consecutive_errors += 1
+                logger.error(f"Error in pipeline iteration #{iteration} (consecutive: {self.consecutive_errors}): {e}", exc_info=True)
+                activity_logger.log_activity(f"Pipeline error: {e!s}", "ERROR")
+
+                if self.consecutive_errors >= 5:
+                    backoff_time = 600
+                else:
+                    backoff_time = self.backoff_time * (2 ** (self.consecutive_errors - 1))
+                logger.warning(f"Backing off for {backoff_time}s before retry (consecutive errors: {self.consecutive_errors})")
+                self._sleep_with_stop_check(backoff_time)
+
+    def _run_locked_iteration(self, iteration: int, singleton: Connection, work: Connection) -> dict[str, int]:
+        with SessionLocal() as self.db:
+            try:
                 start_time = datetime.now()
 
                 # Check memory before iteration
@@ -374,36 +421,8 @@ class ContinuousPipeline:
                 # rather than inferred from the provider's monthly bill.
                 tokens_before = llm_service.get_usage()
 
-                # Create fresh database session with retry logic
-                max_retries = 3
-                for attempt in range(max_retries):
-                    try:
-                        self.db = SessionLocal()
-                        break
-                    except Exception:
-                        if attempt < max_retries - 1:
-                            wait_time = 2 ** attempt
-                            logger.warning(f"DB connection failed (attempt {attempt+1}/{max_retries}), retrying in {wait_time}s...")
-                            time.sleep(wait_time)
-                        else:
-                            raise
-
-                # Verify DB session was created successfully
-                if self.db is None:
-                    raise RuntimeError("Database session is None - failed to create connection")
-
-                # Run all pipeline phases
-                self._run_pipeline_iteration()
+                self._run_pipeline_iteration(singleton, work)
                 self._check_for_external_stop()
-
-                # Close database session safely
-                if self.db:
-                    try:
-                        self.db.close()
-                    except Exception as e:
-                        logger.error(f"Error closing DB session: {e}")
-                    finally:
-                        self.db = None
 
                 # Track performance metrics
                 duration = (datetime.now() - start_time).total_seconds()
@@ -437,59 +456,9 @@ class ContinuousPipeline:
                 # Adjust batch sizes based on performance
                 self._adjust_batch_sizes(duration)
 
-                # If there's any unprocessed data, continue immediately.
-                # Otherwise wait for new data.
-                pending = self._count_pending_work()
-                total_pending = sum(pending.values())
-
-                if self._backlog_is_shrinking(pending):
-                    breakdown = ", ".join(f"{stage}:{count}" for stage, count in pending.items())
-                    logger.info(f"Found {total_pending} items pending ({breakdown})")
-                    logger.info("Continuing immediately to process backlog...")
-                    self._sleep_with_stop_check(BACKLOG_PAUSE_SECONDS)
-                else:
-                    logger.info(f"All articles fully processed, waiting {self.check_interval}s for new data...")
-                    self._sleep_with_stop_check(self.check_interval)
-
-            except KeyboardInterrupt:
-                logger.info("Stopping continuous pipeline (keyboard interrupt)")
-                self.running = False
-                break
-            except Exception as e:
-                self.error_count += 1
-                self.consecutive_errors += 1
-
-                logger.error(f"Error in pipeline iteration #{iteration} (consecutive: {self.consecutive_errors}): {e}", exc_info=True)
-                activity_logger.log_activity(f"Pipeline error: {e!s}", "ERROR")
-
-                # Close DB session if still open
-                if self.db:
-                    try:
-                        self.db.close()
-                    except Exception:
-                        pass
-                    finally:
-                        self.db = None
-
-                # Exponential backoff with max 5 minutes
-                backoff_time = min(self.backoff_time * (2 ** (self.consecutive_errors - 1)), 300)
-                logger.warning(f"Backing off for {backoff_time}s before retry (consecutive errors: {self.consecutive_errors})")
-
-                # If too many consecutive errors, increase check interval temporarily
-                if self.consecutive_errors >= 5:
-                    logger.error(f"Too many consecutive errors ({self.consecutive_errors}), increasing backoff significantly")
-                    backoff_time = 600  # 10 minutes
-
-                self._sleep_with_stop_check(backoff_time)
+                return self._count_pending_work()
             finally:
-                # Ensure DB session is always closed
-                if self.db:
-                    try:
-                        self.db.close()
-                    except Exception:
-                        pass
-                    finally:
-                        self.db = None
+                self.db = None
 
     def _backlog_is_shrinking(self, pending: dict[str, int]) -> bool:
         """Whether another iteration right away is likely to get work done.
@@ -665,7 +634,7 @@ class ContinuousPipeline:
             logger.info(f"{phase.name}: {result}")
         return result
 
-    def _run_pipeline_iteration(self):
+    def _run_pipeline_iteration(self, singleton: Connection, work: Connection):
         """Run one complete pipeline iteration with dynamic batch sizes
 
         Returns:
@@ -678,6 +647,8 @@ class ContinuousPipeline:
             new_articles = 0
 
             for phase in PHASES:
+                verify_pipeline_lock(singleton)
+                verify_pipeline_lock(work)
                 result = self._run_phase(phase)
 
                 # Ingestion reports {feed: count}; the caller wants the total.
@@ -757,17 +728,17 @@ Examples:
     )
 
     args = parser.parse_args()
+    if args.interval < 1:
+        parser.error("--interval must be at least 1")
+    if args.max_memory < 1:
+        parser.error("--max-memory must be at least 1")
 
     pipeline = ContinuousPipeline(
         check_interval=args.interval,
         max_memory_mb=args.max_memory
     )
 
-    try:
-        pipeline.run()
-    except KeyboardInterrupt:
-        pipeline.stop()
-        logger.info("Pipeline stopped by user")
+    pipeline.run()
 
 
 if __name__ == "__main__":

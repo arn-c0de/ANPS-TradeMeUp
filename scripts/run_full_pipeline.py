@@ -8,6 +8,8 @@ sys.path.insert(0, str(project_root))
 
 import logging
 
+from sqlalchemy.engine import Connection
+
 from src.agents import build_agent
 from src.agents.content_understanding_agent import ContentUnderstandingAgent
 from src.agents.data_quality_agent import DataQualityAgent
@@ -15,6 +17,7 @@ from src.agents.entity_mapping_agent import EntityMappingAgent
 from src.agents.ingestion_agent import IngestionAgent
 from src.config.settings import settings
 from src.models.database import SessionLocal
+from src.utils.pipeline_lock import exclusive_pipeline_work, verify_pipeline_lock
 from src.utils.script_logging import configure_script_logging
 
 configure_script_logging()
@@ -40,6 +43,11 @@ def _run_stage(step: str, label: str, agent, limit: int) -> dict:
 
 def main():
     """Run the complete MVP pipeline."""
+    with exclusive_pipeline_work() as work:
+        _run_pipeline(work)
+
+
+def _run_pipeline(work: Connection):
     logger.info("=" * 60)
     logger.info("TradeMeUp MVP Pipeline - Phase 1")
     logger.info("=" * 60)
@@ -64,17 +72,20 @@ def main():
             # ===== AGENTS 1.5, 2, 3 =====
             # build_agent passes the session only to agents that still take
             # one; these three open their own and reject a positional argument.
+            verify_pipeline_lock(work)
             qual_stats = _run_stage(
                 "2/4", "Agent 1.5: Data Quality",
                 build_agent(DataQualityAgent, db), QUALITY_BATCH,
             )
 
             logger.info(f"Using LLM provider: {settings.llm_provider}")
+            verify_pipeline_lock(work)
             cont_stats = _run_stage(
                 "3/4", "Agent 2: Content Understanding (NLP)",
                 build_agent(ContentUnderstandingAgent, db), LLM_BATCH,
             )
 
+            verify_pipeline_lock(work)
             ent_stats = _run_stage(
                 "4/4", "Agent 3: Entity Mapping",
                 build_agent(EntityMappingAgent, db), LLM_BATCH,

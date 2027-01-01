@@ -4,7 +4,11 @@ Every tab is mounted all the time, so a callback listening to the global
 interval runs for each tab - visible or not. Callbacks listen to their tab's
 tick instead, which only advances while that tab is on screen (and once more
 right when it is opened, so its content is never stale).
+
+Opening a tab is also what first loads it: callbacks of tabs other than the
+dashboard set ``prevent_initial_call=True``, or they delay the page load.
 """
+import functools
 import hashlib
 import json
 
@@ -16,12 +20,23 @@ LIVE_TABS = (
     "dashboard", "news", "predictions", "simulations", "statistics", "control", "system",
 )
 
+# Seconds between refreshes for tabs that need it less often than every interval.
+# Statistics runs a dozen aggregations over days of data on each refresh.
+_SLOW_TABS = {"statistics": 30}
+
+# Opening a tab always refreshes it. Half an interval of tolerance keeps timer
+# jitter from delaying a slow refresh by a whole interval.
 _ADVANCE_ACTIVE_TICK = f"""
 function(n_intervals, activeTab) {{
     const tabs = {list(LIVE_TABS)};
+    const slow = {json.dumps(_SLOW_TABS)};
+    const shown = window.tradeMeUpTick || {{}};
+    const now = Date.now();
+    const due = !document.hidden && (shown.tab !== activeTab
+        || now - shown.time >= (slow[activeTab] || 0) * 1000 - 2500);
+    if (due) {{ window.tradeMeUpTick = {{tab: activeTab, time: now}}; }}
     return tabs.map(function(tab) {{
-        return tab === activeTab && !document.hidden
-            ? Date.now() : window.dash_clientside.no_update;
+        return due && tab === activeTab ? now : window.dash_clientside.no_update;
     }});
 }}
 """
@@ -47,6 +62,9 @@ function(activeTab) {{
 }}
 """
 
+# First output of every live_callback, filled while the tabs register
+_live_components: set[str] = set()
+
 
 def _tick_id(tab_id: str) -> str:
     if tab_id not in LIVE_TABS:
@@ -58,7 +76,7 @@ def tick_stores() -> list:
     """Stores holding the ticks; part of the app layout."""
     return [
         *(dcc.Store(id=_tick_id(tab)) for tab in LIVE_TABS),
-        *(dcc.Store(id=_digest_id(table)) for table in _TICKING_TABLES),
+        *(dcc.Store(id=_digest_id(component)) for component in sorted(_live_components)),
     ]
 
 
@@ -82,14 +100,6 @@ def _digest_id(table_id: str) -> str:
     return f"digest-{table_id}"
 
 
-def digest_output(table_id: str) -> Output:
-    return Output(_digest_id(table_id), "data")
-
-
-def digest_state(table_id: str) -> State:
-    return State(_digest_id(table_id), "data")
-
-
 def send_if_changed(content, shown_digest: str | None) -> tuple:
     """Return ``(content, digest)``, or stop if the browser already shows this content."""
     encoded = json.dumps(content, cls=PlotlyJSONEncoder).encode()
@@ -99,6 +109,34 @@ def send_if_changed(content, shown_digest: str | None) -> tuple:
     return content, digest
 
 
+def live_callback(app, output, inputs, state=(), **kwargs):
+    """``app.callback`` for content that refreshes on a tick.
+
+    Content the browser already shows is not sent again. That saves the transfer
+    and the redraw, and keeps what the user did to it, such as a zoomed chart.
+    Nothing else may write these outputs, or the comparison goes wrong.
+    """
+    outputs = list(output) if isinstance(output, (list, tuple)) else [output]
+    inputs = list(inputs) if isinstance(inputs, (list, tuple)) else [inputs]
+    component = outputs[0].component_id
+    _live_components.add(component)
+
+    def decorator(func):
+        @functools.wraps(func)
+        def wrapper(*args):
+            *args, shown_digest = args
+            content, digest = send_if_changed(func(*args), shown_digest)
+            return (*content, digest) if len(outputs) > 1 else (content, digest)
+
+        app.callback(
+            [*outputs, Output(_digest_id(component), "data")], inputs,
+            [*state, State(_digest_id(component), "data")], **kwargs,
+        )(wrapper)
+        return func
+
+    return decorator
+
+
 def register_tick_callback(app) -> None:
     """Advance the visible tab's tick in the browser, without a server round trip."""
     app.clientside_callback(
@@ -106,7 +144,6 @@ def register_tick_callback(app) -> None:
         [Output(_tick_id(tab), "data") for tab in LIVE_TABS],
         Input("interval-component", "n_intervals"),
         Input("tabs", "active_tab"),
-        # All tabs still load once with the page; only refreshes are gated
         prevent_initial_call=True,
     )
     app.clientside_callback(

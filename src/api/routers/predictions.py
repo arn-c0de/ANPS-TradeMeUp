@@ -1,13 +1,15 @@
 """API endpoints for predictions."""
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import Float, case, cast, func, select
+from sqlalchemy import Numeric, case, cast, func, select
 from sqlalchemy.orm import Session
 
-from src.api.date_range import range_end, range_start
+from src.api.date_range import DateBound, range_bounds
+from src.api.parameters import DatabaseText
 from src.models.database import get_db
 from src.models.entities import Entity
 from src.models.predictions import Prediction
@@ -34,11 +36,11 @@ class PredictionResponse(BaseModel):
 
 @router.get("/", response_model=list[PredictionResponse])
 def list_predictions(
-    entity_id: str | None = Query(None, description="Filter by entity"),
+    entity_id: DatabaseText | None = Query(None, max_length=50, description="Filter by entity"),
     min_confidence: float = Query(0.0, ge=0.0, le=1.0, description="Minimum confidence"),
-    horizon: str | None = Query(None, description="Filter by horizon (1d, 5d, 20d)"),
-    start_date: date | datetime | None = Query(None, description="Start date"),
-    end_date: date | datetime | None = Query(None, description="End date (a plain date includes that day)"),
+    horizon: DatabaseText | None = Query(None, max_length=10, description="Filter by horizon (1d, 5d, 20d)"),
+    start_date: DateBound | None = Query(None, description="Start date"),
+    end_date: DateBound | None = Query(None, description="End date (a plain date includes that day)"),
     limit: int = Query(50, ge=1, le=200, description="Maximum results"),
     db: Session = Depends(get_db)
 ):
@@ -52,7 +54,12 @@ def list_predictions(
     - **end_date**: End date for filtering
     - **limit**: Maximum number of results
     """
-    stmt = select(Prediction)
+    start, end = range_bounds(start_date, end_date)
+    stmt = select(
+        Prediction.prediction_id, Prediction.entity_id, Entity.entity_name, Prediction.timestamp,
+        Prediction.horizon, Prediction.direction_probabilities, Prediction.expected_return,
+        Prediction.confidence, Prediction.model_version,
+    ).outerjoin(Entity, Prediction.entity_id == Entity.entity_id)
 
     # Apply filters
     if entity_id:
@@ -64,29 +71,21 @@ def list_predictions(
     if horizon:
         stmt = stmt.where(Prediction.horizon == horizon)
 
-    if start_date:
-        stmt = stmt.where(Prediction.timestamp >= range_start(start_date))
+    if start is not None:
+        stmt = stmt.where(Prediction.timestamp >= start)
 
-    if end_date:
-        stmt = stmt.where(Prediction.timestamp <= range_end(end_date))
+    if end is not None:
+        stmt = stmt.where(Prediction.timestamp <= end)
 
-    # Order by timestamp desc and limit
-    predictions = db.scalars(stmt.order_by(Prediction.timestamp.desc()).limit(limit)).all()
-
-    # Resolve entity names in one query. Looking each one up inside the loop
-    # issued up to `limit` extra round trips per request.
-    entity_ids = {pred.entity_id for pred in predictions}
-    entity_names = dict(
-        db.execute(
-            select(Entity.entity_id, Entity.entity_name).where(Entity.entity_id.in_(entity_ids))
-        ).all()
-    ) if entity_ids else {}
+    predictions = db.execute(
+        stmt.order_by(Prediction.timestamp.desc(), Prediction.prediction_id).limit(limit)
+    )
 
     return [
         PredictionResponse(
             prediction_id=str(pred.prediction_id),
             entity_id=pred.entity_id,
-            entity_name=entity_names.get(pred.entity_id),
+            entity_name=pred.entity_name,
             timestamp=pred.timestamp,
             horizon=pred.horizon,
             # ensure_dict: JSONB columns can come back as strings on rows
@@ -131,21 +130,27 @@ def get_prediction(
 @router.get("/statistics/summary")
 def get_statistics(db: Session = Depends(get_db)):
     """Get overall prediction statistics."""
-    total = db.scalar(select(func.count()).select_from(Prediction))
-
-    # Count bullish/bearish in the database. Ties resolve as in
-    # direction_from_probabilities: up, then down, then flat.
+    # Compare JSON numbers at PostgreSQL's native numeric precision. A large
+    # JSON number can exceed the range of a double precision cast.
+    missing = Decimal("-Infinity")
     up, down, flat = (
         case(
             (func.jsonb_typeof(Prediction.direction_probabilities[key]) == 'number',
-             cast(Prediction.direction_probabilities[key].astext, Float)),
-            else_=float('-inf'),
+             cast(Prediction.direction_probabilities[key].astext, Numeric)),
+            else_=missing,
         )
         for key in ('up', 'down', 'flat')
     )
-    bullish, bearish = db.execute(select(
-        func.count().filter(up > float('-inf'), up >= down, up >= flat),
+    yesterday = datetime.now(UTC) - timedelta(days=1)
+    confidence = Prediction.confidence
+    total, bullish, bearish, avg_confidence, recent = db.execute(select(
+        func.count(),
+        func.count().filter(up > missing, up >= down, up >= flat),
         func.count().filter(down > up, down >= flat),
+        func.avg(cast(confidence, Numeric)).filter(
+            confidence > float("-inf"), confidence < float("inf"),
+        ),
+        func.count().filter(Prediction.timestamp >= yesterday),
     )).one()
 
     # Rows carried over from the SQLite era hold the payload as a JSON string
@@ -155,15 +160,6 @@ def get_statistics(db: Session = Depends(get_db)):
         direction = direction_from_probabilities(raw_probabilities)
         bullish += direction == 'up'
         bearish += direction == 'down'
-
-    # Average confidence
-    avg_confidence = db.scalar(select(func.avg(Prediction.confidence)))
-
-    # Recent predictions (last 24h)
-    yesterday = datetime.now(UTC) - timedelta(days=1)
-    recent = db.scalar(
-        select(func.count()).select_from(Prediction).where(Prediction.timestamp >= yesterday)
-    )
 
     return {
         "total_predictions": total,

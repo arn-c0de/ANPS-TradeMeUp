@@ -293,8 +293,8 @@ def register_render_callbacks(app):
             return dbc.Alert("No active chart.", color="info", className="mt-3")
 
         # Only render the single active tab (in single mode)
-        height = 'calc(100vh - 180px)' if is_fullscreen else 'calc(100vh - 320px)'
-        final_style = {'display': 'block', 'height': height, 'minHeight': '600px'}
+        height = 'calc(100vh - 180px)' if is_fullscreen else 'calc(100vh - 185px)'
+        final_style = {'display': 'block', 'height': height, 'minHeight': '520px'}
 
         # Log performance metrics
         render_start = time.time()

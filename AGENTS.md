@@ -45,8 +45,11 @@ Kinds: `route`, `table`, `api`, `env`, `def`, `mod`, `id` (Dash component ids), 
 | Direction and expected return of a prediction | `src/utils/prediction_math.py` |
 | Id of a clicked Dash component | `parse_component_id()` in `src/gui/utils/triggers.py`; never `split(".")`, tickers such as `BRK.B` contain dots |
 | Parallel LLM calls in a batch | `map_llm_calls()` in `src/services/llm_service.py`; the call must not use a database session |
-| Figure styling, "no data" figures | `src/gui/utils/plot_theme.py` |
+| Figure styling, "no data" and loading figures | `src/gui/utils/plot_theme.py`; give every `dcc.Graph` a `figure`, otherwise it starts white |
+| Placeholder while a container loads | CSS class `load-area` on the empty container |
+| Filters inside a card, actions in its header | CSS classes `filter-bar`, `card-tools` |
 | Dropdown options, prices, time spans | `options.py`, `price_format.py`, `time_format.py` in `src/gui/utils/` |
+| Callback refreshing on a tab's tick | `live_callback` and `tab_tick` in `src/gui/utils/ticks.py`; sends only changed content |
 | Error handling of a callback | `safe_callback` in `src/gui/utils/callbacks.py` |
 | Icons (never emojis) | `icon()`, `icon_text()` in `src/gui/utils/icons.py`; SVGs in `src/gui/assets/icons.css` |
 | Key figure card, colors, spacing | `metric_card()` in `src/gui/components.py`; tokens in `src/gui/assets/theme_dark.css` |

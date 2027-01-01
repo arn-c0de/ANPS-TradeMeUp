@@ -22,6 +22,8 @@ import argparse
 import logging
 from datetime import datetime
 
+from sqlalchemy.engine import Connection
+
 from src.agents.content_understanding_agent import ContentUnderstandingAgent
 from src.agents.data_quality_agent import DataQualityAgent
 from src.agents.entity_mapping_agent import EntityMappingAgent
@@ -34,6 +36,7 @@ from src.agents.trading_simulation_agent import TradingSimulationAgent
 from src.config.settings import settings
 from src.models.database import SessionLocal
 from src.utils.activity_logger import activity_logger
+from src.utils.pipeline_lock import exclusive_pipeline_work, verify_pipeline_lock
 from src.utils.redact import redact_url
 from src.utils.script_logging import configure_script_logging
 
@@ -57,6 +60,11 @@ def main(limit: int | None = None):
     Args:
         limit: Articles per analysis phase. None keeps each phase's own default.
     """
+    with exclusive_pipeline_work() as work:
+        _run_pipeline(limit, work)
+
+
+def _run_pipeline(limit: int | None, work: Connection):
     start_time = datetime.now()
 
     activity_logger.log_pipeline_start("TradeMeUp MVP Pipeline")
@@ -94,6 +102,7 @@ def main(limit: int | None = None):
             activity_logger.log_agent_success("Ingestion Agent", ing_stats['total_articles'])
 
             # ===== PHASE 2: QUALITY ASSESSMENT =====
+            verify_pipeline_lock(work)
             activity_logger.log_phase(2, "Quality Assessment (Agent 1.5)")
             print_section("PHASE 2: Quality Assessment (Agent 1.5)")
 
@@ -107,6 +116,7 @@ def main(limit: int | None = None):
             activity_logger.log_agent_success("Data Quality Agent", quality_results.get('processed', 0))
 
             # ===== PHASE 3: CONTENT UNDERSTANDING =====
+            verify_pipeline_lock(work)
             activity_logger.log_phase(3, "Content Understanding (Agent 2 - NLP)")
             print_section("PHASE 3: Content Understanding (Agent 2 - NLP)")
 
@@ -123,6 +133,7 @@ def main(limit: int | None = None):
             activity_logger.log_agent_success("Content Understanding Agent", content_results.get('processed', 0))
 
             # ===== PHASE 4: ENTITY MAPPING =====
+            verify_pipeline_lock(work)
             activity_logger.log_phase(4, "Entity Mapping (Agent 3)")
             print_section("PHASE 4: Entity Mapping (Agent 3)")
 
@@ -136,6 +147,7 @@ def main(limit: int | None = None):
             activity_logger.log_agent_success("Entity Mapping Agent", entity_results.get('processed', 0))
 
             # ===== PHASE 5: MARKET REGIME DETECTION =====
+            verify_pipeline_lock(work)
             activity_logger.log_phase(5, "Market Regime Detection (Agent 5)")
             print_section("PHASE 5: Market Regime Detection (Agent 5)")
 
@@ -149,6 +161,7 @@ def main(limit: int | None = None):
             activity_logger.log_activity(f"Regime: {current_regime.regime}", "SUCCESS")
 
             # ===== PHASE 6: SURPRISE QUANTIFICATION =====
+            verify_pipeline_lock(work)
             activity_logger.log_phase(6, "Surprise Quantification (Agent 4.5)")
             print_section("PHASE 6: Surprise Quantification (Agent 4.5)")
 
@@ -162,6 +175,7 @@ def main(limit: int | None = None):
             activity_logger.log_agent_success("Surprise Quantification Agent", surprise_results.get('processed', 0))
 
             # ===== PHASE 7: IMPACT SCORING =====
+            verify_pipeline_lock(work)
             activity_logger.log_phase(7, "Impact Scoring (Agent 4)")
             print_section("PHASE 7: Impact Scoring (Agent 4)")
 
@@ -177,6 +191,7 @@ def main(limit: int | None = None):
             activity_logger.log_agent_success("Impact Scoring Agent", impact_results.get('processed', 0))
 
             # ===== PHASE 8: PREDICTION GENERATION =====
+            verify_pipeline_lock(work)
             activity_logger.log_phase(8, "Prediction Generation (Agent 6)")
             print_section("PHASE 8: Prediction Generation (Agent 6)")
 
@@ -206,6 +221,7 @@ def main(limit: int | None = None):
             logger.info(f"Horizon outcomes: {resolve_horizon_outcomes(db)}")
 
             # ===== PHASE 9: TRADING SIMULATION =====
+            verify_pipeline_lock(work)
             activity_logger.log_phase(9, "Trading Simulation (Agent 8.5)")
             print_section("PHASE 9: Trading Simulation (Agent 8.5)")
 

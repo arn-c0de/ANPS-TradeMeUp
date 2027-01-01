@@ -18,6 +18,7 @@ from src.models.entities import Entity
 from src.models.predictions import MarketData
 from src.models.raw_news import RawNews
 from src.models.system_logs import SystemLog
+from src.utils.cache import CACHE_DELETE_BATCH_SIZE, DatabaseCache
 from src.utils.db_log_handler import DBLogHandler
 from src.utils.file_tail import iter_lines_reversed, tail_lines
 
@@ -110,6 +111,47 @@ def test_known_articles_are_skipped_without_an_insert(monkeypatch):
         finally:
             db.execute(delete(RawNews).where(RawNews.url.like(f"http://test/{run}%")))
             db.commit()
+
+
+@pytest.mark.requires_database
+def test_ingestion_honors_the_remaining_limit_across_feeds(monkeypatch):
+    run = uuid.uuid4().hex
+    with SessionLocal() as db:
+        agent = IngestionAgent(db, rate_limit_delay=0)
+        agent.RSS_FEEDS = [{"name": name, "url": name} for name in ("first", "second", "third")]
+        first, second, third = [_article(f"{run}{index}") for index in range(3)]
+        replies = {"first": [first], "second": [first, second, third]}
+        monkeypatch.setattr(agent, "_parse_rss_feed", lambda url, _: replies[url])
+        monkeypatch.setattr("src.agents.ingestion_agent.ARTICLE_LOOKUP_BATCH_SIZE", 1)
+        try:
+            assert agent.process_batch(limit=0)["feeds_processed"] == 0
+            assert agent.process_batch(limit=2) == {
+                "success": True, "articles_saved": 2, "feeds_processed": 2,
+            }
+            stored = db.scalars(select(RawNews.title).where(RawNews.title.like(f"{run}%")))
+            assert set(stored) == {first.title, second.title}
+        finally:
+            db.execute(delete(RawNews).where(RawNews.url.like(f"http://test/{run}%")))
+            db.commit()
+
+
+def test_cache_pattern_deletion_uses_bounded_unlink_batches(monkeypatch):
+    deleted = []
+
+    def scan_iter(*, match, count):
+        assert match == "stats:*"
+        assert count == CACHE_DELETE_BATCH_SIZE
+        yield from (f"stats:{index}" for index in range(count + 1))
+
+    def unlink(*keys):
+        deleted.append(keys)
+        return len(keys)
+
+    cache = DatabaseCache(enabled=False)
+    monkeypatch.setattr(cache, "enabled", True)
+    monkeypatch.setattr(cache, "redis", SimpleNamespace(scan_iter=scan_iter, unlink=unlink))
+    cache.delete("stats:*")
+    assert [len(batch) for batch in deleted] == [CACHE_DELETE_BATCH_SIZE, 1]
 
 
 def test_feeds_keep_their_order_and_host_delay(monkeypatch):
@@ -323,3 +365,45 @@ def test_unchanged_table_is_not_sent_again():
     content, changed = send_if_changed(html.Div("b"), digest)
     assert content.children == "b"
     assert changed != digest
+
+
+def test_hidden_tabs_do_not_load_with_the_page():
+    """Opening a tab loads it, so a startup call only delays the first page view."""
+    from src.gui.app import app
+
+    hidden = {f"tick-{tab}" for tab in ("news", "predictions", "simulations", "statistics", "system")}
+    loaded_early = [
+        callback["output"] for callback in app._callback_list
+        if not callback["prevent_initial_call"]
+        and hidden & {item["id"] for item in callback["inputs"]}
+    ]
+    assert loaded_early == []
+
+
+def test_live_callback_keeps_arguments_and_skips_unchanged_content():
+    import dash
+    from dash import Input, Output, State, html
+
+    from src.gui.utils import ticks
+
+    registered = {}
+
+    class App:
+        def callback(self, outputs, inputs, state, **kwargs):
+            registered.update(outputs=outputs, state=state, kwargs=kwargs)
+            return lambda func: registered.update(func=func)
+
+    @ticks.live_callback(App(), [Output("live-test", "children"), Output("other", "data")],
+                         Input("i", "value"), [State("s", "value")], prevent_initial_call=True)
+    def update(value, state):
+        return html.Div(value), state
+
+    ticks._live_components.discard("live-test")
+    *content, digest = registered["func"]("a", 1, None)
+    assert content[0].children == "a"
+    assert content[1] == 1
+    assert len(registered["outputs"]) == 3
+    assert registered["kwargs"] == {"prevent_initial_call": True}
+    with pytest.raises(dash.exceptions.PreventUpdate):
+        registered["func"]("a", 1, digest)
+    assert registered["func"]("a", 2, digest)[1] == 2

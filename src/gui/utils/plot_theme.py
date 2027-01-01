@@ -3,6 +3,8 @@ import plotly.graph_objects as go
 
 # Same values as the tokens in assets/theme_dark.css
 ACCENT = "#5b9bff"
+UP = "#35c48a"
+DOWN = "#f26d78"
 
 DARK_THEME = {
     "template": "plotly_dark",
@@ -19,6 +21,11 @@ def apply_dark_theme(fig: go.Figure, **layout) -> go.Figure:
     fig.update_layout(**{**DARK_THEME, **layout})
     return fig.update_xaxes(gridcolor="#232c3b", zerolinecolor="#344055").update_yaxes(
         gridcolor="#232c3b", zerolinecolor="#344055")
+
+
+def loading_figure() -> go.Figure:
+    """Placeholder until the first callback; without one Plotly draws white axes."""
+    return message_figure("Loading...", color=DARK_THEME["font"]["color"], size=12)
 
 
 def message_figure(text: str, *, color: str = "gray", size: int = 14,

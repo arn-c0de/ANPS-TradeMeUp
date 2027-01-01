@@ -43,7 +43,24 @@ All notable changes to this project will be documented in this file.
   count 5 and 20 trading sessions as 7 and 28 days
 - One simulation without cost data no longer hides the whole simulations table
 
+### Changed (dashboard layout)
+- Filters sit in the card of the table they belong to, and related cards share a
+  row and a height
+- The news feed is grouped by day with one line per article, the agent tests by
+  tier with one line per agent
+- Settings are one line per option; deleting data has its own danger zone
+- Panels show a placeholder while they load. Charts no longer start as white areas
+- The price chart uses the full height of the window and the colors of the theme
+- Row actions are icon buttons, and chart tools appear when pointing at a chart
+- New README screenshots with demo data
+
 ### Performance
+- Refreshing tabs only send and redraw what changed (`live_callback`), so charts
+  also keep their zoom between refreshes
+- The statistics tab refreshes every 30 seconds instead of every 5; filters and
+  opening the tab still apply at once
+- The dashboard starts faster: hidden tabs load when they are opened, no longer
+  together with the page
 - The browser no longer works at full load while the dashboard is open. The
   prediction, simulation, news and log tables are only mounted while their tab is
   open, and the news and simulation tables are only sent again when they changed
@@ -79,6 +96,11 @@ All notable changes to this project will be documented in this file.
   queries
 - Quality assessment detects the language once per article instead of twice
 - Market regime detection uses the shared market data cache
+- Fact verification only checks articles whose impact score reaches
+  `MIN_PREDICTION_IMPACT_THRESHOLD`, as no other article leads to a prediction. Its
+  answers are shorter, and content analysis no longer asks for the unused
+  sentiment aspects
+- Docker Compose passes `PIPELINE_INTERVAL_MINUTES` on to the containers
 - Calibration, model weights, performance monitoring and A/B tests read the few
   columns they score in one query. Before, they loaded whole rows and passed every
   id back, which fails beyond 65535 predictions

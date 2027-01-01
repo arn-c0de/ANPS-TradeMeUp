@@ -14,14 +14,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from src.gui.utils.icons import icon, icon_text
 from src.gui.utils.options import HORIZON_FILTER_OPTIONS
-from src.gui.utils.ticks import (
-    active_tab_state,
-    digest_output,
-    digest_state,
-    require_active_tab,
-    send_if_changed,
-    tab_tick,
-)
+from src.gui.utils.ticks import active_tab_state, live_callback, require_active_tab, tab_tick
 from src.gui.utils.triggers import component_id_of, parse_component_id
 from src.models.database import engine as _engine
 from src.models.database import get_scoped_session
@@ -43,7 +36,7 @@ def create_layout():
         # Note: Shared stores are now in main app.py layout
 
         dbc.Container([
-            # Portfolio Settings Section (collapsible)
+            # Portfolio settings and new simulations (native <details>: instant, no JS)
             dbc.Row([
                 dbc.Col([
                     dbc.Card([
@@ -110,15 +103,7 @@ def create_layout():
                             ],
                             className="create-sim-details",
                             open=False
-                        )
-                    ])
-                ], width=12)
-            ], className="mb-3"),
-
-            # Create New Simulations Section (native <details> – instant expand/collapse, no JS)
-            dbc.Row([
-                dbc.Col([
-                    dbc.Card([
+                        ),
                         html.Details(
                             [
                                 html.Summary(
@@ -215,10 +200,29 @@ def create_layout():
                 ], width=12)
             ], className="mb-3"),
 
-            # Filter Simulations Section
+            # Filters and table
             dbc.Row([
                 dbc.Col([
                     dbc.Card([
+                        dbc.CardHeader([
+                            html.H5(icon_text("flask-conical", "Trading Simulations")),
+                            html.Div([
+                                dbc.Button(
+                                    icon_text("refresh-cw", "Resimulate All"),
+                                    id="btn-resimulate-all-simulations",
+                                    color="primary", outline=True,
+                                    size="sm",
+                                    title="Recalculate all existing simulations with latest market data"
+                                ),
+                                dbc.Button(
+                                    icon_text("trash-2", "Clear All"),
+                                    id="btn-clear-all-simulations",
+                                    color="danger", outline=True,
+                                    size="sm",
+                                    title="Delete all simulations from database"
+                                ),
+                            ], className="card-tools"),
+                        ]),
                         dbc.CardBody([
                             dbc.Row([
                                 dbc.Col([
@@ -271,46 +275,15 @@ def create_layout():
 
                                     )
                                 ], width=3)
-                            ], className="g-2")
-                        ], className="py-2")
-                    ])
-                ], width=12)
-            ], className="mb-3"),
-
-            # Simulations Table Section
-            dbc.Row([
-                dbc.Col([
-                    dbc.Card([
-                        dbc.CardHeader([
-                            dbc.Row([
-                                dbc.Col(html.H6(icon_text("flask-conical", "Trading Simulations")), className="d-flex align-items-center"),
-                                dbc.Col([
-                                    dbc.ButtonGroup([
-                                        dbc.Button(
-                                            icon_text("refresh-cw", "Resimulate All"),
-                                            id="btn-resimulate-all-simulations",
-                                            color="primary", outline=True,
-                                            size="sm",
-                                            className="me-1",
-                                            title="Recalculate all existing simulations with latest market data"
-                                        ),
-                                        dbc.Button(
-                                            icon_text("trash-2", "Clear All"),
-                                            id="btn-clear-all-simulations",
-                                            color="danger", outline=True,
-                                            size="sm",
-                                            title="Delete all simulations from database"
-                                        )
-                                    ], className="float-end")
-                                ], width="auto")
-                            ], className="g-0")
-                        ], className="py-1"),
+                            ])
+                        ], className="filter-bar"),
                         dbc.CardBody([
                             html.Div(
                                 id="simulation-table",
-                                style={"maxHeight": "800px", "overflowY": "auto"}
+                                className="load-area",
+                                style={"maxHeight": "calc(100vh - 225px)", "minHeight": "320px", "overflow": "auto"}
                             )
-                        ])
+                        ], className="py-1")
                     ])
                 ], width=12)
             ]),
@@ -505,13 +478,15 @@ def get_simulation_table(engine, entity_filter=None, date_range=None, decision_f
                     tp_tooltip = f"Take Profit Price: ${sim.take_profit_price:.4f}" if sim.take_profit_price < 1 else f"Take Profit Price: ${sim.take_profit_price:,.2f}"
 
                 rows.append(html.Tr([
-                    html.Td(sim.created_at.strftime("%Y-%m-%d %H:%M") if sim.created_at else "N/A"),
+                    html.Td(sim.created_at.strftime("%m-%d %H:%M") if sim.created_at else "N/A",
+                            title=sim.created_at.strftime("%Y-%m-%d %H:%M:%S") if sim.created_at else None,
+                            className="text-muted text-nowrap"),
                     html.Td([
                         entity.entity_name if entity else sim.entity_id,
                         dbc.Badge(icon("gem"), color="warning", className="ms-1", title=f"Ultra-Penny Stock ({shares_multiplier:.0f}x shares, {cost_method.replace('_', ' ')})") if is_ultra_penny else (
                             dbc.Badge(icon("gem"), color="info", className="ms-1", title=f"Penny Stock ({cost_method.replace('_', ' ')})") if is_penny_stock else ""
                         )
-                    ], className="text-primary"),
+                    ], className="cell-name"),
                     html.Td(sim.horizon or "N/A"),
                     html.Td(dbc.Badge(decision.upper(), color=decision_color, className="px-2")),
                     html.Td(f"{risk_score:.2f}" if risk_score is not None else "—",
@@ -558,13 +533,13 @@ def get_simulation_table(engine, entity_filter=None, date_range=None, decision_f
                         title=investment_tooltip
                     ),
                     html.Td([
-                        dbc.ButtonGroup([
+                        html.Div([
                             dbc.Button(
-                                icon("chart-column"),
+                                icon("eye"),
                                 id={"type": "sim-detail-btn", "index": str(sim.prediction_id)},
                                 color="primary", outline=True,
                                 size="sm",
-                                className="me-1 touch-button",
+                                className="touch-button",
                                 title="View prediction details"
                             ),
                             dbc.Button(
@@ -572,7 +547,6 @@ def get_simulation_table(engine, entity_filter=None, date_range=None, decision_f
                                 id={"type": "refresh-sim", "index": str(sim.simulation_id)},
                                 color="info", outline=True,
                                 size="sm",
-                                className="me-1",
                                 title="Refresh simulation"
                             ),
                             dbc.Button(
@@ -582,7 +556,7 @@ def get_simulation_table(engine, entity_filter=None, date_range=None, decision_f
                                 size="sm",
                                 title="Delete simulation"
                             )
-                        ], size="sm")
+                        ], className="table-actions")
                     ], className="text-center")
                 ]))
 
@@ -592,20 +566,20 @@ def get_simulation_table(engine, entity_filter=None, date_range=None, decision_f
                     html.Th("Entity"),
                     html.Th("Horizon"),
                     html.Th("Decision"),
-                    html.Th("Risk", title="Composite risk score (0-1)"),
+                    html.Th("Risk", className="text-center", title="Composite risk score (0-1)"),
                     html.Th("Expected", title="Expected return %"),
                     html.Th("Actual", title="Actual return %"),
-                    html.Th("Δ (E-R)", title="Expected - Actual divergence"),
-                    html.Th("Cost (bps)", title="Total transaction costs (hover for breakdown)"),
-                    html.Th("Position %", title="Position size as % of portfolio"),
-                    html.Th("Stop Loss", title="Stop loss distance from entry (hover for price)"),
-                    html.Th("Take Profit", title="Take profit target (hover for price)"),
-                    html.Th("R:R", title="Risk/Reward ratio"),
-                    html.Th("Recommended", title="Recommended investment size (risk-adjusted)"),
+                    html.Th("Diff", title="Expected - Actual divergence"),
+                    html.Th("Cost", className="text-center", title="Total transaction costs in basis points (hover for breakdown)"),
+                    html.Th("Size", className="text-center", title="Position size as % of portfolio"),
+                    html.Th("Stop Loss", className="text-center", title="Stop loss distance from entry (hover for price)"),
+                    html.Th("Take Profit", className="text-center", title="Take profit target (hover for price)"),
+                    html.Th("R:R", className="text-center", title="Risk/Reward ratio"),
+                    html.Th("Invest", className="text-end", title="Recommended investment size (risk-adjusted)"),
                     html.Th("Actions", className="text-center")
                 ])),
                 html.Tbody(rows)
-            ], bordered=True, hover=False, striped=True, className="table-dark")
+            ], hover=True)
     except Exception as e:
         return dbc.Alert(
             icon_text("triangle-alert", f"Unable to load simulations: {str(e)}"),
@@ -758,14 +732,16 @@ def register_callbacks(app):
         Output("sim-entity-filter", "options"),
         [tab_tick("simulations"),
          Input("sim-date-filter", "start_date"),
-         Input("sim-date-filter", "end_date")]
+         Input("sim-date-filter", "end_date")],
+        prevent_initial_call=True,
     )
     def update_simulation_entity_options(n, start_date, end_date):
         date_range = (start_date, end_date) if start_date or end_date else None
         return get_entity_options(_engine, date_range=date_range)
 
-    @app.callback(
-        [Output("simulation-table", "children"), digest_output("simulation-table")],
+    @live_callback(
+        app,
+        Output("simulation-table", "children"),
         [Input("sim-entity-filter", "value"),
          Input("sim-date-filter", "start_date"),
          Input("sim-date-filter", "end_date"),
@@ -777,9 +753,10 @@ def register_callbacks(app):
          Input("portfolio-capital-input", "value"),
          Input("portfolio-currency-dropdown", "value"),
          Input("portfolio-risk-adjustment", "value")],
-        [active_tab_state(), digest_state("simulation-table")]
+        [active_tab_state()],
+        prevent_initial_call=True,
     )
-    def update_simulation_table(entities, start_date, end_date, horizon, decision, _, __, n_intervals, portfolio_capital, currency, risk_adjustment, active_tab, shown_digest):
+    def update_simulation_table(entities, start_date, end_date, horizon, decision, _, __, n_intervals, portfolio_capital, currency, risk_adjustment, active_tab):
         require_active_tab(active_tab, "simulations")
         date_range = (start_date, end_date) if start_date or end_date else None
 
@@ -788,7 +765,7 @@ def register_callbacks(app):
         currency = currency or "USD"
         risk_adjustment = risk_adjustment if risk_adjustment is not None else 0.3
 
-        return send_if_changed(get_simulation_table(
+        return get_simulation_table(
             _engine,
             entity_filter=entities,
             date_range=date_range,
@@ -797,13 +774,14 @@ def register_callbacks(app):
             portfolio_capital=portfolio_capital,
             risk_adjustment=risk_adjustment,
             currency=currency
-        ), shown_digest)
+        )
 
     @app.callback(
         Output("create-sim-entity-filter", "options"),
         [tab_tick("simulations"),
          Input("create-sim-date-range", "start_date"),
-         Input("create-sim-date-range", "end_date")]
+         Input("create-sim-date-range", "end_date")],
+        prevent_initial_call=True,
     )
     def update_create_simulation_entity_options(n, start_date, end_date):
         date_range = (start_date, end_date) if start_date or end_date else None

@@ -22,6 +22,7 @@ from src.agents.regime_detection_agent import RegimeDetectionAgent
 from src.agents.surprise_quantification_agent import SurpriseQuantificationAgent
 from src.config.settings import settings
 from src.models.database import SessionLocal
+from src.utils.pipeline_lock import exclusive_pipeline_work, verify_pipeline_lock
 from src.utils.script_logging import configure_script_logging
 
 configure_script_logging()
@@ -46,8 +47,9 @@ def run_agent(number: int):
         run_ingestion()
         return
     agent_class = BATCH_AGENTS[number]
-    logger.info(f"Running {agent_class.__name__}...")
-    logger.info(f"Result: {agent_class().process_batch()}")
+    with exclusive_pipeline_work():
+        logger.info(f"Running {agent_class.__name__}...")
+        logger.info(f"Result: {agent_class().process_batch()}")
 
 
 def run_ingestion():
@@ -55,7 +57,7 @@ def run_ingestion():
     logger.info("Starting ingestion agent...")
 
     try:
-        with SessionLocal() as db:
+        with exclusive_pipeline_work() as work, SessionLocal() as db:
             agent = IngestionAgent(db)
 
             # Fetch from RSS feeds
@@ -65,6 +67,7 @@ def run_ingestion():
 
             # Fetch from News API (if key is available)
             if settings.news_api_key:
+                verify_pipeline_lock(work)
                 logger.info("Fetching from News API...")
                 api_count = agent.fetch_news_api(settings.news_api_key)
                 logger.info(f"News API: {api_count} new articles")

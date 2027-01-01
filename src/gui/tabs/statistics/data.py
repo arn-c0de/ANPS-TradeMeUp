@@ -241,22 +241,14 @@ def _build_metrics_row(totals: dict, recent_1h: dict, recent_24h: dict,
         ("shield-check", "Fact Checks", "fact_checks"),
         ("flask-conical", "Simulations", "simulations"),
     ]
-    columns = [
-        dbc.Col(
-            metric_card(icon_name, label, f"{totals[key]:,}",
-                        meta_left=f"+{recent_1h[key]} 1h", meta_right=f"+{recent_24h[key]} 24h"),
-            xs=6, sm=4, lg=True
-        )
+    cards = [
+        metric_card(icon_name, label, f"{totals[key]:,}",
+                    meta_left=f"+{recent_1h[key]} 1h", meta_right=f"+{recent_24h[key]} 24h")
         for icon_name, label, key in count_cards
     ]
-    columns.append(
-        dbc.Col(
-            metric_card("coins", "Revenue", revenue_value, revenue_class,
-                         revenue_meta_left, revenue_meta_right),
-            xs=6, sm=4, lg=True
-        )
-    )
-    return html.Div([dbc.Row(columns, className="g-2")])
+    cards.append(metric_card("coins", "Revenue", revenue_value, revenue_class,
+                             revenue_meta_left, revenue_meta_right))
+    return html.Div(cards, className="metric-grid")
 
 
 @handle_db_errors(default_message="Unable to load statistics", show_details=False)
@@ -503,7 +495,7 @@ def get_top_entities_list(engine, date_range=None):
                         className="text-light p-0 text-start",
                         style={"textDecoration": "none", "flex": "1", "justifyContent": "flex-start"}
                     ),
-                    html.Small(f" ({entity_id})" if entity_id else "", className="text-muted ms-1"),
+                    html.Small(entity_id or "", className="text-muted ms-1"),
                     dbc.Badge(f"{mentions}", color="info", className="ms-2")
                 ], className="d-flex align-items-center py-1 border-bottom")
             )
@@ -524,11 +516,13 @@ def _sentiment_window_start(timeframe: str):
 def _average_sentiment_per_entity(entity_stats: dict) -> list:
     """Per-entity averages for the chart, sorted descending."""
     averages = [
-        {'entity': name, 'avg_sentiment': stats['avg'], 'count': stats['total']}
+        {'entity': name, 'avg_sentiment': round(stats['avg'], 6), 'count': stats['total']}
         for name, stats in entity_stats.items()
         if stats['total'] > 0
     ]
-    averages.sort(key=lambda item: item['avg_sentiment'], reverse=True)
+    # The database sums floats in any order: without rounding and a tie-break, the
+    # same data gives a different chart on every refresh
+    averages.sort(key=lambda item: (-item['avg_sentiment'], item['entity']))
     return averages
 
 
@@ -585,33 +579,26 @@ def get_entity_sentiment_chart(engine, date_range=None, timeframe="30d"):
 def _rank_entity_row(rank: int, name: str, stats: dict, direction: str) -> html.Div:
     """Build one ranked entity row for the top positive/negative lists."""
     if direction == "positive":
-        rank_color = "success" if rank <= 3 else "info"
         badge_order = ["positive", "neutral", "negative"]
     else:
-        rank_color = "danger" if rank <= 3 else "warning"
         badge_order = ["negative", "neutral", "positive"]
     badge_colors = {"positive": "success", "neutral": "secondary", "negative": "danger"}
 
+    icons = {"positive": "smile", "neutral": "meh", "negative": "frown"}
+
     return html.Div([
-        html.Div([
-            dbc.Badge(f"#{rank}", color=rank_color, className="me-2"),
-            dbc.Button(
-                name,
-                id={"type": "entity-detail-btn", "index": name},
-                color="link",
-                className="text-light fw-bold p-0 text-start",
-                style={"textDecoration": "none"}
-            )
-        ], className="mb-1"),
+        html.Span(rank, className="text-muted"),
+        dbc.Button(name, id={"type": "entity-detail-btn", "index": name}, color="link",
+                   className="text-light justify-content-start"),
         html.Div([
             *[
-                dbc.Badge(f"{stats[kind]} {kind.capitalize()}",
-                          color=badge_colors[kind], className="me-1")
+                dbc.Badge(icon_text(icons[kind], str(stats[kind])), color=badge_colors[kind],
+                          title=f"{stats[kind]} {kind} articles")
                 for kind in badge_order
             ],
-            html.Small(f"Avg {stats['avg']:.2f}", className="text-muted ms-2")
-        ])
-    ], className="py-2 border-bottom")
+            html.Strong(f"{stats['avg']:+.2f}", className="rank-score", title="Average sentiment"),
+        ], className="rank-badges"),
+    ], className="rank-item")
 
 
 def _get_top_entities(engine, direction: str, search_term: str = "", show_all: bool = False,
@@ -1278,8 +1265,7 @@ def _index_card(index_name: str, change_pct: float, trend_color: str,
             id={"type": "stock-pred-btn", "index": stock["symbol"]},
             size="sm",
             color="primary",
-            outline=True,
-            className="me-2 mb-2"
+            outline=True
         )
         for stock in tracked_stocks[:20]  # Limit to 20 stocks
     ]
@@ -1296,9 +1282,9 @@ def _index_card(index_name: str, change_pct: float, trend_color: str,
         ]),
         dbc.CardBody([
             html.P(f"{len(tracked_stocks)} tracked stocks with predictions", className="text-muted small mb-2"),
-            html.Div(stock_buttons)
-        ])
-    ], className="mb-3")
+            html.Div(stock_buttons, className="chip-list")
+        ], className="pt-0")
+    ], className="index-card")
 
 
 def get_index_trends(engine):
@@ -1333,7 +1319,7 @@ def get_index_trends(engine):
         if not index_displays:
             return html.P("No tracked stocks found in major indices", className="text-muted text-center")
 
-        return html.Div(index_displays)
+        return html.Div(index_displays, className="index-grid")
     except Exception as e:
         logger.error(f"Error loading index trends: {e}", exc_info=True)
         return html.P(f"Error loading index trends: {str(e)[:100]}", className="text-danger")

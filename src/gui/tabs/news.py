@@ -2,6 +2,8 @@
 News Feed Tab - Browse and Filter News Articles
 """
 
+from itertools import groupby
+
 import dash_bootstrap_components as dbc
 from dash import Input, Output, dcc, html
 from sqlalchemy import desc, distinct, func, select
@@ -9,14 +11,7 @@ from sqlalchemy.orm import Session, load_only
 
 from src.gui.utils.callbacks import safe_callback
 from src.gui.utils.icons import icon_text
-from src.gui.utils.ticks import (
-    active_tab_state,
-    digest_output,
-    digest_state,
-    require_active_tab,
-    send_if_changed,
-    tab_tick,
-)
+from src.gui.utils.ticks import active_tab_state, live_callback, require_active_tab, tab_tick
 from src.models.analysis import ImpactScore
 from src.models.database import SessionLocal, engine
 from src.models.processed_news import ProcessedNews, sentiment_overall_sql
@@ -76,7 +71,7 @@ def create_layout():
                                 )
                             ], width=3)
                         ])
-                    ])
+                    ], className="filter-bar")
                 ])
             ], width=12)
         ], className="mb-3"),
@@ -84,7 +79,8 @@ def create_layout():
             dbc.Col([
                 html.Div(
                     id="news-feed",
-                    style={"maxHeight": "1200px", "overflowY": "auto"}
+                    className="load-area",
+                    style={"maxHeight": "calc(100vh - 170px)", "overflowY": "auto"}
                 )
             ], width=12)
         ])
@@ -154,7 +150,7 @@ def get_news_feed(engine, sources=None, events=None, sentiment=None, search=None
                 logger = logging.getLogger(__name__)
                 logger.warning(f"Error loading impact scores: {e}")
 
-        cards = []
+        rows = []
         for raw_news, processed in results:
             # Get max impact score for this news article
             # Convert UUID to string for lookup (handles both UUID objects and strings)
@@ -166,16 +162,16 @@ def get_news_feed(engine, sources=None, events=None, sentiment=None, search=None
             if processed and processed.sentiment:
                 sent_val = processed.sentiment.get('overall', 0) if isinstance(processed.sentiment, dict) else 0
                 if sent_val > 0.3:
-                    sentiment_badge = dbc.Badge(icon_text("smile", "Positive"), color="success", className="ms-2")
+                    sentiment_badge = dbc.Badge(icon_text("smile", "Positive"), color="success")
                 elif sent_val < -0.3:
-                    sentiment_badge = dbc.Badge(icon_text("frown", "Negative"), color="danger", className="ms-2")
+                    sentiment_badge = dbc.Badge(icon_text("frown", "Negative"), color="danger")
                 else:
-                    sentiment_badge = dbc.Badge(icon_text("meh", "Neutral"), color="secondary", className="ms-2")
+                    sentiment_badge = dbc.Badge(icon_text("meh", "Neutral"), color="secondary")
 
             # Event badge
             event_badge = None
             if processed and processed.event_type:
-                event_badge = dbc.Badge(processed.event_type.upper(), color="primary", className="ms-2")
+                event_badge = dbc.Badge(processed.event_type.replace("_", " ").upper(), color="primary")
 
             # Impact score badge with color coding
             impact_badge = None
@@ -189,46 +185,40 @@ def get_news_feed(engine, sources=None, events=None, sentiment=None, search=None
                     impact_color = "secondary"
 
                 impact_badge = dbc.Badge(
-                    f"Impact: {max_impact:.2f}",
-                    color=impact_color,
-                    className="ms-2"
+                    f"Impact {max_impact:.2f}",
+                    color=impact_color
                 )
             else:
                 # Show "No Impact" badge if no impact score calculated yet
                 impact_badge = dbc.Badge(
                     "No Impact",
                     color="secondary",
-                    className="ms-2",
                     style={"opacity": "0.6"}
                 )
 
-            card = dbc.Card([
-                dbc.CardBody([
-                    html.Div([
-                        html.Div([
-                            html.A(
-                                raw_news.title,
-                                href=public_web_link(raw_news.url),
-                                target="_blank",
-                                rel="noopener noreferrer",
-                                className="text-light text-decoration-none news-title"
-                            ),
-                            html.Span([sentiment_badge, event_badge, impact_badge], className="ms-2")
-                        ], className="d-flex align-items-start mb-1"),
-                        html.Div([
-                            dbc.Badge(raw_news.source, color="secondary", className="me-2 badge-sm"),
-                            html.Small(
-                                raw_news.fetched_at.strftime("%d.%m.%Y %H:%M") if raw_news.fetched_at else "N/A",
-                                className="text-muted"
-                            )
-                        ], className="d-flex align-items-center")
-                    ])
-                ], className="py-2 px-3")
-            ], className="mb-2 news-card-compact")
+            fetched = raw_news.fetched_at
+            rows.append((fetched.strftime("%A, %d %B %Y") if fetched else "No date", html.Div([
+                html.Span(fetched.strftime("%H:%M") if fetched else "", className="news-time"),
+                html.Div([
+                    html.A(raw_news.title, href=public_web_link(raw_news.url), target="_blank",
+                           rel="noopener noreferrer", className="news-title"),
+                    html.Span(raw_news.source, className="news-source"),
+                ], className="news-main"),
+                html.Div([event_badge, sentiment_badge, impact_badge], className="news-badges"),
+            ], className="news-row")))
 
-            cards.append(card)
-
-        return html.Div(cards)
+        # Newest first, so each day is one run of rows
+        groups = [(day, [row for _, row in items]) for day, items in groupby(rows, key=lambda row: row[0])]
+        return html.Div([
+            dbc.Card([
+                dbc.CardHeader([
+                    html.H6(icon_text("calendar", day)),
+                    html.Span(f"{len(items)} articles", className="text-muted small"),
+                ]),
+                html.Div(items),
+            ], className="mb-3")
+            for day, items in groups
+        ])
 
 
 def register_callbacks(app):
@@ -237,6 +227,7 @@ def register_callbacks(app):
     @app.callback(
         Output("news-source-filter", "options"),
         tab_tick("news"),
+        prevent_initial_call=True,
     )
     def update_news_source_options(n):
         try:
@@ -246,8 +237,9 @@ def register_callbacks(app):
         except Exception:
             return []
 
-    @app.callback(
-        [Output("news-feed", "children"), digest_output("news-feed")],
+    @live_callback(
+        app,
+        Output("news-feed", "children"),
         [
             tab_tick("news"),
             Input("news-source-filter", "value"),
@@ -255,9 +247,10 @@ def register_callbacks(app):
             Input("news-sentiment-filter", "value"),
             Input("news-search-input", "value"),
         ],
-        [active_tab_state(), digest_state("news-feed")],
+        [active_tab_state()],
+        prevent_initial_call=True,
     )
-    @safe_callback(default_return=(html.Div(icon_text("triangle-alert", "Unable to load news feed"), className="text-warning p-3"), None))
-    def update_news_feed(n, sources, events, sentiment, search, active_tab, shown_digest):
+    @safe_callback(default_return=html.Div(icon_text("triangle-alert", "Unable to load news feed"), className="text-warning p-3"))
+    def update_news_feed(n, sources, events, sentiment, search, active_tab):
         require_active_tab(active_tab, "news")
-        return send_if_changed(get_news_feed(engine, sources, events, sentiment, search), shown_digest)
+        return get_news_feed(engine, sources, events, sentiment, search)

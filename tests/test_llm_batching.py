@@ -12,9 +12,9 @@ from src.agents import entity_mapping_agent as entity_module
 from src.agents.content_understanding_agent import ContentUnderstandingAgent
 from src.agents.entity_mapping_agent import MAX_ENTITY_ATTEMPTS, EntityMappingAgent
 from src.agents.fact_verification_agent import FactVerificationAgent
-from src.models.analysis import FactVerification
+from src.models.analysis import FactVerification, ImpactScore
 from src.models.database import SessionLocal
-from src.models.entities import NewsEntityMapping
+from src.models.entities import Entity, NewsEntityMapping
 from src.models.processed_news import ProcessedNews
 from src.models.raw_news import RawNews
 from src.services.llm_service import LLMService, TokenUsage, _is_worth_retrying, map_llm_calls
@@ -120,8 +120,9 @@ def articles():
         db.commit()
     yield SimpleNamespace(run=run, ids=ids)
     with SessionLocal() as db:
-        for model in (FactVerification, NewsEntityMapping, ProcessedNews, RawNews):
+        for model in (FactVerification, ImpactScore, NewsEntityMapping, ProcessedNews, RawNews):
             db.execute(delete(model).where(model.news_id.in_(ids)))
+        db.execute(delete(Entity).where(Entity.entity_id == run))
         db.commit()
 
 
@@ -208,18 +209,25 @@ def test_confirmed_tickers_are_remembered_across_agents(monkeypatch):
 
 
 @pytest.mark.requires_database
-def test_fact_batch_verifies_in_parallel_and_skips_articles_without_claims(articles):
+def test_only_important_articles_with_claims_are_verified_by_the_llm(articles):
     with SessionLocal() as db:
         db.add_all([
             ProcessedNews(news_id=i, key_facts=[{"fact": f"claim {n}"}] if n else [], sentiment={},
                           processing_timestamp=datetime(2999, 1, 1, tzinfo=UTC))
             for n, i in enumerate(articles.ids)
         ])
+        db.add(Entity(entity_id=articles.run, entity_type="company", entity_name="x"))
+        db.flush()
+        db.add_all([
+            ImpactScore(news_id=i, entity_id=articles.run, impact_score=score)
+            for i, score in zip(articles.ids, (0.9, 0.9, 0.1), strict=True)
+        ])
         db.commit()
     agent = FactVerificationAgent()
     agent.llm = FakeLLM(lambda _: {"claims_verified": [], "overall_credibility": 0.9})
 
-    assert agent.process_batch(limit=3)["processed"] == 3
-    assert len(agent.llm.prompts) == 2
-    assert all(f"Article Title: {articles.run}-" in prompt for prompt in agent.llm.prompts)
-    assert len(_stored(FactVerification, articles.ids)) == 3
+    agent.process_batch(limit=3)
+    (prompt,) = [p for p in agent.llm.prompts if articles.run in p]
+    assert f"Article Title: {articles.run}-1" in prompt
+    methods = {i: row.verification_method for i, row in _stored(FactVerification, articles.ids).items()}
+    assert methods == {articles.ids[0]: "no_claims", articles.ids[1]: "llm_cross_check"}

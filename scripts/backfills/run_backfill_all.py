@@ -5,6 +5,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from sqlalchemy.engine import Connection
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -15,13 +17,14 @@ from src.agents.prediction_agent import PredictionAgent
 from src.agents.surprise_quantification_agent import SurpriseQuantificationAgent
 from src.models.database import SessionLocal
 from src.utils.activity_logger import activity_logger
+from src.utils.pipeline_lock import exclusive_pipeline_work, verify_pipeline_lock
 from src.utils.script_logging import configure_script_logging
 
 configure_script_logging()
 logger = logging.getLogger(__name__)
 
 
-def backfill_phase(agent, phase_key: str, phase_name: str, batch_size: int = 100):
+def backfill_phase(agent, phase_key: str, phase_name: str, batch_size: int, work: Connection):
     """Run backfill for a single phase"""
     count_pending = next(p.count_pending for p in PHASES if p.key == phase_key)
     with SessionLocal() as db:
@@ -35,6 +38,7 @@ def backfill_phase(agent, phase_key: str, phase_name: str, batch_size: int = 100
     start_time = datetime.now()
 
     while True:
+        verify_pipeline_lock(work)
         batch_start = datetime.now()
         logger.info(f"\n🔄 Batch #{batch_num} (size: {batch_size}) - Total processed so far: {total_processed}")
 
@@ -92,6 +96,11 @@ def backfill_phase(agent, phase_key: str, phase_name: str, batch_size: int = 100
 
 def run_full_backfill(batch_size: int = 100):
     """Run complete backfill pipeline"""
+    with exclusive_pipeline_work() as work:
+        return _run_backfill(batch_size, work)
+
+
+def _run_backfill(batch_size: int, work: Connection):
     start_time = datetime.now()
 
     logger.info("="*70)
@@ -107,28 +116,28 @@ def run_full_backfill(batch_size: int = 100):
     logger.info("# PHASE 1/4: Entity Mappings")
     logger.info("#"*70)
     entity_agent = EntityMappingAgent()
-    stats['entity_mappings'] = backfill_phase(entity_agent, "entities", "Entity Mapping", batch_size)
+    stats['entity_mappings'] = backfill_phase(entity_agent, "entities", "Entity Mapping", batch_size, work)
 
     # Phase 2: Surprise Scores (only for earnings/guidance)
     logger.info("\n" + "#"*70)
     logger.info("# PHASE 2/4: Surprise Scores")
     logger.info("#"*70)
     surprise_agent = SurpriseQuantificationAgent()
-    stats['surprise_scores'] = backfill_phase(surprise_agent, "surprises", "Surprise Quantification", batch_size)
+    stats['surprise_scores'] = backfill_phase(surprise_agent, "surprises", "Surprise Quantification", batch_size, work)
 
     # Phase 3: Impact Scores (read the surprise scores)
     logger.info("\n" + "#"*70)
     logger.info("# PHASE 3/4: Impact Scores")
     logger.info("#"*70)
     impact_agent = ImpactScoringAgent()
-    stats['impact_scores'] = backfill_phase(impact_agent, "impact", "Impact Scoring", batch_size)
+    stats['impact_scores'] = backfill_phase(impact_agent, "impact", "Impact Scoring", batch_size, work)
 
     # Phase 4: Predictions
     logger.info("\n" + "#"*70)
     logger.info("# PHASE 4/4: Predictions")
     logger.info("#"*70)
     prediction_agent = PredictionAgent()
-    stats['predictions'] = backfill_phase(prediction_agent, "predictions", "Prediction Generation", batch_size)
+    stats['predictions'] = backfill_phase(prediction_agent, "predictions", "Prediction Generation", batch_size, work)
 
     # Final summary
     duration = (datetime.now() - start_time).total_seconds()

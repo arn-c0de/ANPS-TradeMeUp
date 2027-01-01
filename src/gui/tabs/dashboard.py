@@ -17,8 +17,8 @@ from sqlalchemy.orm import Session, joinedload
 from src.gui.components import metric_card
 from src.gui.utils.callbacks import safe_callback
 from src.gui.utils.icons import icon, icon_text, strip_emoji
-from src.gui.utils.plot_theme import ACCENT, apply_dark_theme, message_figure
-from src.gui.utils.ticks import tab_tick
+from src.gui.utils.plot_theme import ACCENT, apply_dark_theme, loading_figure, message_figure
+from src.gui.utils.ticks import live_callback, tab_tick
 from src.gui.utils.time_format import format_time_ago, format_time_left
 from src.gui.utils.triggers import parse_component_id
 from src.models.analysis import FactVerification, MarketRegime, SurpriseScore
@@ -121,131 +121,99 @@ def create_layout():
         # Note: Shared stores are now in main app.py layout
 
         dbc.Container([
+        html.Div(id="dashboard-metrics", className="load-area"),
+
+        # Market: what came in and what it means
         dbc.Row([
-            dbc.Col([
-                html.Div(id="dashboard-metrics")
-            ], width=12)
-        ]),
-        dbc.Row([
-            dbc.Col([
+            dbc.Col(
                 dbc.Card([
-                    dbc.CardHeader(html.H5(icon_text("newspaper", "Recent News (Last 24h)"))),
-                    dbc.CardBody([
-                        html.Div(
-                            id="recent-news-table",
-                            style={
-                                'maxHeight': '448px',
-                                'overflowY': 'auto',
-                                'overflowX': 'hidden'
-                            }
-                        )
-                    ])
-                ])
-            ], width=8),
+                    dbc.CardHeader(html.H5(icon_text("newspaper", "Recent News"))),
+                    dbc.CardBody(
+                        html.Div(id="recent-news-table", className="load-area",
+                                 style={"height": "430px", "overflowY": "auto"}),
+                        className="py-1",
+                    ),
+                ], className="h-100"),
+                lg=8,
+            ),
             dbc.Col([
                 dbc.Card([
                     dbc.CardHeader(html.H5(icon_text("thermometer", "Market Regime"))),
-                    dbc.CardBody([
-                        html.Div(id="market-regime-display")
-                    ], className="py-2")
+                    dbc.CardBody(html.Div(id="market-regime-display", className="load-area"), className="py-2"),
                 ], className="mb-3"),
                 dbc.Card([
                     dbc.CardHeader([
                         html.H5(icon_text("trophy", "Top Performers")),
-                            dcc.Dropdown(
-                                id="top-performers-timeframe",
-                                options=[
-                                    {'label': '1h', 'value': '1h'},
-                                    {'label': '12h', 'value': '12h'},
-                                    {'label': '24h', 'value': '24h'},
-                                    {'label': '5d', 'value': '5d'},
-                                    {'label': '30d', 'value': '30d'},
-                                    {'label': '1y', 'value': '1y'},
-                                    {'label': 'All', 'value': 'all'}
-                                ],
-                                value='24h',
-                                clearable=False,
-                                style={"width": "84px", "flex": "none"}
-                            )
+                        dcc.Dropdown(
+                            id="top-performers-timeframe",
+                            options=[
+                                {'label': '1h', 'value': '1h'},
+                                {'label': '12h', 'value': '12h'},
+                                {'label': '24h', 'value': '24h'},
+                                {'label': '5d', 'value': '5d'},
+                                {'label': '30d', 'value': '30d'},
+                                {'label': '1y', 'value': '1y'},
+                                {'label': 'All', 'value': 'all'}
+                            ],
+                            value='24h',
+                            clearable=False,
+                            style={"width": "84px", "flex": "none"}
+                        )
+                    ]),
+                    dbc.CardBody(html.Div(id="top-performers-list", className="load-area fill-scroll"),
+                                 className="py-1"),
+                ]),
+            ], lg=4, className="fill-col"),
+        ], className="row-gap-3 mb-3"),
+
+        # Pipeline: how well and what it is doing
+        dbc.Row([
+            dbc.Col(
+                dbc.Card([
+                    dbc.CardHeader([
+                        html.H5(icon_text("chart-line", "Model Accuracy")),
+                        html.Span("Last 30 days", className="text-muted small"),
                     ]),
                     dbc.CardBody([
-                        html.Div(
-                            id="top-performers-list",
-                            style={
-                                'maxHeight': '232px',
-                                'overflowY': 'auto',
-                                'overflowX': 'hidden'
-                            }
-                        )
-                    ], className="py-1")
-                ])
-            ], width=4)
-        ], className="mb-3"),
-        dbc.Row([
-            dbc.Col([
+                        html.Div(id="horizon-accuracy", className="load-area mb-2"),
+                        dcc.Graph(id="performance-chart", figure=loading_figure(), style={"height": "220px"}),
+                    ], className="py-2"),
+                ], className="h-100"),
+                lg=8,
+            ),
+            dbc.Col(
                 dbc.Card([
-                    dbc.CardHeader(html.H5(icon_text("activity", "Live Agent Activity"))),
-                    dbc.CardBody([
-                        html.Div(id="live-agent-activity")
-                    ])
-                ])
-            ], width=6),
-            dbc.Col([
-                dbc.Card([
-                    dbc.CardHeader(
-                        dbc.Row(
-                            [
-                                dbc.Col(html.H5(icon_text("scroll-text", "Server Logs"), className="mb-0"), width="auto"),
-                                dbc.Col(
-                                    dbc.Switch(
-                                        id="server-logs-live-toggle",
-                                        label="Live",
-                                        value=True,
-                                        className="mb-0",
-                                    ),
-                                    width="auto",
-                                    className="ms-auto d-flex align-items-center",
-                                ),
-                                dbc.Col(
-                                    dbc.Button(
-                                        icon_text("maximize", "Fullscreen"),
-                                        id="open-server-logs-modal",
-                                        color="info", outline=True,
-                                        size="sm",
-                                    ),
-                                    width="auto",
-                                ),
-                            ],
-                            align="center",
-                            className="g-2",
-                        )
+                    dbc.CardHeader(html.H5(icon_text("activity", "Agent Activity"))),
+                    dbc.CardBody(
+                        html.Div(id="live-agent-activity", className="load-area",
+                                 style={"maxHeight": "320px", "overflowY": "auto"}),
+                        className="py-2",
                     ),
-                    dbc.CardBody([
-                        html.Small(
-                            f"DB retention: {LOG_RETENTION_HOURS}h. Auto-follow pauses automatically as soon as you scroll up.",
-                            className="text-muted d-block mb-2",
-                        ),
-                        html.Div(
-                            id="server-logs-scroll-container",
-                            className="log-view",
-                            style={"height": "300px", "overflowY": "auto"},
-                            children=_build_log_viewer("server-logs-display", "server-logs-end-marker"),
-                        ),
-                        html.Div(id="server-logs-scroll-trigger", style={"display": "none"}),
-                    ])
-                ])
-            ], width=6)
-        ], className="mb-3"),
-        dbc.Row([
-            dbc.Col([
-                dbc.Card([
-                    dbc.CardHeader(html.H5(icon_text("chart-line", "Model Performance (30d)"))),
-                    dbc.CardBody([
-                        html.Div(id="horizon-accuracy", className="mb-3"),
-                        dcc.Graph(id="performance-chart", style={"height": "280px"})
-                    ])
-                ])
-            ], width=12)
+                ], className="h-100"),
+                lg=4,
+            ),
+        ], className="row-gap-3 mb-3"),
+
+        dbc.Card([
+            dbc.CardHeader([
+                html.H5(icon_text("scroll-text", "Server Logs")),
+                html.Div([
+                    html.Span(f"Last {LOG_RETENTION_HOURS}h, pauses while scrolled up",
+                              className="text-muted small"),
+                    dbc.Switch(id="server-logs-live-toggle", label="Live", value=True, className="mb-0"),
+                    dbc.Button(icon("maximize"), id="open-server-logs-modal", color="secondary",
+                               outline=True, size="sm", title="Fullscreen"),
+                ], className="card-tools"),
+            ]),
+            dbc.CardBody([
+                html.Div(
+                    id="server-logs-scroll-container",
+                    className="log-view",
+                    style={"height": "220px", "overflowY": "auto"},
+                    children=_build_log_viewer("server-logs-display", "server-logs-end-marker"),
+                ),
+                html.Div(id="server-logs-scroll-trigger", style={"display": "none"}),
+            ]),
         ]),
         dbc.Modal(
             [
@@ -365,27 +333,23 @@ def get_recent_news(engine, limit=50):
         rows = []
         for news in recent:
             rows.append(html.Tr([
-                html.Td(news.fetched_at.strftime("%H:%M") if news.fetched_at else "N/A"),
-                html.Td(news.source, className="text-primary"),
-                html.Td([
-                    html.A(
-                        f"{news.title[:80]}..." if len(news.title) > 80 else news.title,
-                        href=public_web_link(news.url),
-                        target="_blank",
-                        rel="noopener noreferrer",
-                        className="text-decoration-none"
-                    )
-                ])
+                html.Td(news.fetched_at.strftime("%H:%M") if news.fetched_at else "N/A", className="text-muted"),
+                html.Td(
+                    html.A(news.title, href=public_web_link(news.url), target="_blank",
+                           rel="noopener noreferrer", className="news-title", title=news.title),
+                    className="cell-fill",
+                ),
+                html.Td(news.source, className="text-muted text-nowrap"),
             ]))
 
         return dbc.Table([
             html.Thead(html.Tr([
                 html.Th("Time"),
-                html.Th("Source"),
-                html.Th("Title")
+                html.Th("Title"),
+                html.Th("Source")
             ])),
             html.Tbody(rows)
-        ], bordered=True, hover=True, size="sm", className="table-dark")
+        ], hover=True, size="sm")
     except Exception:
         return html.P(icon_text("triangle-alert", "Unable to load recent news. Database may be empty."), className="text-warning")
 
@@ -453,25 +417,10 @@ def get_live_agent_activity():
             html.Div([
                 html.Span(className="status-dot me-2"),
                 html.Strong("Dashboard Active", className="text-success")
-            ], className="mb-3"),
-            html.Hr(),
-            html.P([
-                "System ready for pipeline execution",
-            ], className="text-muted mb-2"),
-            html.P([
-                "Go to the ",
-                html.Strong("Agent Control", className="text-info"),
-                " tab to start the pipeline"
-            ], className="text-muted mb-2"),
-            html.P([
-                "Or run: ",
-                html.Code("python scripts/run_mvp_pipeline.py", style={
-                    "backgroundColor": "#1a1a1a",
-                    "padding": "2px 6px",
-                    "borderRadius": "3px",
-                    "fontSize": "12px"
-                })
-            ], className="text-muted small")
+            ], className="mb-2"),
+            html.P(["Start the pipeline in ", html.A("Agent Control", href="#control"), " or run:"],
+                   className="text-muted small mb-2"),
+            html.Code("python scripts/run_mvp_pipeline.py"),
         ])
 
     try:
@@ -880,7 +829,8 @@ def register_callbacks(app):
         prevent_initial_call=False,
     )
 
-    @app.callback(
+    @live_callback(
+        app,
         Output("dashboard-metrics", "children"),
         tab_tick("dashboard"),
     )
@@ -888,7 +838,8 @@ def register_callbacks(app):
     def update_dashboard_metrics(n):
         return get_metrics(engine)
 
-    @app.callback(
+    @live_callback(
+        app,
         Output("recent-news-table", "children"),
         tab_tick("dashboard"),
     )
@@ -896,7 +847,8 @@ def register_callbacks(app):
     def update_recent_news(n):
         return get_recent_news(engine, limit=50)
 
-    @app.callback(
+    @live_callback(
+        app,
         Output("market-regime-display", "children"),
         tab_tick("dashboard"),
     )
@@ -904,7 +856,8 @@ def register_callbacks(app):
     def update_market_regime(n):
         return get_market_regime(engine)
 
-    @app.callback(
+    @live_callback(
+        app,
         Output("live-agent-activity", "children"),
         tab_tick("dashboard"),
     )
@@ -950,14 +903,16 @@ def register_callbacks(app):
             return False
         return is_open
 
-    @app.callback(
+    @live_callback(
+        app,
         Output("horizon-accuracy", "children"),
         tab_tick("dashboard"),
     )
     def update_horizon_accuracy(n):
         return create_horizon_accuracy(get_horizon_accuracy(engine))
 
-    @app.callback(
+    @live_callback(
+        app,
         Output("performance-chart", "figure"),
         tab_tick("dashboard"),
     )
@@ -986,7 +941,8 @@ def register_callbacks(app):
         )
         return fig
 
-    @app.callback(
+    @live_callback(
+        app,
         Output("top-performers-list", "children"),
         [tab_tick("dashboard"),
          Input("top-performers-timeframe", "value")]

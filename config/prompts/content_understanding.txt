@@ -13,8 +13,7 @@ own reading of the article.
   ],
   "sentiment": {{
     "overall": <market sentiment of this article, -1.0 to 1.0>,
-    "confidence": <how certain you are of that sentiment, 0.0-1.0>,
-    "aspects": {{"<aspect name>": <sentiment for that aspect, -1.0 to 1.0>}}
+    "confidence": <how certain you are of that sentiment, 0.0-1.0>
   }},
   "event_type": "<one of the event types listed below>",
   "event_subtype": "<short free-text refinement of the event type>",

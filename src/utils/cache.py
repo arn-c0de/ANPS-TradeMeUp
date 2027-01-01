@@ -8,6 +8,7 @@ import logging
 import threading
 from collections.abc import Callable
 from functools import wraps
+from itertools import islice
 from typing import Any
 
 import redis
@@ -19,6 +20,7 @@ logger = logging.getLogger(__name__)
 # Redis is optional. Keep the probe short so a missing server costs a moment
 # at first use rather than stalling every request behind it.
 REDIS_CONNECT_TIMEOUT = 5
+CACHE_DELETE_BATCH_SIZE = 200
 
 
 class DatabaseCache:
@@ -50,6 +52,7 @@ class DatabaseCache:
                 url,
                 decode_responses=True,
                 socket_connect_timeout=REDIS_CONNECT_TIMEOUT,
+                socket_timeout=REDIS_CONNECT_TIMEOUT,
                 socket_keepalive=True,
             )
             # Test connection
@@ -119,10 +122,12 @@ class DatabaseCache:
             return
 
         try:
-            keys = self.redis.keys(pattern)
-            if keys:
-                self.redis.delete(*keys)
-                logger.info(f"Cache invalidated: {len(keys)} keys matching '{pattern}'")
+            keys = self.redis.scan_iter(match=pattern, count=CACHE_DELETE_BATCH_SIZE)
+            deleted = 0
+            while batch := list(islice(keys, CACHE_DELETE_BATCH_SIZE)):
+                deleted += self.redis.unlink(*batch)
+            if deleted:
+                logger.info("Cache invalidated: %d keys matching %r", deleted, pattern)
         except Exception as e:
             logger.error(f"Cache delete error for pattern {pattern}: {e}")
 

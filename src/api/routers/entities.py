@@ -1,10 +1,13 @@
 """API endpoints for entities."""
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from src.api.parameters import DatabaseText
 from src.models.database import get_db
 from src.models.entities import Entity, NewsEntityMapping
 from src.models.raw_news import RawNews
@@ -25,7 +28,7 @@ class EntityResponse(BaseModel):
 
 @router.get("/", response_model=list[EntityResponse])
 def list_entities(
-    entity_type: str = Query(None, description="Filter by type (company, sector, etc.)"),
+    entity_type: DatabaseText | None = Query(None, max_length=20, description="Filter by type (company, sector, etc.)"),
     limit: int = Query(100, ge=1, le=500, description="Maximum results"),
     db: Session = Depends(get_db)
 ):
@@ -47,7 +50,7 @@ def list_entities(
 
 @router.get("/{entity_id}")
 def get_entity_detail(
-    entity_id: str,
+    entity_id: Annotated[DatabaseText, Path(max_length=50)],
     db: Session = Depends(get_db)
 ):
     """Get detailed information for a specific entity."""
@@ -64,8 +67,8 @@ def get_entity_detail(
     )
 
     # Get recent news
-    recent_news = db.scalars(
-        select(RawNews)
+    recent_news = db.execute(
+        select(RawNews.news_id, RawNews.title, RawNews.published_at)
         .join(NewsEntityMapping, RawNews.news_id == NewsEntityMapping.news_id)
         .where(NewsEntityMapping.entity_id == entity_id)
         .order_by(RawNews.published_at.desc())

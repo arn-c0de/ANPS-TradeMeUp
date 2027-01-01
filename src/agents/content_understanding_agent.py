@@ -71,7 +71,7 @@ Provide analysis in JSON format:
   "summary_short": "One sentence summary",
   "summary_medium": "3-5 sentence summary",
   "key_facts": [{{"fact": "...", "confidence": 0.9}}],
-  "sentiment": {{"overall": 0.5, "confidence": 0.8, "aspects": {{}}}},
+  "sentiment": {{"overall": 0.5, "confidence": 0.8}},
   "event_type": "earnings",
   "event_subtype": "beat",
   "confidence": 0.85

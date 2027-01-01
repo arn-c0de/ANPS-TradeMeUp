@@ -100,15 +100,9 @@ def create_layout():
                                       outline=True,
                                       className="ms-2 chart-tab-add-btn")
                         ], className='d-flex align-items-center')
-                    ], className="py-2")
-                ], className="mb-2")
-            ], width=12)
-        ]),
+                    ], className="chart-tabs-row"),
 
-        # Layout Control Bar with Chart Options
-        dbc.Row([
-            dbc.Col([
-                dbc.Card([
+                    # Layout Control Bar with Chart Options
                     dbc.CardBody([
                         dbc.Row([
                             dbc.Col([

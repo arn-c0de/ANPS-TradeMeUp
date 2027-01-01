@@ -1,5 +1,5 @@
 """API endpoints for news."""
-from datetime import date, datetime
+from datetime import datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -7,7 +7,8 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from src.api.date_range import range_end, range_start
+from src.api.date_range import DateBound, range_bounds
+from src.api.parameters import DatabaseText
 from src.models.data_quality import DataQualityScore
 from src.models.database import get_db
 from src.models.processed_news import ProcessedNews
@@ -33,11 +34,11 @@ class NewsResponse(BaseModel):
 
 @router.get("/", response_model=list[NewsResponse])
 def list_news(
-    source: str | None = Query(None, description="Filter by source"),
-    event_type: str | None = Query(None, description="Filter by event type"),
+    source: DatabaseText | None = Query(None, max_length=100, description="Filter by source"),
+    event_type: DatabaseText | None = Query(None, max_length=50, description="Filter by event type"),
     min_quality: float = Query(0.6, ge=0.0, le=1.0, description="Minimum quality score"),
-    start_date: date | datetime | None = Query(None, description="Start date"),
-    end_date: date | datetime | None = Query(None, description="End date (a plain date includes that day)"),
+    start_date: DateBound | None = Query(None, description="Start date"),
+    end_date: DateBound | None = Query(None, description="End date (a plain date includes that day)"),
     limit: int = Query(50, ge=1, le=200, description="Maximum results"),
     db: Session = Depends(get_db)
 ):
@@ -51,15 +52,20 @@ def list_news(
     - **end_date**: End date for filtering
     - **limit**: Maximum number of results
     """
+    start, end = range_bounds(start_date, end_date)
     stmt = (
-        select(RawNews)
+        select(
+            RawNews.news_id, RawNews.source, RawNews.title, RawNews.published_at, RawNews.url,
+            DataQualityScore.quality_score, ProcessedNews.event_type, ProcessedNews.sentiment,
+            ProcessedNews.news_id.label("processed_id"),
+        )
         .outerjoin(DataQualityScore, RawNews.news_id == DataQualityScore.news_id)
         .outerjoin(ProcessedNews, RawNews.news_id == ProcessedNews.news_id)
     )
 
     # Apply filters
     if source:
-        stmt = stmt.where(RawNews.source.contains(source))
+        stmt = stmt.where(RawNews.source.contains(source, autoescape=True))
 
     if event_type:
         stmt = stmt.where(ProcessedNews.event_type == event_type)
@@ -67,45 +73,26 @@ def list_news(
     if min_quality > 0:
         stmt = stmt.where(DataQualityScore.quality_score >= min_quality)
 
-    if start_date:
-        stmt = stmt.where(RawNews.published_at >= range_start(start_date))
+    if start is not None:
+        stmt = stmt.where(RawNews.published_at >= start)
 
-    if end_date:
-        stmt = stmt.where(RawNews.published_at <= range_end(end_date))
+    if end is not None:
+        stmt = stmt.where(RawNews.published_at <= end)
 
-    # Order by date desc and limit
-    news_items = db.scalars(stmt.order_by(RawNews.published_at.desc()).limit(limit)).all()
-
-    # Fetch quality and processed data for the whole page in two queries.
-    # Doing it inside the loop cost two extra round trips per article, so a
-    # 100-item page issued 201 queries.
-    news_ids = [news.news_id for news in news_items]
-    quality_scores = dict(
-        db.execute(
-            select(DataQualityScore.news_id, DataQualityScore.quality_score)
-            .where(DataQualityScore.news_id.in_(news_ids))
-        ).all()
-    ) if news_ids else {}
-    processed_by_id = {
-        row.news_id: row
-        for row in db.scalars(select(ProcessedNews).where(ProcessedNews.news_id.in_(news_ids)))
-    } if news_ids else {}
-
-    results = []
-    for news in news_items:
-        processed = processed_by_id.get(news.news_id)
-        results.append(NewsResponse(
+    rows = db.execute(stmt.order_by(RawNews.published_at.desc(), RawNews.news_id).limit(limit))
+    return [
+        NewsResponse(
             news_id=str(news.news_id),
             source=news.source,
             title=news.title,
             published_at=news.published_at,
             url=news.url,
-            quality_score=quality_scores.get(news.news_id),
-            event_type=processed.event_type if processed else None,
-            sentiment=ensure_dict(processed.sentiment, {}) if processed else None
-        ))
-
-    return results
+            quality_score=news.quality_score,
+            event_type=news.event_type,
+            sentiment=ensure_dict(news.sentiment, {}) if news.processed_id is not None else None,
+        )
+        for news in rows
+    ]
 
 
 @router.get("/{news_id}")

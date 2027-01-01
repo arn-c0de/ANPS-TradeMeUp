@@ -5,11 +5,23 @@ from datetime import UTC, datetime
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
-from src.models.analysis import FactVerification
+from src.config.settings import settings
+from src.models.analysis import FactVerification, ImpactScore
 from src.models.processed_news import ProcessedNews
 from src.services.llm_service import llm_service, map_llm_calls
 
 logger = logging.getLogger(__name__)
+
+
+def worth_verifying():
+    """SQL criterion: the article matters enough to have its facts checked.
+
+    Uses the threshold that decides whether an article leads to predictions.
+    All other articles cost an LLM call whose result nobody acts on.
+    """
+    return ProcessedNews.news_id.in_(select(ImpactScore.news_id).where(
+        ImpactScore.impact_score >= settings.min_prediction_impact_threshold
+    ))
 
 
 class FactVerificationAgent:
@@ -177,22 +189,24 @@ class FactVerificationAgent:
 {{
   "claims_verified": [
     {{
-      "claim": "Specific claim from article",
-      "verdict": "verified|unverifiable|false",
-      "confidence": 0.95,
-      "reasoning": "Why this verdict was reached"
+      "claim": "<the claim>",
+      "verdict": "<verified, unverifiable or false>",
+      "confidence": <certainty of the verdict, 0.0-1.0>,
+      "reasoning": "<why, in at most 10 words>"
     }}
   ],
   "contradictions": [
     {{
-      "claim_1": "First contradictory statement",
-      "claim_2": "Second contradictory statement",
-      "severity": "high|medium|low"
+      "claim_1": "<first statement>",
+      "claim_2": "<statement that contradicts it>",
+      "severity": "<high, medium or low>"
     }}
   ],
-  "overall_credibility": 0.85,
-  "notes": "Summary of verification findings"
+  "overall_credibility": <credibility of the article, 0.0-1.0>,
+  "notes": "<one sentence>"
 }}
+
+Leave "contradictions" empty unless two claims contradict each other.
 
 Verification Criteria:
 1. Internal consistency - Do claims contradict each other?
@@ -232,7 +246,8 @@ Respond ONLY with JSON."""
                 FactVerification,
                 ProcessedNews.news_id == FactVerification.news_id
             ).where(
-                FactVerification.verification_id.is_(None)
+                FactVerification.verification_id.is_(None),
+                worth_verifying(),
             ).order_by(
                 ProcessedNews.processing_timestamp.desc()
             ).limit(limit)).all()

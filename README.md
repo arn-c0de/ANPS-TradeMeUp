@@ -7,23 +7,25 @@ ANPS-TradeMeUp is a multi-agent news-to-market prediction system. It ingests fin
 
 ## Screenshots
 
+All companies, news and prices shown are made-up demo data.
+
 ### Dashboard
-![Dashboard](images/screenshots/1.0.3-dashboard.png)
+![Dashboard](images/screenshots/1.0.6-dashboard.png)
 
 ### Live Charts
-![Live Charts](images/screenshots/1.0.3-charts.png)
+![Live Charts](images/screenshots/1.0.6-charts.png)
 
 ### News Feed
-![News Feed](images/screenshots/1.0.3-news.png)
+![News Feed](images/screenshots/1.0.6-news.png)
 
 ### Predictions
-![Predictions](images/screenshots/1.0.3-predict.png)
+![Predictions](images/screenshots/1.0.6-predictions.png)
 
 ### Trading Simulations
-![Trading Simulations](images/screenshots/1.0.3-sim.png)
+![Trading Simulations](images/screenshots/1.0.6-simulations.png)
 
 ### Statistics
-![Statistics](images/screenshots/1.0.3-stats.png)
+![Statistics](images/screenshots/1.0.6-statistics.png)
 
 ## Status
 

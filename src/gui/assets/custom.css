@@ -9,6 +9,9 @@
     overflow: hidden;
 }
 
+/* Open charts, above the toolbar in the same card */
+.chart-tabs-row { flex: none; padding-top: 0.45rem; padding-bottom: 0.4rem; border-bottom: 1px solid var(--border); }
+
 /* Chart tab bar - compact browser-like tabs */
 .chart-tab-bar {
     display: flex;

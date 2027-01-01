@@ -8,7 +8,7 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-from src.gui.utils.plot_theme import apply_dark_theme, message_figure
+from src.gui.utils.plot_theme import ACCENT, DOWN, UP, apply_dark_theme, message_figure
 
 
 def create_candlestick_chart(df: pd.DataFrame, symbol: str, title: str = "", show_volume: bool = True, show_ma: bool = False) -> go.Figure:
@@ -50,10 +50,10 @@ def create_candlestick_chart(df: pd.DataFrame, symbol: str, title: str = "", sho
         low=df['Low'],
         close=df['Close'],
         name='Price',
-        increasing_line_color='#00ff88',
-        decreasing_line_color='#ff4444',
-        increasing_fillcolor='rgba(0, 255, 136, 0.3)',
-        decreasing_fillcolor='rgba(255, 68, 68, 0.3)'
+        increasing_line_color=UP,
+        decreasing_line_color=DOWN,
+        increasing_fillcolor='rgba(53, 196, 138, 0.35)',
+        decreasing_fillcolor='rgba(242, 109, 120, 0.35)'
     )
 
     if show_volume:
@@ -70,14 +70,14 @@ def create_candlestick_chart(df: pd.DataFrame, symbol: str, title: str = "", sho
             x=df.index,
             y=ma20,
             name='MA 20',
-            line=dict(color='#ffa500', width=1.5),
+            line=dict(color='#e5b04a', width=1.5),
             opacity=0.7
         )
         ma50_trace = go.Scatter(
             x=df.index,
             y=ma50,
             name='MA 50',
-            line=dict(color='#00bfff', width=1.5),
+            line=dict(color='#4fb9da', width=1.5),
             opacity=0.7
         )
 
@@ -90,7 +90,7 @@ def create_candlestick_chart(df: pd.DataFrame, symbol: str, title: str = "", sho
 
     # Volume bars
     if show_volume:
-        colors = ['#00ff88' if close >= open_ else '#ff4444'
+        colors = [UP if close >= open_ else DOWN
                   for close, open_ in zip(df['Close'], df['Open'])]
 
         fig.add_trace(
@@ -114,7 +114,7 @@ def create_candlestick_chart(df: pd.DataFrame, symbol: str, title: str = "", sho
         margin=dict(l=40, r=15, t=28, b=5, autoexpand=True),
         hovermode='x unified',
         hoverlabel=dict(
-            bgcolor="rgba(30, 30, 30, 0.95)",
+            bgcolor="#1f2735",
             font_size=13,
             font_family="monospace"
         ),
@@ -122,7 +122,7 @@ def create_candlestick_chart(df: pd.DataFrame, symbol: str, title: str = "", sho
         font=dict(
             family="Arial, sans-serif",
             size=12,
-            color="#e0e0e0"
+            color="#8f9bb0"
         ),
         uirevision='constant',  # Maintain UI state on resize
         dragmode='pan'  # Default to pan mode for easier scrolling
@@ -130,7 +130,7 @@ def create_candlestick_chart(df: pd.DataFrame, symbol: str, title: str = "", sho
 
     # Update axes - hide x-axis labels, show only in hover
     fig.update_xaxes(
-        gridcolor='#333',
+        gridcolor='#232c3b',
         showgrid=True,
         zeroline=False,
         type='category',  # Uniform spacing between all data points
@@ -140,7 +140,7 @@ def create_candlestick_chart(df: pd.DataFrame, symbol: str, title: str = "", sho
     )
 
     fig.update_yaxes(
-        gridcolor='#333',
+        gridcolor='#232c3b',
         showgrid=True,
         zeroline=False
     )
@@ -171,9 +171,9 @@ def create_line_chart(df: pd.DataFrame, symbol: str, column: str = 'Close') -> g
         y=df[column],
         mode='lines',
         name=symbol,
-        line=dict(color='#00d9ff', width=2),
+        line=dict(color=ACCENT, width=2),
         fill='tonexty',
-        fillcolor='rgba(0, 217, 255, 0.1)'
+        fillcolor='rgba(91, 155, 255, 0.1)'
     ))
 
     # Update layout
@@ -184,8 +184,8 @@ def create_line_chart(df: pd.DataFrame, symbol: str, column: str = 'Close') -> g
         autosize=True,
         margin=dict(l=50, r=50, t=50, b=50),
         hovermode='x unified',
-        xaxis=dict(gridcolor='#333', showgrid=True),
-        yaxis=dict(gridcolor='#333', showgrid=True)
+        xaxis=dict(gridcolor='#232c3b', showgrid=True),
+        yaxis=dict(gridcolor='#232c3b', showgrid=True)
     )
 
     return fig
@@ -204,7 +204,7 @@ def create_multi_line_chart(data_dict: dict, title: str = "Comparison") -> go.Fi
     """
     fig = go.Figure()
 
-    colors = ['#00d9ff', '#00ff88', '#ffaa00', '#ff4444', '#00aaff']
+    colors = [ACCENT, UP, '#e5b04a', DOWN, '#4fb9da']
 
     for idx, (symbol, df) in enumerate(data_dict.items()):
         if df is not None and not df.empty:
@@ -223,8 +223,8 @@ def create_multi_line_chart(data_dict: dict, title: str = "Comparison") -> go.Fi
         autosize=True,
         margin=dict(l=50, r=50, t=50, b=50),
         hovermode='x unified',
-        xaxis=dict(gridcolor='#333', showgrid=True),
-        yaxis=dict(gridcolor='#333', showgrid=True),
+        xaxis=dict(gridcolor='#232c3b', showgrid=True),
+        yaxis=dict(gridcolor='#232c3b', showgrid=True),
         legend=dict(
             orientation="h",
             yanchor="bottom",

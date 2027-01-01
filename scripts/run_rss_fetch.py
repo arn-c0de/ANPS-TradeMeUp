@@ -16,6 +16,7 @@ sys.path.insert(0, str(project_root))
 from src.agents.ingestion_agent import IngestionAgent
 from src.models.database import SessionLocal
 from src.utils.activity_logger import activity_logger
+from src.utils.pipeline_lock import PipelineLock, try_pipeline_lock
 from src.utils.script_logging import configure_script_logging
 
 configure_script_logging()
@@ -35,11 +36,14 @@ def signal_handler(signum, frame):
 def fetch_once():
     """Execute single RSS fetch"""
     try:
-        with SessionLocal() as db:
-            agent = IngestionAgent(db)
-
-            logger.info("Fetching RSS feeds...")
-            results = agent.fetch_all_rss_feeds()
+        with try_pipeline_lock(PipelineLock.WORK) as work:
+            if work is None:
+                logger.info("A pipeline job is active. Skipping this RSS fetch.")
+                return 0, 0
+            with SessionLocal() as db:
+                agent = IngestionAgent(db)
+                logger.info("Fetching RSS feeds...")
+                results = agent.fetch_all_rss_feeds()
 
         # Calculate totals
         total_new = sum(results.values())

@@ -57,6 +57,15 @@ def _section_header(title: str, icon_name: str):
     return html.H5(icon_text(icon_name, title))
 
 
+def _phase_switch(switch_id: str, title: str, text: str) -> html.Div:
+    """One pipeline phase: name and explanation left, switch right."""
+    return html.Div([
+        html.Div([html.Label(title, htmlFor=switch_id),
+                  html.Div(text, className="text-muted small")]),
+        dbc.Switch(id=switch_id, value=True, className="mb-0"),
+    ], className="setting-row")
+
+
 def create_layout():
     """Create settings tab layout."""
     return dbc.Container([
@@ -69,59 +78,38 @@ def create_layout():
                         html.P("Interval and pipeline phases.", className="text-muted small mb-0")
                     ]),
                     dbc.CardBody([
-                        html.H6("Continuous Pipeline", className="fw-semibold mb-2"),
-                        dbc.Row([
-                            dbc.Col([
-                                dbc.Label("Check Interval (min)", className="small text-muted"),
+                        html.Div([
+                            html.Div([
+                                html.Label("Check interval"),
+                                html.Div("Batch sizes adjust themselves to the run time.",
+                                         className="text-muted small"),
+                            ]),
+                            html.Div(
                                 dcc.Slider(
                                     id="settings-interval",
                                     min=1,
                                     max=60,
                                     step=1,
                                     value=_settings.pipeline_interval_minutes,
-                                    marks={1: "1m", 5: "5m", 10: "10m", 30: "30m", 60: "1h"},
-                                    className="mb-2"
-                                )
-                            ], md=6),
-                            dbc.Col([
-                                html.Small("Batch sizes adjust themselves to the run time.",
-                                           className="text-muted")
-                            ], md=6)
-                        ], className="mb-4"),
-
-                        html.Hr(),
-                        html.H6("Pipeline Phases", className="fw-semibold mb-2"),
-                        html.P("Enable or disable phases to control token usage and performance.",
-                               className="text-muted small mb-3"),
-                        dbc.Row([
-                            dbc.Col([
-                                dbc.Label("Phase 13: Fact Verification", className="fw-bold small"),
-                                html.P("Verify factual claims (uses many tokens).", className="text-muted small mb-2"),
-                                dbc.Switch(id="settings-enable-fact-checking", label="Enable", value=True, className="mb-3")
-                            ], md=6),
-                            dbc.Col([
-                                dbc.Label("Phase 14: Confidence Calibration", className="fw-bold small"),
-                                html.P("Calibrate prediction confidence scores.", className="text-muted small mb-2"),
-                                dbc.Switch(id="settings-enable-calibration", label="Enable", value=True, className="mb-3")
-                            ], md=6)
-                        ]),
-                        dbc.Row([
-                            dbc.Col([
-                                dbc.Label("Phase 15: Meta-Strategy Ensemble", className="fw-bold small"),
-                                html.P("Ensemble predictions from multiple models.", className="text-muted small mb-2"),
-                                dbc.Switch(id="settings-enable-meta-strategy", label="Enable", value=True, className="mb-3")
-                            ], md=6),
-                            dbc.Col([
-                                dbc.Label("Phase 12: Scenario Generation", className="fw-bold small"),
-                                html.P("Stress-test scenarios for predictions.", className="text-muted small mb-2"),
-                                dbc.Switch(id="settings-enable-scenarios", label="Enable", value=True, className="mb-3")
-                            ], md=6)
-                        ]),
-
-                        html.Hr(),
-                        dbc.Button("Save Pipeline Settings", id="btn-save-settings",
-                                   color="primary", className="w-100"),
-                        html.Div(id="settings-save-status", className="mt-3")
+                                    marks={1: "1m", 15: "15m", 30: "30m", 60: "1h"},
+                                ),
+                                className="setting-wide",
+                            ),
+                        ], className="setting-row"),
+                        _phase_switch("settings-enable-scenarios", "Scenario Generation",
+                                      "Phase 12. Stress-test scenarios for predictions."),
+                        _phase_switch("settings-enable-fact-checking", "Fact Verification",
+                                      "Phase 13. Verify factual claims (uses many tokens)."),
+                        _phase_switch("settings-enable-calibration", "Confidence Calibration",
+                                      "Phase 14. Calibrate prediction confidence scores."),
+                        _phase_switch("settings-enable-meta-strategy", "Meta-Strategy Ensemble",
+                                      "Phase 15. Ensemble predictions from multiple models."),
+                        html.Div(
+                            dbc.Button(icon_text("check", "Save Pipeline Settings"), id="btn-save-settings",
+                                       color="primary", size="sm"),
+                            className="form-actions",
+                        ),
+                        html.Div(id="settings-save-status", className="mt-2")
                     ])
                 ], className="mb-3"),
 
@@ -159,10 +147,12 @@ def create_layout():
                         ]),
                         html.Div(id="llm-provider-settings"),
                         dbc.Alert(id="llm-cost-info", color="info", className="mt-3"),
-                        html.Hr(),
-                        dbc.Button("Save LLM Settings", id="btn-save-llm-settings",
-                                   color="primary", className="w-100"),
-                        html.Div(id="llm-settings-save-status", className="mt-3")
+                        html.Div(
+                            dbc.Button(icon_text("check", "Save LLM Settings"), id="btn-save-llm-settings",
+                                       color="primary", size="sm"),
+                            className="form-actions",
+                        ),
+                        html.Div(id="llm-settings-save-status", className="mt-2")
                     ])
                 ], className="mb-3")
             ], lg=7),
@@ -171,9 +161,8 @@ def create_layout():
             dbc.Col([
                 dbc.Card([
                     dbc.CardHeader([
-                        _section_header("Database", "database"),
-                        html.P("Delete data. Actions cannot be undone.",
-                               className="text-warning small mb-0")
+                        _section_header("Danger Zone", "triangle-alert"),
+                        html.P("Deleted data cannot be restored.", className="text-muted small mb-0")
                     ]),
                     dbc.CardBody([
                         html.H6("Clear News", className="fw-semibold mb-2"),
@@ -207,12 +196,12 @@ def create_layout():
                                 ], id="custom-date-container")
                             ], md=6)
                         ], className="mb-3"),
-                        dbc.Button("Clear News", id="btn-clear-news", color="danger", outline=True,
-                                   className="w-100 mb-2"),
+                        dbc.Button(icon_text("trash-2", "Clear News"), id="btn-clear-news", color="danger",
+                                   outline=True, size="sm"),
                         html.Div(id="news-clear-status"),
 
                         html.Hr(),
-                        html.H6("Clear Predictions", className="fw-semibold mb-3"),
+                        html.H6("Clear Predictions", className="fw-semibold mb-2"),
                         dbc.Row([
                             dbc.Col([
                                 dbc.Label("Time Range", className="small text-muted"),
@@ -229,19 +218,19 @@ def create_layout():
                                 )
                             ], md=6)
                         ], className="mb-3"),
-                        dbc.Button("Clear Predictions", id="btn-clear-predictions", color="danger", outline=True,
-                                   className="w-100 mb-2"),
+                        dbc.Button(icon_text("trash-2", "Clear Predictions"), id="btn-clear-predictions",
+                                   color="danger", outline=True, size="sm"),
                         html.Div(id="pred-clear-status"),
 
                         html.Hr(),
-                        html.H6(icon_text("triangle-alert", "Clear Entire Database"), className="fw-semibold text-danger mb-2"),
+                        html.H6("Clear Entire Database", className="fw-semibold mb-1"),
                         html.P("All data (News, Predictions, Entities, …) will be deleted.",
-                               className="text-danger small mb-3"),
-                        dbc.Button("Clear Entire Database", id="btn-clear-all",
-                                   color="danger", outline=True, className="w-100"),
-                        html.Div(id="all-clear-status", className="mt-3")
+                               className="text-muted small mb-2"),
+                        dbc.Button(icon_text("trash-2", "Clear Entire Database"), id="btn-clear-all",
+                                   color="danger", size="sm"),
+                        html.Div(id="all-clear-status", className="mt-2")
                     ])
-                ], className="mb-3")
+                ], className="danger-zone mb-3")
             ], lg=5)
         ]),
 

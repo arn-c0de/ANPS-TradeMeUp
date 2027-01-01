@@ -52,6 +52,10 @@ Older `docker-compose` v1:
 COMPOSE_PROFILES=worker docker-compose up -d --no-recreate worker
 ```
 
+The worker restarts after a failure. A clean stop from the dashboard leaves it
+stopped. Use the same Compose command to start it again. A manual pipeline run
+or backfill needs an idle processing slot on the same database.
+
 ## One-shot pipeline with OpenAI in Docker
 
 Set `OPENAI_API_KEY` in `.env`, then run:

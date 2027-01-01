@@ -166,61 +166,46 @@ AGENT_TESTS = {
 }
 
 
+_TIER_ICONS = {"1": "rss", "2": "brain", "3": "chart-column", "4": "target", "5": "gauge", "6": "flask-conical"}
+
+
+def _tier_card(tier: str, agents: list) -> dbc.Card:
+    """All agents of one tier as rows of a single card."""
+    number, name = tier.removeprefix("TIER ").split(": ", 1)
+    return dbc.Card([
+        dbc.CardHeader([
+            html.H5(icon_text(_TIER_ICONS.get(number, "bot"), name)),
+            html.Span(f"Tier {number}", className="text-muted small"),
+        ]),
+        html.Div([_agent_row(key, info) for key, info in agents]),
+    ], className="mb-3")
+
+
 def create_layout():
     """Create testing tab layout"""
-
-    # Group agents by tier
     tiers = {}
     for agent_key, agent_info in AGENT_TESTS.items():
-        tier = agent_info["tier"]
-        if tier not in tiers:
-            tiers[tier] = []
-        tiers[tier].append((agent_key, agent_info))
+        tiers.setdefault(agent_info["tier"], []).append((agent_key, agent_info))
 
-    # Create agent test cards grouped by tier
-    tier_sections = []
-    for tier_name, agents in sorted(tiers.items()):
-        agent_cards = []
-        for agent_key, agent_info in agents:
-            card = create_agent_test_card(agent_key, agent_info)
-            agent_cards.append(dbc.Col(card, md=6, xl=4, className="mb-3"))
-
-        tier_section = html.Div([
-            html.H5(tier_name.replace("TIER", "Tier"), className="mb-2 mt-2"),
-            dbc.Row(agent_cards)
-        ])
-        tier_sections.append(tier_section)
+    # Two columns of similar length, tiers in reading order
+    columns, placed = ([], []), 0
+    for tier, agents in sorted(tiers.items()):
+        columns[placed * 2 >= len(AGENT_TESTS)].append(_tier_card(tier, agents))
+        placed += len(agents)
 
     return dbc.Container([
-        # Header with bulk actions
-        dbc.Row([
-            dbc.Col([
-                dbc.Card([
-                    dbc.CardBody([
-                        dbc.Row([
-                            dbc.Col([
-                                html.H5(icon_text("flask-conical", "Agent Testing Suite"), className="mb-0"),
-                                html.P("Test individual agents for functionality and health", className="text-muted small mb-0")
-                            ], width=6),
-                            dbc.Col([
-                                dbc.Button(icon_text("rocket", "Test All Agents"), id="btn-test-all", color="primary", className="me-2"),
-                                dbc.Button(icon_text("refresh-cw", "Reset Results"), id="btn-reset-tests", color="secondary", outline=True),
-                            ], width=6, className="text-end")
-                        ])
-                    ])
-                ])
-            ], width=12)
-        ], className="mb-3"),
+        html.Div([
+            html.Span("Check each agent for a working setup", className="text-muted small"),
+            html.Div([
+                dbc.Button(icon_text("play", "Test All Agents"), id="btn-test-all", color="primary", size="sm"),
+                dbc.Button(icon_text("refresh-cw", "Reset Results"), id="btn-reset-tests",
+                           color="secondary", outline=True, size="sm"),
+            ], className="card-tools"),
+        ], className="page-bar"),
 
-        # Overall status summary
-        dbc.Row([
-            dbc.Col([
-                html.Div(id="test-summary")
-            ], width=12)
-        ], className="mb-3"),
+        html.Div(id="test-summary"),
 
-        # Agent test cards grouped by tier
-        html.Div(tier_sections),
+        dbc.Row([dbc.Col(cards, lg=6) for cards in columns]),
 
         # Detailed error log modal
         dbc.Modal([
@@ -240,56 +225,23 @@ def create_layout():
     ], fluid=True)
 
 
-def create_agent_test_card(agent_key, agent_info):
-    """Create individual agent test card"""
-    return dbc.Card([
-        dbc.CardHeader([
-            html.Div([
-                html.Span(f"Agent {agent_info['id']}: ", className="text-muted"),
-                html.Span(agent_info['name']),
-                dbc.Badge("", id=f"badge-{agent_key}", className="ms-2")
-            ])
-        ]),
-        dbc.CardBody([
-            html.P(agent_info['description'], className="text-muted small mb-2"),
-            dbc.Row([
-                dbc.Col([
-                    html.Div([
-                        html.Strong("Module: ", className="small"),
-                        html.Code(agent_info['module'], className="small text-info")
-                    ], className="mb-1"),
-                    html.Div([
-                        html.Strong("Class: ", className="small"),
-                        html.Code(agent_info['class'], className="small text-info")
-                    ], className="mb-2")
-                ], width=12)
-            ]),
-            dbc.Row([
-                dbc.Col([
-                    dbc.Button(
-                        icon_text("flask-conical", "Test Agent"),
-                        id=f"btn-test-{agent_key}",
-                        color="primary",
-                        size="sm",
-                        outline=True,
-                        className="w-100"
-                    )
-                ], width=6),
-                dbc.Col([
-                    dbc.Button(
-                        icon_text("scroll-text", "View Details"),
-                        id=f"btn-details-{agent_key}",
-                        color="info",
-                        size="sm",
-                        outline=True,
-                        className="w-100",
-                        disabled=True
-                    )
-                ], width=6)
-            ]),
-            html.Div(id=f"result-{agent_key}", className="mt-3")
-        ])
-    ])
+def _agent_row(agent_key, agent_info):
+    """One agent: number, name, what it does, last result and actions"""
+    return html.Div([
+        html.Span(agent_info["id"], className="agent-number"),
+        html.Div([
+            html.Div(agent_info["name"], title=f"{agent_info['module']}.{agent_info['class']}"),
+            html.Div(agent_info["description"], className="text-muted small"),
+        ], className="agent-info"),
+        dbc.Badge("", id=f"badge-{agent_key}"),
+        html.Div([
+            dbc.Button(icon_text("play", "Test"), id=f"btn-test-{agent_key}",
+                       color="primary", size="sm", outline=True),
+            dbc.Button(icon("scroll-text"), id=f"btn-details-{agent_key}", color="secondary",
+                       size="sm", outline=True, disabled=True, title="View error details"),
+        ], className="table-actions"),
+        html.Div(id=f"result-{agent_key}", className="agent-result"),
+    ], className="agent-row")
 
 
 def test_agent(agent_key):
@@ -498,25 +450,25 @@ def get_test_summary(test_results):
             dbc.Row([
                 dbc.Col([
                     html.Div([
-                        html.H2(f"{passed}/{total}", className="text-success mb-0"),
+                        html.Div(f"{passed}/{total}", className="metric-value text-success"),
                         html.P("Tests Passed", className="text-muted small mb-0")
                     ], className="text-center")
                 ], width=3),
                 dbc.Col([
                     html.Div([
-                        html.H2(f"{failed}", className="text-danger mb-0"),
+                        html.Div(f"{failed}", className="metric-value text-danger"),
                         html.P("Tests Failed", className="text-muted small mb-0")
                     ], className="text-center")
                 ], width=3),
                 dbc.Col([
                     html.Div([
-                        html.H2(f"{(passed/total*100):.0f}%", className="text-primary mb-0"),
+                        html.Div(f"{(passed/total*100):.0f}%", className="metric-value text-primary"),
                         html.P("Success Rate", className="text-muted small mb-0")
                     ], className="text-center")
                 ], width=3),
                 dbc.Col([
                     html.Div([
-                        html.H2(icon("circle-check", "text-success") if failed == 0 else icon("triangle-alert", "text-warning"), className="mb-0"),
+                        html.Div(icon("circle-check", "text-success") if failed == 0 else icon("triangle-alert", "text-warning"), className="metric-value"),
                         html.P("Overall Status", className="text-muted small mb-0")
                     ], className="text-center")
                 ], width=3)
@@ -528,19 +480,14 @@ def get_test_summary(test_results):
 def format_test_result(success, message, details):
     """Format test result for display"""
     if success:
-        return dbc.Alert([
-            html.Strong(icon_text("circle-check", "Success: ")),
-            html.Span(message),
-            html.Br(),
-            html.Small(details.get("message", ""), className="text-muted")
-        ], color="success", className="mb-0 mt-2")
+        note = details.get("message", "")
     else:
-        return dbc.Alert([
-            html.Strong(icon_text("circle-x", "Failed: ")),
-            html.Span(message),
-            html.Br(),
-            html.Small("Click 'View Details' for full error", className="text-muted") if details.get("traceback") else None
-        ], color="danger", className="mb-0 mt-2")
+        note = "Open the details for the full error" if details.get("traceback") else ""
+    return html.Div([
+        icon_text("circle-check" if success else "circle-x", message,
+                  "text-success" if success else "text-danger"),
+        html.Span(note, className="text-muted") if note else None,
+    ], className="agent-message")
 
 
 def register_callbacks(app):

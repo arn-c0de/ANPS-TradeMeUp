@@ -28,6 +28,7 @@ from src.gui.helpers.record_browser import (
 )
 from src.gui.utils.icons import icon, icon_text
 from src.gui.utils.options import EXPORT_TIMERANGE_OPTIONS
+from src.gui.utils.ticks import require_active_tab
 from src.models.analysis import (
     FactVerification,
     ImpactScore,
@@ -770,19 +771,19 @@ def create_layout() -> dbc.Container:
                            color="secondary", outline=True, size="sm"),
             ]),
             # Populated by callback
-            dbc.CardBody(html.Div(id="db-stats-row")),
+            dbc.CardBody(html.Div(id="db-stats-row", className="load-area")),
         ], className="mb-3"),
 
         # Main sub-tabs
         dbc.Tabs([
             # ── Browse ────────────────────────────────────────────────────────
             dbc.Tab(label="Browse", tab_class_name="nav-icon icon-search", tab_id="db-tab-browse", children=[
-                html.Div(className="pt-3", children=[
+                dbc.Card(className="mt-3", children=[
                     dbc.Tabs([
                         # News browser
                         dbc.Tab(label="News", tab_class_name="nav-icon icon-newspaper", tab_id="db-browse-news", children=[
-                            html.Div(className="pt-3", children=[
-                                html.Div(id="db-news-table-container"),
+                            dbc.CardBody(className="py-2", children=[
+                                html.Div(id="db-news-table-container", className="load-area"),
                                 html.Div(id="db-news-page-controls"),
                                 # Delete modal trigger
                                 html.Div(id="db-news-delete-status", className="mt-2"),
@@ -790,21 +791,21 @@ def create_layout() -> dbc.Container:
                         ]),
                         # Predictions browser
                         dbc.Tab(label="Predictions", tab_class_name="nav-icon icon-target", tab_id="db-browse-preds", children=[
-                            html.Div(className="pt-3", children=[
-                                html.Div(id="db-pred-table-container"),
+                            dbc.CardBody(className="py-2", children=[
+                                html.Div(id="db-pred-table-container", className="load-area"),
                                 html.Div(id="db-pred-page-controls"),
                                 html.Div(id="db-pred-delete-status", className="mt-2"),
                             ])
                         ]),
                         # Simulations browser
                         dbc.Tab(label="Simulations", tab_class_name="nav-icon icon-flask-conical", tab_id="db-browse-sims", children=[
-                            html.Div(className="pt-3", children=[
-                                html.Div(id="db-sim-table-container"),
+                            dbc.CardBody(className="py-2", children=[
+                                html.Div(id="db-sim-table-container", className="load-area"),
                                 html.Div(id="db-sim-page-controls"),
                                 html.Div(id="db-sim-delete-status", className="mt-2"),
                             ])
                         ]),
-                    ], id="db-browse-subtabs", active_tab="db-browse-news"),
+                    ], id="db-browse-subtabs", active_tab="db-browse-news", className="card-tabs"),
                 ])
             ]),
 
@@ -850,8 +851,7 @@ def create_layout() -> dbc.Container:
                                         id="db-export-tables",
                                         options=[{"label": f" {t}", "value": t} for t in _TABLE_ORDER_EXPORT],
                                         value=_TABLE_ORDER_EXPORT,
-                                        labelStyle={"display": "block", "marginBottom": "4px"},
-                                        className="mb-3 small",
+                                        className="check-columns mb-3 small",
                                     ),
                                     dbc.Row([
                                         dbc.Col(
@@ -871,7 +871,7 @@ def create_layout() -> dbc.Container:
                                         color="info", className="small mb-4"
                                     ),
                                     dbc.Button(icon_text("download", "Export to .tmu"), id="db-export-btn",
-                                               color="primary", className="w-100"),
+                                               color="primary"),
                                     html.Div(id="db-export-status", className="mt-3"),
                                     dcc.Download(id="db-export-download"),
                                 ])
@@ -892,19 +892,13 @@ def create_layout() -> dbc.Container:
                                     dcc.Upload(
                                         id="db-import-upload",
                                         children=html.Div([
+                                            icon("upload", "me-2"),
                                             html.Span("Drag & drop a .tmu file here, or "),
                                             html.A("click to browse", className="text-primary"),
                                         ]),
-                                        style={
-                                            "width": "100%", "height": "80px",
-                                            "lineHeight": "80px", "borderWidth": "2px",
-                                            "borderStyle": "dashed", "borderRadius": "8px",
-                                            "textAlign": "center", "borderColor": "#555",
-                                            "backgroundColor": "#1a1a2e",
-                                        },
                                         accept=".tmu,.json",
                                         max_size=MAX_IMPORT_BYTES,
-                                        className="mb-4",
+                                        className="upload-zone mb-3",
                                     ),
                                     # Preview area
                                     html.Div(id="db-import-preview"),
@@ -955,7 +949,7 @@ def create_layout() -> dbc.Container:
                                             className="small mb-3",
                                         ),
                                         dbc.Button(icon_text("check", "Confirm Import"), id="db-import-confirm-btn",
-                                                   color="success", className="w-100"),
+                                                   color="success"),
                                         html.Div(id="db-import-result", className="mt-3"),
                                     ]),
                                 ])
@@ -1032,9 +1026,10 @@ def register_callbacks(app) -> None:
     @app.callback(
         Output("db-stats-row", "children"),
         [Input("tabs", "active_tab"), Input("db-refresh-stats", "n_clicks")],
-        prevent_initial_call=False,
+        prevent_initial_call=True,
     )
     def _refresh_stats(active_tab, _n):
+        require_active_tab(active_tab, "databases")
         # An explicit refresh click must re-query, not re-serve the cache.
         if dash.callback_context.triggered_id == "db-refresh-stats":
             _query_db_stats.cache_invalidate()
@@ -1322,10 +1317,12 @@ def register_callbacks(app) -> None:
         Output("db-history-table", "children"),
         [Input("db-history-refresh", "n_clicks"),
          Input("db-history-clear-status", "children"),
-         Input("db-main-tabs", "active_tab")],
-        prevent_initial_call=False,
+         Input("db-main-tabs", "active_tab"),
+         Input("tabs", "active_tab")],
+        prevent_initial_call=True,
     )
-    def _render_history(_refresh, _clear, active_main):
+    def _render_history(_refresh, _clear, active_main, active_tab):
+        require_active_tab(active_tab, "databases")
         events = _load_history()
         if not events:
             return html.P("No import/export history yet.", className="text-muted")

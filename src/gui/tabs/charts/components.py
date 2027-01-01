@@ -120,6 +120,7 @@ def get_stock_chart_components(
             # The Graph component will still have its ID, and JavaScript can access the data attribute from parent
             chart_graph = html.Div(
                 chart_graph,
+                style={'flex': '1 1 auto', 'height': '100%', 'minHeight': 0},
                 **{'data-last-update': last_update_str}
             )
 
@@ -682,7 +683,7 @@ def render_multi_panel_layout(layout: str, panels_config: dict, fullscreen: bool
         elif layout in ['split-vertical', 'split-horizontal']:
             panel_height = '500px'
         else:
-            panel_height = '600px'
+            panel_height = 'max(560px, calc(100vh - 190px))'
 
     panel_style = {
         'height': panel_height,

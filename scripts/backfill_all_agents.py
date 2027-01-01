@@ -22,13 +22,14 @@ project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
 from sqlalchemy import func, select
+from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Session
 
 from src.agents import build_agent
 from src.agents.content_understanding_agent import ContentUnderstandingAgent
 from src.agents.data_quality_agent import DataQualityAgent
 from src.agents.entity_mapping_agent import EntityMappingAgent, entity_attempts_left
-from src.agents.fact_verification_agent import FactVerificationAgent
+from src.agents.fact_verification_agent import FactVerificationAgent, worth_verifying
 from src.agents.impact_scoring_agent import ImpactScoringAgent
 from src.agents.prediction_agent import PredictionAgent
 from src.agents.regime_detection_agent import RegimeDetectionAgent
@@ -40,6 +41,7 @@ from src.models.database import SessionLocal
 from src.models.entities import NewsEntityMapping
 from src.models.processed_news import ProcessedNews
 from src.models.raw_news import RawNews
+from src.utils.pipeline_lock import exclusive_pipeline_work, verify_pipeline_lock
 from src.utils.redact import redact_url, set_status
 from src.utils.script_logging import configure_script_logging
 
@@ -174,16 +176,8 @@ PHASES: list[BackfillPhase] = [
         extra=('total_mappings', 'mappings'),
     ),
     BackfillPhase(
-        key='facts',
-        title='Phase 4: Fact Verification Backfill',
-        label='Fact Verification',
-        noun='articles verified',
-        agent_class=FactVerificationAgent,
-        count_pending=lambda db: _count_missing(db, FactVerification),
-    ),
-    BackfillPhase(
         key='surprises',
-        title='Phase 5: Surprise Quantification Backfill',
+        title='Phase 4: Surprise Quantification Backfill',
         label='Surprise Scoring',
         noun='articles scored',
         agent_class=SurpriseQuantificationAgent,
@@ -194,7 +188,7 @@ PHASES: list[BackfillPhase] = [
     ),
     BackfillPhase(
         key='impact',
-        title='Phase 6: Impact Scoring Backfill',
+        title='Phase 5: Impact Scoring Backfill',
         label='Impact Scoring',
         noun='articles scored',
         agent_class=ImpactScoringAgent,
@@ -202,6 +196,15 @@ PHASES: list[BackfillPhase] = [
         # The agent reports this as 'total_scores'; the previous code read a
         # non-existent 'impact_scores' key, so the tally always showed 0.
         extra=('total_scores', 'impact scores created'),
+    ),
+    # Only articles with a high impact score are verified, so this follows the scoring
+    BackfillPhase(
+        key='facts',
+        title='Phase 6: Fact Verification Backfill',
+        label='Fact Verification',
+        noun='articles verified',
+        agent_class=FactVerificationAgent,
+        count_pending=lambda db: _count_missing(db, FactVerification, worth_verifying()),
     ),
     BackfillPhase(
         key='predictions',
@@ -216,7 +219,7 @@ PHASES: list[BackfillPhase] = [
 ]
 
 
-def run_phase(phase: BackfillPhase, db: Session, default_batch_size: int) -> int:
+def run_phase(phase: BackfillPhase, db: Session, default_batch_size: int, work: Connection) -> int:
     """Drive one phase's agent until it stops making progress.
 
     Returns the number of rows the agent reported processing. The agents own
@@ -244,6 +247,7 @@ def run_phase(phase: BackfillPhase, db: Session, default_batch_size: int) -> int
 
     last_remaining = pending
     for _ in range(max_iterations):
+        verify_pipeline_lock(work)
         result = agent.process_batch(limit=batch_size)
 
         batch_processed = result.get('processed', 0)
@@ -311,7 +315,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main():
     """Run complete backfill process"""
     args = build_parser().parse_args()
+    with exclusive_pipeline_work() as work:
+        _run_backfill(args, work)
 
+
+def _run_backfill(args: argparse.Namespace, work: Connection):
     start_time = datetime.now()
 
     print("=" * 80)
@@ -331,8 +339,9 @@ def main():
                     logger.info(f"Skipping {phase.label.lower()}")
                     stats[phase.key] = 0
                     continue
-                stats[phase.key] = run_phase(phase, db, args.batch_size)
+                stats[phase.key] = run_phase(phase, db, args.batch_size, work)
 
+            verify_pipeline_lock(work)
             stats['regime'] = update_market_regime(db)
 
         duration = (datetime.now() - start_time).total_seconds()

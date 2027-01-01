@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from src.gui.utils.callbacks import safe_callback
-from src.gui.utils.ticks import tab_tick
+from src.gui.utils.ticks import live_callback, tab_tick
 from src.gui.utils.triggers import parse_component_id
 from src.models.database import engine as _engine
 from src.models.predictions import Prediction
@@ -71,13 +71,15 @@ def _load_entity_page(fetch, search_term, date_range, scroll_value, limit):
 def register_callbacks(app):
     """Register statistics tab callbacks."""
 
-    @app.callback(
+    @live_callback(
+        app,
         Output("statistics-metrics", "children"),
         [tab_tick("statistics"),
          Input("stats-date-range", "start_date"),
          Input("stats-date-range", "end_date"),
          Input("stats-granularity", "value"),
-         Input("active-filter-store", "data")]
+         Input("active-filter-store", "data")],
+        prevent_initial_call=True,
     )
     @safe_callback(default_return=html.Div("Unable to load statistics", className="text-warning p-3"))
     def update_statistics_metrics(n, start_date, end_date, granularity, active_filter):
@@ -174,13 +176,15 @@ def register_callbacks(app):
             styles[7] = False
         return styles
 
-    @app.callback(
+    @live_callback(
+        app,
         [Output("event-distribution-chart", "figure"),
          Output("quality-distribution-chart", "figure")],
         [tab_tick("statistics"),
          Input("stats-date-range", "start_date"),
          Input("stats-date-range", "end_date"),
-         Input("active-filter-store", "data")]
+         Input("active-filter-store", "data")],
+        prevent_initial_call=True,
     )
     @safe_callback(default_return=(go.Figure(), go.Figure()))
     def update_statistics_charts(n, start_date, end_date, active_filter):
@@ -190,63 +194,74 @@ def register_callbacks(app):
             get_quality_distribution_chart(_engine, date_range=date_range),
         )
 
-    @app.callback(
+    @live_callback(
+        app,
         Output("sentiment-distribution-chart", "figure"),
         [tab_tick("statistics"),
          Input("stats-date-range", "start_date"),
          Input("stats-date-range", "end_date"),
-         Input("active-filter-store", "data")]
+         Input("active-filter-store", "data")],
+        prevent_initial_call=True,
     )
     def update_sentiment_chart(n, start_date, end_date, active_filter):
         date_range = _resolve_stats_date_range(start_date, end_date, active_filter)
         return get_sentiment_distribution_chart(_engine, date_range=date_range)
 
-    @app.callback(
+    @live_callback(
+        app,
         Output("impact-distribution-chart", "figure"),
         [tab_tick("statistics"),
          Input("stats-date-range", "start_date"),
          Input("stats-date-range", "end_date"),
-         Input("active-filter-store", "data")]
+         Input("active-filter-store", "data")],
+        prevent_initial_call=True,
     )
     def update_impact_chart(n, start_date, end_date, active_filter):
         date_range = _resolve_stats_date_range(start_date, end_date, active_filter)
         return get_impact_distribution_chart(_engine, date_range=date_range)
 
-    @app.callback(
+    @live_callback(
+        app,
         Output("top-entities-list", "children"),
         [tab_tick("statistics"),
          Input("stats-date-range", "start_date"),
          Input("stats-date-range", "end_date"),
-         Input("active-filter-store", "data")]
+         Input("active-filter-store", "data")],
+        prevent_initial_call=True,
     )
     def update_top_entities(n, start_date, end_date, active_filter):
         date_range = _resolve_stats_date_range(start_date, end_date, active_filter)
         return get_top_entities_list(_engine, date_range=date_range)
 
-    @app.callback(
+    @live_callback(
+        app,
         Output("news-volume-chart", "figure"),
         [tab_tick("statistics"),
          Input("stats-date-range", "start_date"),
          Input("stats-date-range", "end_date"),
-         Input("active-filter-store", "data")]
+         Input("active-filter-store", "data")],
+        prevent_initial_call=True,
     )
     def update_news_volume(n, start_date, end_date, active_filter):
         date_range = _resolve_stats_date_range(start_date, end_date, active_filter)
         return get_news_volume_chart(_engine, date_range=date_range)
 
-    @app.callback(
+    @live_callback(
+        app,
         Output("entity-sentiment-chart", "figure"),
         [tab_tick("statistics"),
          Input("stats-date-range", "start_date"),
          Input("stats-date-range", "end_date"),
          Input("active-filter-store", "data"),
-         Input("sentiment-timeframe-selector", "value")]
+         Input("sentiment-timeframe-selector", "value")],
+        prevent_initial_call=True,
     )
     def update_entity_sentiment_chart(n, start_date, end_date, active_filter, timeframe):
         date_range = _resolve_stats_date_range(start_date, end_date, active_filter)
         return get_entity_sentiment_chart(_engine, date_range=date_range, timeframe=timeframe)
 
-    @app.callback(
+    @live_callback(
+        app,
         [Output("top-positive-entities", "children"),
          Output("positive-entities-limit", "data")],
         [tab_tick("statistics"),
@@ -255,7 +270,8 @@ def register_callbacks(app):
          Input("active-filter-store", "data"),
          Input("positive-entity-search-input", "value"),
          Input("positive-entities-scroll-trigger", "value")],
-        [State("positive-entities-limit", "data")]
+        [State("positive-entities-limit", "data")],
+        prevent_initial_call=True,
     )
     def update_top_positive_entities(n, start_date, end_date, active_filter, search_term, scroll_trigger_value, current_limit):
         date_range = _resolve_stats_date_range(start_date, end_date, active_filter)
@@ -263,7 +279,8 @@ def register_callbacks(app):
             get_top_positive_entities, search_term, date_range, scroll_trigger_value, current_limit
         )
 
-    @app.callback(
+    @live_callback(
+        app,
         [Output("top-negative-entities", "children"),
          Output("negative-entities-limit", "data")],
         [tab_tick("statistics"),
@@ -272,7 +289,8 @@ def register_callbacks(app):
          Input("active-filter-store", "data"),
          Input("negative-entity-search-input", "value"),
          Input("negative-entities-scroll-trigger", "value")],
-        [State("negative-entities-limit", "data")]
+        [State("negative-entities-limit", "data")],
+        prevent_initial_call=True,
     )
     def update_top_negative_entities(n, start_date, end_date, active_filter, search_term, scroll_trigger_value, current_limit):
         date_range = _resolve_stats_date_range(start_date, end_date, active_filter)
@@ -280,7 +298,8 @@ def register_callbacks(app):
             get_top_negative_entities, search_term, date_range, scroll_trigger_value, current_limit
         )
 
-    @app.callback(
+    @live_callback(
+        app,
         [Output("entity-details-table", "children"),
          Output("entity-table-sort-store", "data")],
         [tab_tick("statistics"),
@@ -291,7 +310,7 @@ def register_callbacks(app):
          Input({"type": "sort-column-btn", "column": ALL}, "n_clicks")],
         [State("entity-table-sort-store", "data"),
          State({"type": "sort-column-btn", "column": ALL}, "id")],
-        prevent_initial_call=False
+        prevent_initial_call=True,
     )
     def update_entity_details_table(n, start_date, end_date, active_filter, search_term, sort_clicks, sort_state, button_ids):
         from dash import callback_context
@@ -358,9 +377,11 @@ def register_callbacks(app):
         title, body = get_entity_full_details(_engine, entity_data["entity_name"])
         return title, body
 
-    @app.callback(
+    @live_callback(
+        app,
         Output("index-trends-display", "children"),
-        tab_tick("statistics")
+        tab_tick("statistics"),
+        prevent_initial_call=True,
     )
     def update_index_trends(n_intervals):
         return get_index_trends(_engine)

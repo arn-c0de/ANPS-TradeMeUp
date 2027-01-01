@@ -6,6 +6,7 @@ import dash_bootstrap_components as dbc
 from dash import dcc, html
 
 from src.gui.utils.icons import icon_text
+from src.gui.utils.plot_theme import loading_figure
 
 
 def _entity_list_card(direction: str, icon_name: str, title: str) -> dbc.Col:
@@ -14,7 +15,7 @@ def _entity_list_card(direction: str, icon_name: str, title: str) -> dbc.Col:
         dbc.Card([
             dbc.CardHeader([
                 html.Div([
-                    html.H5(icon_text(icon_name, title), className="mb-0 d-inline"),
+                    html.H5(icon_text(icon_name, title), className="mb-0"),
                     dbc.Input(
                         id=f"{direction}-entity-search-input",
                         type="text",
@@ -28,13 +29,14 @@ def _entity_list_card(direction: str, icon_name: str, title: str) -> dbc.Col:
             dbc.CardBody([
                 html.Div(
                     id=f"top-{direction}-entities",
-                    style={"maxHeight": "420px", "overflowY": "auto", "overflowX": "hidden"}
+                    className="load-area",
+                    style={"maxHeight": "300px", "overflowY": "auto", "overflowX": "hidden"}
                 ),
                 dcc.Input(id=f"{direction}-entities-scroll-trigger", type="hidden", value="0"),
                 html.Small("Sorted by average sentiment score", className="text-muted d-block mt-2")
             ])
         ])
-    ], width=6)
+    ], lg=6)
 
 
 def create_layout():
@@ -70,7 +72,7 @@ def create_layout():
                                     end_date=None,
                                     display_format="YYYY-MM-DD"
                                 )
-                            ], width=2),
+                            ], width=3),
                             dbc.Col([
                                 html.Small("Quick Select", className="field-label"),
                                 dbc.ButtonGroup([
@@ -83,7 +85,7 @@ def create_layout():
                                     dbc.Button("1y", id="quick-1y", size="sm", outline=True, color="primary"),
                                     dbc.Button("All", id="quick-all", size="sm", outline=True, color="primary")
                                 ], size="sm")
-                            ], width=5),
+                            ], width=4),
                             dbc.Col([
                                 html.Small("Custom (h)", className="field-label"),
                                 dbc.Input(
@@ -108,85 +110,85 @@ def create_layout():
                                 )
                             ], width=1)
                         ], className="g-2")
-                    ], className="py-2 px-3")
-                ], className="filter-card")
+                    ], className="filter-bar")
+                ])
             ], width=12)
         ], className="mb-3"),
 
         # Overall Metrics (compact top bar)
         dbc.Row([
             dbc.Col([
-                html.Div(id="statistics-metrics")
+                html.Div(id="statistics-metrics", className="load-area")
             ], width=12)
         ], className="mb-3"),
 
         # Event & Quality Distribution
         dbc.Row([
             dbc.Col([
-                dbc.Card([
+                dbc.Card(className="h-100", children=[
                     dbc.CardHeader(html.H5(icon_text("trending-up", "Event Type Distribution"))),
                     dbc.CardBody([
-                        dcc.Graph(id="event-distribution-chart", style={"height": "280px"})
+                        dcc.Graph(id="event-distribution-chart", figure=loading_figure(), style={"height": "240px"})
                     ])
                 ])
-            ], width=6),
+            ], lg=6),
             dbc.Col([
-                dbc.Card([
+                dbc.Card(className="h-100", children=[
                     dbc.CardHeader(html.H5(icon_text("target", "Quality Distribution"))),
                     dbc.CardBody([
-                        dcc.Graph(id="quality-distribution-chart", style={"height": "280px"})
+                        dcc.Graph(id="quality-distribution-chart", figure=loading_figure(), style={"height": "240px"})
                     ])
                 ])
-            ], width=6)
-        ], className="mb-3"),
+            ], lg=6)
+        ], className="row-gap-3 mb-3"),
 
         # Sentiment, Impact & Top Entities
         dbc.Row([
             dbc.Col([
-                dbc.Card([
+                dbc.Card(className="h-100", children=[
                     dbc.CardHeader(html.H5(icon_text("smile", "Sentiment Distribution"))),
                     dbc.CardBody([
-                        dcc.Graph(id="sentiment-distribution-chart", style={"height": "280px"})
+                        dcc.Graph(id="sentiment-distribution-chart", figure=loading_figure(), style={"height": "240px"})
                     ], style={"overflow": "hidden"})
                 ])
-            ], width=4),
+            ], lg=4),
             dbc.Col([
-                dbc.Card([
+                dbc.Card(className="h-100", children=[
                     dbc.CardHeader(html.H5(icon_text("zap", "Impact Score Distribution"))),
                     dbc.CardBody([
-                        dcc.Graph(id="impact-distribution-chart", style={"height": "280px"})
+                        dcc.Graph(id="impact-distribution-chart", figure=loading_figure(), style={"height": "240px"})
                     ], style={"overflow": "hidden"})
                 ])
-            ], width=4),
+            ], lg=4),
             dbc.Col([
-                dbc.Card([
+                dbc.Card(className="h-100", children=[
                     dbc.CardHeader(html.H5(icon_text("building-2", "Top Entities"))),
                     dbc.CardBody([
-                        html.Div(id="top-entities-list")
+                        html.Div(id="top-entities-list", className="load-area scroll-240")
                     ])
                 ])
-            ], width=4)
-        ], className="mb-3"),
+            ], lg=4)
+        ], className="row-gap-3 mb-3"),
 
         # Index Trends & Stock Performance
         dbc.Row([
             dbc.Col([
-                dbc.Card([
+                dbc.Card(className="h-100", children=[
                     dbc.CardHeader(html.H5(icon_text("trending-up", "Market Index Trends & Tracked Stocks"))),
                     dbc.CardBody([
-                        html.Div(id="index-trends-display")
+                        html.Div(id="index-trends-display", className="load-area")
                     ])
                 ])
             ], width=12)
         ], className="mb-3"),
 
-        # NEW: Entity Sentiment Analysis
+        # Entity Sentiment Analysis
         dbc.Row([
             dbc.Col([
                 dbc.Card([
                     dbc.CardHeader([
                         html.Div([
-                            html.H5(icon_text("chart-column", "Entity Sentiment Analysis"), className="mb-0 d-inline"),
+                            html.H5(icon_text("chart-column", "Entity Sentiment Analysis"), className="mb-0"),
                             dbc.Select(
                                 id="sentiment-timeframe-selector",
                                 options=[
@@ -202,25 +204,25 @@ def create_layout():
                         ], className="d-flex align-items-center justify-content-between")
                     ]),
                     dbc.CardBody([
-                        dcc.Graph(id="entity-sentiment-chart")
+                        dcc.Graph(id="entity-sentiment-chart", figure=loading_figure())
                     ])
                 ])
             ], width=12)
         ], className="mb-3"),
 
-        # NEW: Top Positive & Negative Entities
+        # Top Positive & Negative Entities
         dbc.Row([
             _entity_list_card("positive", "trending-up", "Positive Entities"),
             _entity_list_card("negative", "trending-down", "Negative Entities"),
         ], className="mb-3"),
 
-        # NEW: Entity Details Table
+        # Entity Details Table
         dbc.Row([
             dbc.Col([
                 dbc.Card([
                     dbc.CardHeader([
                         html.Div([
-                            html.H5(icon_text("building-2", "Entity Details"), className="mb-0 d-inline"),
+                            html.H5(icon_text("building-2", "Entity Details"), className="mb-0"),
                             dbc.Input(
                                 id="entity-search-input",
                                 type="text",
@@ -228,11 +230,12 @@ def create_layout():
                                 className="d-inline-block ms-3",
                                 style={"width": "300px"}
                             )
-                        ], className="d-flex align-items-center")
+                        ], className="d-flex align-items-center justify-content-between")
                     ]),
                     dbc.CardBody([
                         html.Div(
                             id="entity-details-table",
+                            className="load-area",
                             style={
                                 "maxHeight": "500px",
                                 "overflowY": "auto",
@@ -247,10 +250,10 @@ def create_layout():
         # News Volume Over Time
         dbc.Row([
             dbc.Col([
-                dbc.Card([
+                dbc.Card(className="h-100", children=[
                     dbc.CardHeader(html.H5(icon_text("newspaper", "News Volume Over Time"))),
                     dbc.CardBody([
-                        dcc.Graph(id="news-volume-chart", style={"height": "280px"})
+                        dcc.Graph(id="news-volume-chart", figure=loading_figure(), style={"height": "240px"})
                     ])
                 ])
             ], width=12)

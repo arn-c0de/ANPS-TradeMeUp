@@ -16,7 +16,7 @@ class ProcessedNews(Base):
     summary_short = Column(Text)  # 1 sentence
     summary_medium = Column(Text)  # 3-5 sentences
     key_facts = Column(JSONB)  # List of extracted facts with confidence
-    sentiment = Column(JSONB)  # Overall and aspect-based sentiment
+    sentiment = Column(JSONB)  # Overall sentiment with confidence
     event_type = Column(String(50))  # earnings, M&A, regulation, etc.
     event_subtype = Column(String(100))  # More specific classification
     confidence = Column(Float)  # Model confidence 0-1
