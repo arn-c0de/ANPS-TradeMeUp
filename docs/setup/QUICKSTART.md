@@ -5,7 +5,7 @@
 
 ## Prerequisites
 
-- Python 3.11+
+- Python 3.11.5 or later
 - Docker with Compose
 - One LLM provider:
   - Ollama
@@ -105,6 +105,7 @@ python scripts/db/test_db_connection.py
 - The Docker path uses an internal container database URL and runs Alembic plus schema bootstrap automatically.
 - Docker reads `.env`, including API keys. `.env.local` is only needed for local non-container development.
 - `OPENAI_MODEL` defaults to `gpt-4o-mini`.
+- `LLM_CONCURRENCY` sets how many LLM requests run at once. The default `0` means 4 for OpenAI and Anthropic and 1 for Ollama. For Ollama, raise it together with `OLLAMA_NUM_PARALLEL` on the server.
 
 ## Database management
 

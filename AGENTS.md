@@ -43,6 +43,7 @@ Kinds: `route`, `table`, `api`, `env`, `def`, `mod`, `id` (Dash component ids), 
 | JSONB values, numpy conversion | `src/utils/json_helpers.py` |
 | Direction and expected return of a prediction | `src/utils/prediction_math.py` |
 | Id of a clicked Dash component | `parse_component_id()` in `src/gui/utils/triggers.py`; never `split(".")`, tickers such as `BRK.B` contain dots |
+| Parallel LLM calls in a batch | `map_llm_calls()` in `src/services/llm_service.py`; the call must not use a database session |
 | Figure styling, "no data" figures | `src/gui/utils/plot_theme.py` |
 | Dropdown options, prices, time spans | `options.py`, `price_format.py`, `time_format.py` in `src/gui/utils/` |
 | Error handling of a callback | `safe_callback` in `src/gui/utils/callbacks.py` |
@@ -67,4 +68,4 @@ pytest tests -q
 ./run.sh smoke        # checks the running stack, including the test suite
 ```
 
-Tests that need PostgreSQL are skipped when it is unreachable; report them as skipped, not as passed. `tests/test_live_logging.py` takes about 30 seconds.
+Tests that need PostgreSQL are skipped when it is unreachable; report them as skipped, not as passed.

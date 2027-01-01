@@ -6,6 +6,45 @@ All notable changes to this project will be documented in this file.
 
 ## [1.0.6] - 2027-01-01
 
+### Performance
+- Hidden dashboard tabs no longer query the database. All tabs stay mounted, and
+  every one refreshed on each 5-second interval; now only the visible tab does,
+  plus once when it is opened
+- Statistics, dashboard metrics, top performers, news feed and entity table
+  aggregate in SQL instead of loading whole tables into Python. The entity table
+  also no longer multiplies mentions by impact scores
+- Index trends use the shared market data cache instead of downloading every
+  index again on each refresh
+- New migration `dashboard_query_idx` adds missing indexes, and creates
+  `fact_verifications` and `chart_overlays` for databases that were only set up
+  through `alembic upgrade head`
+- Database log records are written in batches by a background thread; errors are
+  still written immediately
+- RSS hosts are fetched in parallel, and known articles are filtered out with one
+  query instead of one failed insert each
+- Correlation analysis loads all prices once per batch instead of twice per pair
+- Content analysis, entity extraction and fact verification send their LLM
+  requests in parallel (`LLM_CONCURRENCY`, by default 4 for OpenAI and Anthropic
+  and 1 for Ollama), and no longer hold a transaction open while waiting
+- Articles that name no tradeable entity are sent to entity extraction once
+  instead of in every iteration; unusable replies are tried three times
+- The entity prompt is a third shorter and no longer asks for people and places,
+  which were discarded. All prompts put the article last, so that providers can
+  reuse the cached instructions
+- Embeddings are requested once per batch instead of once per article
+- RSS feeds are not downloaded again while the pipeline works off a backlog
+- LLM requests rejected for good, such as with a bad API key, are not retried
+- Calibration, model weights, performance monitoring and A/B tests read the few
+  columns they score in one query. Before, they loaded whole rows and passed every
+  id back, which fails beyond 65535 predictions
+- Concurrent requests for the same quote or price history share one download, a
+  symbol without data is not requested again for 60 seconds, and histories of
+  similar length share a cache entry
+- The API's prediction summary counts directions in SQL
+
+### Fixed (news feed)
+- The sentiment filter only searched the newest 500 articles
+
 ### Security
 - `aiohttp` 3.14.3 -> 3.14.5 and `sentence-transformers` 5.4.1 -> 5.6.1, fixing
   the open Dependabot advisories for both, including the critical
