@@ -6,7 +6,8 @@ from types import SimpleNamespace
 
 import pandas as pd
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
 
 from src.services import horizon_outcomes
 from src.services.horizon_outcomes import forward_return, normalize_daily_bars
@@ -196,3 +197,50 @@ def test_costs_match_the_position_taken():
     assert simulation.cost_breakdown["commission_bps"] == pytest.approx(40.0)
     position = simulation.simulation_metadata["position_info"]
     assert position["shares"] * 100.0 == pytest.approx(250.0)
+
+
+@pytest.mark.requires_database
+def test_dashboard_accuracy_per_horizon():
+    from src.gui.tabs.dashboard import create_horizon_accuracy, get_horizon_accuracy
+    from src.models.database import engine
+    from src.models.entities import Entity
+    from src.models.predictions import Prediction, PredictionOutcome
+
+    run = uuid.uuid4().hex[:8]
+    now = datetime.now(UTC)
+    before = get_horizon_accuracy(engine).get("20d", {"total": 0, "correct": 0})
+    ids = []
+    with Session(engine) as db:
+        try:
+            db.add(Entity(entity_id=run, entity_type="company", entity_name=run))
+            db.flush()
+            # Three rises, one fall; the last outcome is outside the 30 days
+            for realised, correct, age in ((5.0, True, 1), (4.0, True, 1), (3.0, False, 1),
+                                           (-3.0, False, 1), (9.0, True, 60)):
+                prediction = Prediction(
+                    prediction_id=uuid.uuid4(), entity_id=run, timestamp=now, horizon="20d",
+                    direction_probabilities={"up": 1.0}, expected_return={"mean": 0.01},
+                    confidence=0.5, model_version=run)
+                db.add(prediction)
+                db.flush()
+                ids.append(prediction.prediction_id)
+                db.add(PredictionOutcome(
+                    prediction_id=prediction.prediction_id, horizon_return=realised,
+                    horizon_correct=correct, evaluation_timestamp=now,
+                    horizon_resolved_at=now - timedelta(days=age)))
+            db.commit()
+            entry = get_horizon_accuracy(engine)["20d"]
+            assert entry["total"] - before["total"] == 4
+            assert entry["correct"] - before["correct"] == 2
+            if not before["total"]:
+                assert entry["baseline"] == pytest.approx(0.75)
+        finally:
+            db.rollback()
+            db.execute(delete(PredictionOutcome).where(PredictionOutcome.prediction_id.in_(ids)))
+            db.execute(delete(Prediction).where(Prediction.entity_id == run))
+            db.execute(delete(Entity).where(Entity.entity_id == run))
+            db.commit()
+
+    text = str(create_horizon_accuracy({"5d": {"total": 4, "correct": 2, "baseline": 0.75}}))
+    assert "50%" in text and "Baseline 75%" in text and "too few to judge" in text
+    assert text.count("No finished predictions") == 2

@@ -28,6 +28,8 @@ All notable changes to this project will be documented in this file.
   shares. Costs of normally priced stocks rise, mostly through the minimum
   commission, and small expected returns are held more often
 - The prediction details show the result at the end of the horizon
+- The dashboard shows the accuracy of the last 30 days for 1, 5 and 20 days, next
+  to the score of always naming the most frequent direction
 - Top performers rank by expected gain, so sells are no longer always last, and
   count 5 and 20 trading sessions as 7 and 28 days
 - One simulation without cost data no longer hides the whole simulations table

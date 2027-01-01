@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session, joinedload
 from src.gui.components import metric_card
 from src.gui.utils.callbacks import safe_callback
 from src.gui.utils.icons import icon, icon_text, strip_emoji
-from src.gui.utils.plot_theme import apply_dark_theme
+from src.gui.utils.plot_theme import ACCENT, apply_dark_theme, message_figure
 from src.gui.utils.ticks import tab_tick
 from src.gui.utils.time_format import format_time_ago, format_time_left
 from src.gui.utils.triggers import parse_component_id
@@ -30,10 +30,14 @@ from src.models.trading_simulation import TradingSimulation
 from src.utils.file_tail import iter_lines_reversed, tail_lines
 from src.utils.json_helpers import ensure_dict as _ensure_dict
 from src.utils.log_retention import LOG_RETENTION_HOURS
+from src.utils.prediction_math import FLAT_RETURN_TOLERANCE_PCT
 from src.utils.redact import redact_text
 from src.utils.urls import public_web_link
 
 logger = logging.getLogger(__name__)
+
+# Below this many finished predictions an accuracy is mostly chance
+MIN_ACCURACY_SAMPLES = 30
 
 _SERVER_LOG_CARD_LIMIT = 120
 _SERVER_LOG_MODAL_LIMIT = 500
@@ -237,6 +241,7 @@ def create_layout():
                 dbc.Card([
                     dbc.CardHeader(html.H5(icon_text("chart-line", "Model Performance (30d)"))),
                     dbc.CardBody([
+                        html.Div(id="horizon-accuracy", className="mb-3"),
                         dcc.Graph(id="performance-chart", style={"height": "280px"})
                     ])
                 ])
@@ -798,6 +803,65 @@ def get_daily_accuracy(db_engine, days: int = 30) -> tuple[list, list[float]]:
     return [row[0] for row in rows], [row[1] / row[2] for row in rows]
 
 
+def get_horizon_accuracy(db_engine, days: int = 30) -> dict[str, dict]:
+    """Hits per horizon, next to what always naming the same direction had scored.
+
+    The baseline picks the direction that turned out most frequent, so a model
+    has to beat it to have learned anything.
+    """
+    change = PredictionOutcome.horizon_return
+    stmt = select(
+        Prediction.horizon,
+        func.count().label("total"),
+        func.count().filter(PredictionOutcome.horizon_correct.is_(True)).label("correct"),
+        func.count().filter(change > FLAT_RETURN_TOLERANCE_PCT).label("up"),
+        func.count().filter(change < -FLAT_RETURN_TOLERANCE_PCT).label("down"),
+    ).join(
+        Prediction, PredictionOutcome.prediction_id == Prediction.prediction_id
+    ).where(
+        change.is_not(None),
+        PredictionOutcome.horizon_resolved_at >= datetime.now(UTC) - timedelta(days=days),
+    ).group_by(Prediction.horizon)
+    try:
+        with Session(db_engine) as db:
+            rows = db.execute(stmt).all()
+    except Exception as e:
+        logger.error(f"Error loading accuracy per horizon: {e}", exc_info=True)
+        return {}
+    return {
+        row.horizon: {
+            "total": row.total,
+            "correct": row.correct,
+            "baseline": max(row.up, row.down, row.total - row.up - row.down) / row.total,
+        }
+        for row in rows
+    }
+
+
+def create_horizon_accuracy(stats: dict[str, dict]) -> dbc.Row:
+    """One tile per horizon with accuracy, sample size and baseline."""
+    tiles = []
+    for horizon, label in (("1d", "1 day"), ("5d", "5 days"), ("20d", "20 days")):
+        entry = stats.get(horizon)
+        if not entry:
+            tile = metric_card("target", f"Accuracy after {label}", "—",
+                               meta_left="No finished predictions")
+        else:
+            few = entry["total"] < MIN_ACCURACY_SAMPLES
+            tile = metric_card(
+                "target", f"Accuracy after {label}",
+                f"{entry['correct'] / entry['total']:.0%}",
+                value_class="text-muted" if few else "",
+                meta_left=f"{entry['correct']} of {entry['total']} correct"
+                          + (", too few to judge" if few else ""),
+                meta_right=html.Span(
+                    f"Baseline {entry['baseline']:.0%}",
+                    title="Score of always naming the direction that was most frequent"),
+            )
+        tiles.append(dbc.Col(tile, md=4))
+    return dbc.Row(tiles, className="g-3")
+
+
 def get_server_logs(limit: int):
     """Get recent server logs as a formatted string."""
     return _format_server_logs(_get_server_log_lines(limit))
@@ -887,30 +951,38 @@ def register_callbacks(app):
         return is_open
 
     @app.callback(
+        Output("horizon-accuracy", "children"),
+        tab_tick("dashboard"),
+    )
+    def update_horizon_accuracy(n):
+        return create_horizon_accuracy(get_horizon_accuracy(engine))
+
+    @app.callback(
         Output("performance-chart", "figure"),
         tab_tick("dashboard"),
     )
     def update_performance_chart(n):
         dates, accuracy = get_daily_accuracy(engine)
-        fig = go.Figure()
         if not dates:
-            fig.add_annotation(text="No evaluated predictions yet", showarrow=False,
-                               xref="paper", yref="paper", x=0.5, y=0.5)
+            return message_figure("No finished predictions in the last 30 days")
+        fig = go.Figure()
         fig.add_trace(
             go.Scatter(
                 x=dates,
                 y=accuracy,
                 mode="lines+markers",
                 name="Accuracy",
-                line=dict(color="#5b9bff", width=3),
+                line=dict(color=ACCENT, width=2),
+                marker=dict(size=8),
+                hovertemplate="%{x|%Y-%m-%d}: %{y:.0%}<extra></extra>",
             )
         )
         apply_dark_theme(
             fig,
-            xaxis_title="Date",
+            xaxis_title="Day the horizon ended",
             yaxis_title="Accuracy",
-            yaxis=dict(range=[0, 1]),
-            margin=dict(l=40, r=40, t=40, b=40),
+            yaxis=dict(range=[0, 1.05], tickformat=".0%"),
+            margin=dict(l=40, r=40, t=10, b=40),
         )
         return fig
 
