@@ -58,7 +58,7 @@ if "%choice%"=="1" (
 ) else if "%choice%"=="2" (
     echo ⚡ Running QUICK TEST...
     echo.
-    python scripts\run_mvp_pipeline.py
+    python scripts\run_mvp_pipeline.py --quick
 ) else if "%choice%"=="3" (
     echo.
     echo Available Agents:

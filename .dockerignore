@@ -44,9 +44,13 @@ ENV/
 logs/
 
 # Environment
-.env
-.env.local
-.env.*.local
+**/.env
+**/.env.*
+**/*.env
+!.env.example
+.aws
+.agents
+.codex
 
 # Tests
 .pytest_cache/
@@ -55,6 +59,7 @@ htmlcov/
 
 # Models
 models/*.pkl
+models/*.ubj
 models/*.joblib
 models/*.h5
 

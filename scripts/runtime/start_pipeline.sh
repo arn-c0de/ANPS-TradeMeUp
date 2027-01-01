@@ -26,8 +26,10 @@ echo ""
 "$VENV_PYTHON" scripts/run_continuous_pipeline.py "$@"
 
 # If pipeline exits with error
-if [ $? -ne 0 ]; then
+EXIT_CODE=$?
+if [ $EXIT_CODE -ne 0 ]; then
     echo ""
-    echo "ERROR: Pipeline exited with error code $?"
-    read -p "Press enter to continue..."
+    echo "ERROR: Pipeline exited with error code $EXIT_CODE"
+    [ -t 0 ] && read -p "Press enter to continue..."
 fi
+exit $EXIT_CODE

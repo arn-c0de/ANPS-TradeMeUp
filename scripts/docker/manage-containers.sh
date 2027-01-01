@@ -123,8 +123,12 @@ main() {
 
   detect_compose_command
 
+  # Not through a process substitution: that hides the failure, and an empty
+  # service list makes Compose act on every service.
+  local service_list
+  service_list="$(normalize_services "$@")" || exit 1
   local services=()
-  mapfile -t services < <(normalize_services "$@")
+  mapfile -t services <<< "$service_list"
 
   local use_worker_profile=0
   if printf '%s\n' "${services[@]}" | grep -qx 'worker'; then

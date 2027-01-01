@@ -9,6 +9,10 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 import logging
 
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import inspect
+
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
@@ -28,11 +32,18 @@ def init_database():
             predictions,
             processed_news,
             raw_news,
+            system_logs,
             trading_simulation,
         )
         from src.models.database import Base, engine
 
-        # Create all tables
+        # An empty database gets its schema from Alembic. create_all() alone leaves
+        # no version behind, and every later "alembic upgrade" fails on the
+        # tables that already exist.
+        if not inspect(engine).get_table_names():
+            command.upgrade(Config(str(PROJECT_ROOT / "alembic.ini")), "head")
+
+        # Create whatever is still missing
         Base.metadata.create_all(bind=engine)
         logger.info("✓ All database tables created successfully!")
 

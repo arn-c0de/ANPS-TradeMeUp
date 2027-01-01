@@ -14,7 +14,12 @@ COPY requirements-docker.txt .
 RUN pip install --no-cache-dir --upgrade pip \
     && pip install --no-cache-dir -r requirements-docker.txt
 
-COPY . .
+COPY alembic.ini ./
+COPY config/ config/
+COPY migrations/ migrations/
+COPY scripts/ scripts/
+COPY src/ src/
+COPY tests/ tests/
 
 RUN chmod +x /app/scripts/docker/entrypoint.sh
 

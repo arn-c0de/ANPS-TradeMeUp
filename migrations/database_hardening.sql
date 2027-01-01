@@ -44,9 +44,9 @@ ON processed_news(news_id);
 -- These indexes only include rows matching a condition
 -- = Smaller index size = Faster queries
 
--- Index only high-quality news
+-- Index only high-quality news (the score lives in data_quality_scores)
 CREATE INDEX IF NOT EXISTS idx_high_quality_news
-ON raw_news(published_at, fetched_at)
+ON data_quality_scores(news_id, quality_score)
 WHERE quality_score >= 0.6;
 
 -- Index only high-impact scores (for prediction generation)
@@ -62,7 +62,7 @@ WHERE confidence >= 0.5;
 -- Index only correct prediction outcomes (for learning)
 CREATE INDEX IF NOT EXISTS idx_correct_outcomes
 ON prediction_outcomes(evaluation_timestamp, prediction_id)
-WHERE direction_correct = 1;
+WHERE direction_correct;
 
 
 -- 5. ADD COMPOSITE INDEXES (Frequently Used Together)
@@ -74,7 +74,7 @@ ON predictions(horizon, created_at DESC, confidence DESC);
 
 -- For entity sentiment analysis over time
 CREATE INDEX IF NOT EXISTS idx_entity_news_time
-ON news_entity_mappings(entity_id, created_at DESC);
+ON news_entity_mapping(entity_id, created_at DESC);
 
 -- For regime detection queries
 CREATE INDEX IF NOT EXISTS idx_market_regime_time

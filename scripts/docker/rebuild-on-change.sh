@@ -51,6 +51,17 @@ collect_changed_files() {
   normalize_paths "${tracked[@]}" "${untracked[@]}" | awk '!seen[$0]++'
 }
 
+# Hash of the changes themselves. File names alone miss a second edit of a file
+# that had already been changed.
+changes_signature() {
+  {
+    git diff HEAD --
+    if (( INCLUDE_UNTRACKED )); then
+      git ls-files -z --others --exclude-standard | xargs -0 -r sha256sum --
+    fi
+  } 2>/dev/null | sha256sum | awk '{print $1}'
+}
+
 detect_compose_command() {
   if docker compose version >/dev/null 2>&1; then
     COMPOSE_MODE="v2"
@@ -206,7 +217,7 @@ watch_loop() {
 
   while true; do
     mapfile -t changed_files < <(collect_changed_files)
-    current_signature="$(printf '%s\n' "${changed_files[@]}" | sha256sum | awk '{print $1}')"
+    current_signature="$(changes_signature)"
 
     if [[ "$current_signature" != "$last_signature" ]]; then
       if (( ${#changed_files[@]} > 0 )); then

@@ -4,7 +4,7 @@ version = "1.0.6"
 description = "ANPS (AI News Prediction System) - Multi-Agent News-Based Market Prediction System"
 authors = [{ name = "TradeMeUp Team" }]
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.11.5"
 
 # Runtime dependencies live in requirements.txt, which is the single source of
 # truth: the Docker image installs requirements-docker.txt and there is no

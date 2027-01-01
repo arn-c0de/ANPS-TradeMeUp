@@ -8,7 +8,7 @@
 -- ==========================================
 
 -- 1. Datenbank erstellen
-DROP DATABASE IF EXISTS trademeup;
+\set ON_ERROR_STOP on
 CREATE DATABASE trademeup
     WITH 
     ENCODING = 'UTF8'
@@ -18,13 +18,11 @@ CREATE DATABASE trademeup
 
 -- 2. Benutzer erstellen (optional - Sie können auch 'postgres' verwenden)
 -- Kommentieren Sie die nächsten Zeilen aus, wenn Sie den Benutzer 'postgres' verwenden
-DO $$
-BEGIN
-    IF NOT EXISTS (SELECT FROM pg_user WHERE usename = 'trademeup_user') THEN
-        CREATE USER trademeup_user WITH PASSWORD 'trademeup_pass';
-    END IF;
-END
-$$;
+SELECT NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'trademeup_user') AS create_app_role \gset
+\if :create_app_role
+    CREATE USER trademeup_user;
+    \password trademeup_user
+\endif
 
 -- 3. Berechtigungen vergeben
 GRANT ALL PRIVILEGES ON DATABASE trademeup TO trademeup_user;

@@ -35,11 +35,7 @@ env/
 
 # Environment variables
 .env
-.env.local
-.env.*.local
-.env.production
-.env.development
-.env.test
+.env.*
 *.env
 !*.env.example
 
@@ -63,6 +59,7 @@ htmlcov/
 
 # ML Models
 models/*.pkl
+models/*.ubj
 models/*.joblib
 *.h5
 *.pth

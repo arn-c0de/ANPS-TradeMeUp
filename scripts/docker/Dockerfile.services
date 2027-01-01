@@ -1,0 +1,11 @@
+FROM pgvector/pgvector:pg18 AS postgres
+
+# Apply Debian security updates while upstream rebuilds its image.
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM redis:8-alpine AS redis
+
+# Apply Alpine security updates while upstream rebuilds its image.
+RUN apk upgrade --no-cache

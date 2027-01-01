@@ -9,7 +9,8 @@
 # 4. Sets up environment configuration
 # ============================================================================
 
-set -e  # Exit on error
+set -e
+umask 077
 
 # Resolve the repository root from the script's own location, matching the
 # other scripts here. The .env.local handling further down reads and writes
@@ -20,9 +21,8 @@ cd "$ROOT_DIR"
 
 DB_NAME="trademeup"
 DB_USER="trademeup_user"
-DB_PASS="trademeup_pass"
 DB_HOST="localhost"
-DB_PORT="5432"
+DB_PORT="${PGPORT:-5432}"
 
 # Where the dump lives is a property of the machine, not of the project, so it
 # is passed in rather than hardcoded to one contributor's external drive.
@@ -33,8 +33,8 @@ if [ -z "$BACKUP_FILE" ]; then
 Usage: $(basename "$0") <backup-file>
    or: TRADEMEUP_BACKUP_FILE=<backup-file> $(basename "$0")
 
-Restores a PostgreSQL dump into a freshly created '$DB_NAME' database.
-Accepts either a pg_dump custom-format dump or a plain SQL file.
+Restores into a staging database and switches it to '$DB_NAME' after verification.
+Accepts a trusted pg_dump custom-format dump or plain SQL file.
 USAGE
     exit 2
 fi
@@ -57,7 +57,7 @@ if [ ! -f "$BACKUP_FILE" ]; then
     exit 1
 fi
 
-BACKUP_SIZE=$(du -h "$BACKUP_FILE" | cut -f1)
+BACKUP_SIZE=$(du -h -- "$BACKUP_FILE" | cut -f1)
 echo "✅ Backup file found (Size: $BACKUP_SIZE)"
 echo ""
 
@@ -113,92 +113,104 @@ echo "📦 Setting up database and user..."
 echo ""
 
 # Check if we need sudo for postgres user
-PSQL_CMD="psql"
-if command -v sudo &> /dev/null && [ -d "/var/run/postgresql" ]; then
-    PSQL_CMD="sudo -u postgres psql"
+PSQL_CMD=(psql -X -v ON_ERROR_STOP=1 -p "$DB_PORT" -d postgres)
+if [ -z "${PGHOST:-}" ] && command -v sudo &> /dev/null && [ -d "/var/run/postgresql" ]; then
+    PSQL_CMD=(sudo -u postgres "${PSQL_CMD[@]}")
 fi
 
-# Drop existing database if it exists (with confirmation)
-if $PSQL_CMD -lqt | cut -d \| -f 1 | grep -qw $DB_NAME; then
-    echo "⚠️  Database '$DB_NAME' already exists!"
-    read -p "Drop and recreate? (y/n): " drop_db
-    if [ "$drop_db" = "y" ] || [ "$drop_db" = "Y" ]; then
-        echo "Dropping existing database..."
-        $PSQL_CMD -c "DROP DATABASE IF EXISTS $DB_NAME;" 2>/dev/null || true
-        echo "✅ Database dropped"
-    else
-        echo "❌ Cannot proceed with existing database"
+restore_tmp=$(mktemp -d)
+staging_created=false
+role_created=false
+restore_id=$(openssl rand -hex 8)
+staging_db="${DB_NAME}_restore_${restore_id}"
+previous_db="${DB_NAME}_previous_${restore_id}"
+
+cleanup_restore() {
+    if [ "$staging_created" = true ]; then
+        "${PSQL_CMD[@]}" -q -c "DROP DATABASE IF EXISTS $staging_db;" || true
+    fi
+    if [ "$role_created" = true ]; then
+        "${PSQL_CMD[@]}" -q -c "DROP ROLE IF EXISTS $DB_USER;" || true
+    fi
+    rm -f -- "$restore_tmp/pgpass"
+    rmdir -- "$restore_tmp"
+}
+trap cleanup_restore EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+database_exists=$("${PSQL_CMD[@]}" -Atc "SELECT 1 FROM pg_database WHERE datname = '$DB_NAME'")
+if [ "$database_exists" = "1" ]; then
+    echo "Database '$DB_NAME' exists and will be kept as '$previous_db' if the restore succeeds."
+    read -rp "Switch over after verifying the backup? (y/n): " confirm_restore
+    if [[ "$confirm_restore" != [yY] ]]; then
         exit 1
     fi
 fi
 
-# Create user if not exists
-echo "Creating user '$DB_USER'..."
-$PSQL_CMD -c "CREATE USER $DB_USER WITH PASSWORD '$DB_PASS';" 2>/dev/null || echo "User already exists"
+# Reuse credentials for an existing role. Generate a password for a new role.
+if [ "$("${PSQL_CMD[@]}" -Atc "SELECT 1 FROM pg_roles WHERE rolname = '$DB_USER'")" = "1" ]; then
+    DB_PASS="${TRADEMEUP_DB_PASSWORD:-}"
+    if [ -z "$DB_PASS" ] && [ -f .env.local ]; then
+        DB_PASS=$(python3 -c '
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
-# Create database
-echo "Creating database '$DB_NAME'..."
-$PSQL_CMD -c "CREATE DATABASE $DB_NAME OWNER $DB_USER;"
+for line in reversed(Path(".env.local").read_text(encoding="utf-8").splitlines()):
+    if line.startswith("DATABASE_URL="):
+        url = urlsplit(line.partition("=")[2].strip().strip(chr(34)).strip(chr(39)))
+        if url.username == "trademeup_user" and url.hostname == "localhost":
+            print(unquote(url.password or ""), end="")
+        break
+')
+    fi
+    if [ -z "$DB_PASS" ] && [ -t 0 ]; then
+        read -rsp "PostgreSQL password for $DB_USER: " DB_PASS
+        echo ""
+    fi
+    if [ -z "$DB_PASS" ] || [[ "$DB_PASS" == *$'\n'* || "$DB_PASS" == *$'\r'* ]]; then
+        echo "Provide the existing role password through TRADEMEUP_DB_PASSWORD or at the prompt."
+        exit 1
+    fi
+else
+    echo "Creating user '$DB_USER'..."
+    DB_PASS="$(openssl rand -hex 32)"
+    printf "CREATE USER %s WITH PASSWORD '%s';\n" "$DB_USER" "$DB_PASS" | "${PSQL_CMD[@]}" -q
+    role_created=true
+fi
+unset TRADEMEUP_DB_PASSWORD
+escaped_pass=${DB_PASS//\\/\\\\}
+escaped_pass=${escaped_pass//:/\\:}
+printf '%s:%s:%s:%s:%s\n' "$DB_HOST" "$DB_PORT" "$staging_db" "$DB_USER" "$escaped_pass" > "$restore_tmp/pgpass"
+export PGPASSFILE="$restore_tmp/pgpass"
+unset PGPASSWORD
 
-# Grant privileges
-echo "Granting privileges..."
-$PSQL_CMD -c "GRANT ALL PRIVILEGES ON DATABASE $DB_NAME TO $DB_USER;"
-
-echo "✅ Database and user created"
-echo ""
+# Prove the staging connection reaches the same server as the administrative session.
+"${PSQL_CMD[@]}" -c "CREATE DATABASE $staging_db OWNER $DB_USER;"
+staging_created=true
+psql -X -w -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$staging_db" -Atc "SELECT 1" >/dev/null
 
 # Import backup
 echo "📥 Importing backup (this may take a few minutes)..."
 echo ""
 
 # Check backup format
-BACKUP_FORMAT=$(file "$BACKUP_FILE" | grep -o "PostgreSQL.*dump")
+BACKUP_FORMAT=$(file -b -- "$BACKUP_FILE")
 echo "Backup format: $BACKUP_FORMAT"
 echo ""
 
 # Try different import methods
 if [[ "$BACKUP_FORMAT" == *"custom"* ]]; then
-    echo "Using pg_restore with error tolerance..."
-    # Use --no-owner and --no-privileges to avoid permission issues
-    # Continue on errors as some objects might not be compatible
-    PGPASSWORD=$DB_PASS pg_restore \
-        -h $DB_HOST \
-        -p $DB_PORT \
-        -U $DB_USER \
-        -d $DB_NAME \
-        --no-owner \
-        --no-privileges \
-        --verbose \
-        --exit-on-error \
-        "$BACKUP_FILE" 2>&1 | tee /tmp/pg_restore.log | tail -30
+    pg_restore --no-password --single-transaction --no-owner --no-privileges \
+        -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$staging_db" \
+        "$BACKUP_FILE" 2>&1 | tail -30
     RESTORE_EXIT=${PIPESTATUS[0]}
-    
-    # If that fails due to version, try without exit-on-error
-    if [ $RESTORE_EXIT -ne 0 ]; then
-        echo ""
-        echo "⚠️  First attempt failed, trying with error tolerance..."
-        echo ""
-        PGPASSWORD=$DB_PASS pg_restore \
-            -h $DB_HOST \
-            -p $DB_PORT \
-            -U $DB_USER \
-            -d $DB_NAME \
-            --no-owner \
-            --no-privileges \
-            --verbose \
-            "$BACKUP_FILE" 2>&1 | tee -a /tmp/pg_restore.log | tail -30
-        RESTORE_EXIT=${PIPESTATUS[0]}
-    fi
 else
-    # Plain SQL dump
     echo "Using psql for plain SQL dump..."
-    PGPASSWORD=$DB_PASS psql \
-        -h $DB_HOST \
-        -p $DB_PORT \
-        -U $DB_USER \
-        -d $DB_NAME \
+    psql -X -w -v ON_ERROR_STOP=1 --single-transaction \
+        -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$staging_db" \
         -f "$BACKUP_FILE" 2>&1 | tail -30
-    RESTORE_EXIT=$?
+    RESTORE_EXIT=${PIPESTATUS[0]}
 fi
 
 echo ""
@@ -206,40 +218,24 @@ if [ $RESTORE_EXIT -eq 0 ]; then
     echo "✅ Backup imported successfully"
 else
     echo "⚠️  Import completed with exit code: $RESTORE_EXIT"
-    echo "   Check /tmp/pg_restore.log for details"
-    echo "   This may be due to version incompatibility or already existing objects"
-fi
-echo ""
-
-# Create .env.local if it doesn't exist
-echo "⚙️  Configuring environment..."
-if [ ! -f ".env.local" ]; then
-    cp .env.example .env.local
-    echo "✅ Created .env.local from .env.example"
-else
-    echo "✅ .env.local already exists"
-fi
-
-# Update DATABASE_URL in .env.local
-DATABASE_URL="postgresql://${DB_USER}:${DB_PASS}@${DB_HOST}:${DB_PORT}/${DB_NAME}"
-if grep -q "^DATABASE_URL=" .env.local; then
-    sed -i "s|^DATABASE_URL=.*|DATABASE_URL=${DATABASE_URL}|" .env.local
-    echo "✅ Updated DATABASE_URL in .env.local"
-else
-    echo "DATABASE_URL=${DATABASE_URL}" >> .env.local
-    echo "✅ Added DATABASE_URL to .env.local"
+    echo "   Restore failed. Review the PostgreSQL output above."
+    exit "$RESTORE_EXIT"
 fi
 echo ""
 
 # Verify data
 echo "🔍 Verifying import..."
-TABLE_COUNT=$(PGPASSWORD=$DB_PASS psql -h $DB_HOST -p $DB_PORT -U $DB_USER -d $DB_NAME -t -c "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public';")
+TABLE_COUNT=$(psql -X -w -h $DB_HOST -p $DB_PORT -U $DB_USER -d "$staging_db" -t -c "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public';")
 echo "   Tables found: $TABLE_COUNT"
+if [ "$TABLE_COUNT" -eq 0 ]; then
+    echo "Restore produced no tables in the public schema."
+    exit 1
+fi
 
 if [ "$TABLE_COUNT" -gt 0 ]; then
     echo ""
     echo "📊 Sample table counts:"
-    PGPASSWORD=$DB_PASS psql -h $DB_HOST -p $DB_PORT -U $DB_USER -d $DB_NAME -c "
+    psql -X -w -h $DB_HOST -p $DB_PORT -U $DB_USER -d "$staging_db" -c "
         SELECT 
             schemaname,
             tablename,
@@ -251,6 +247,41 @@ if [ "$TABLE_COUNT" -gt 0 ]; then
 fi
 echo ""
 
+# Rename both databases in one transaction. If a database still has active
+# connections, PostgreSQL refuses the rename and rolls back the switch.
+if [ "$database_exists" = "1" ]; then
+    "${PSQL_CMD[@]}" -c "BEGIN; ALTER DATABASE $DB_NAME RENAME TO $previous_db; ALTER DATABASE $staging_db RENAME TO $DB_NAME; COMMIT;"
+    echo "Previous database retained as '$previous_db'."
+else
+    "${PSQL_CMD[@]}" -c "ALTER DATABASE $staging_db RENAME TO $DB_NAME;"
+fi
+staging_created=false
+role_created=false
+
+printf '%s' "$DB_PASS" | python3 -c '
+import sys
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from urllib.parse import quote
+
+path = Path(".env.local")
+source = path if path.exists() else Path(".env.example")
+lines = source.read_text(encoding="utf-8").splitlines()
+lines = [line for line in lines if not line.startswith("DATABASE_URL=")]
+password = quote(sys.stdin.read(), safe="")
+user, host, port, name = sys.argv[1:]
+lines.append(f"DATABASE_URL=postgresql://{user}:{password}@{host}:{port}/{name}")
+with NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as file:
+    temporary = Path(file.name)
+    try:
+        file.write("\n".join(lines) + "\n")
+        file.close()
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+' "$DB_USER" "$DB_HOST" "$DB_PORT" "$DB_NAME"
+unset DB_PASS escaped_pass
+
 echo "================================================================================"
 echo "✅ PostgreSQL Setup Complete!"
 echo "================================================================================"
@@ -261,11 +292,8 @@ echo "  Database: $DB_NAME"
 echo "  User:     $DB_USER"
 echo "  Tables:   $TABLE_COUNT"
 echo ""
-echo "Connection String:"
-echo "  $DATABASE_URL"
-echo ""
 echo "Next Steps:"
-echo "  1. Test connection: psql '$DATABASE_URL'"
+echo "  1. Test connection: python3 scripts/db/test_db_connection.py"
 echo "  2. Start GUI:       ./scripts/runtime/start_gui.sh"
 echo "  3. Run pipeline:    ./scripts/runtime/run_pipeline.sh"
 echo ""

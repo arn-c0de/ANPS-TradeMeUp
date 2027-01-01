@@ -45,20 +45,6 @@ head1() { printf '\n%s%s%s\n' "$C_BOLD" "$*" "$C_RESET"; }
 # environment
 # ---------------------------------------------------------------------------
 
-# Read a single key out of .env. Deliberately NOT `source .env`: CORS_ORIGINS
-# holds a JSON array that the shell would mangle, and exporting the whole file
-# would shadow values the app expects to read itself.
-env_get() {
-    local key="$1" default="${2:-}" line
-    [ -f "$ROOT_DIR/.env" ] || { printf '%s' "$default"; return; }
-    line="$(grep -m1 -E "^[[:space:]]*${key}=" "$ROOT_DIR/.env" || true)"
-    [ -n "$line" ] || { printf '%s' "$default"; return; }
-    line="${line#*=}"
-    line="${line%\"}"; line="${line#\"}"
-    line="${line%\'}"; line="${line#\'}"
-    printf '%s' "$line"
-}
-
 require_docker() {
     command -v docker >/dev/null 2>&1 || die "docker is not installed"
     docker compose version >/dev/null 2>&1 || die "the 'docker compose' plugin is missing"
@@ -112,11 +98,11 @@ published_port() {
 }
 
 api_url() {
-    printf 'http://%s:%s' "$(env_get BIND_HOST 127.0.0.1)" "$(published_port api 8000 8000)"
+    printf 'http://127.0.0.1:%s' "$(published_port api 8000 8000)"
 }
 
 gui_url() {
-    printf 'http://%s:%s' "$(env_get BIND_HOST 127.0.0.1)" "$(published_port gui 8050 8050)"
+    printf 'http://127.0.0.1:%s' "$(published_port gui 8050 8050)"
 }
 
 stack_running() {
@@ -133,8 +119,7 @@ ensure_env_file() {
     fi
     [ -f "$ROOT_DIR/.env.example" ] || die ".env is missing and .env.example is not there to copy"
 
-    cp "$ROOT_DIR/.env.example" "$ROOT_DIR/.env"
-    chmod 600 "$ROOT_DIR/.env"
+    install -m 600 "$ROOT_DIR/.env.example" "$ROOT_DIR/.env"
 
     # Both are required: compose refuses to start without POSTGRES_PASSWORD and
     # SECRET_KEY, and the sample values must never reach a real deployment.
@@ -142,16 +127,8 @@ ensure_env_file() {
         local secret pgpass
         secret="$(openssl rand -hex 32)"
         pgpass="$(openssl rand -hex 16)"
-        if grep -qE '^[[:space:]]*SECRET_KEY=' "$ROOT_DIR/.env"; then
-            sed -i "s|^[[:space:]]*SECRET_KEY=.*|SECRET_KEY=${secret}|" "$ROOT_DIR/.env"
-        else
-            printf '\nSECRET_KEY=%s\n' "$secret" >>"$ROOT_DIR/.env"
-        fi
-        if grep -qE '^[[:space:]]*POSTGRES_PASSWORD=' "$ROOT_DIR/.env"; then
-            sed -i "s|^[[:space:]]*POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=${pgpass}|" "$ROOT_DIR/.env"
-        else
-            printf 'POSTGRES_PASSWORD=%s\n' "$pgpass" >>"$ROOT_DIR/.env"
-        fi
+        sed -i -E '/^[[:space:]]*(SECRET_KEY|POSTGRES_PASSWORD)=/d' "$ROOT_DIR/.env"
+        printf '\nSECRET_KEY=%s\nPOSTGRES_PASSWORD=%s\n' "$secret" "$pgpass" >>"$ROOT_DIR/.env"
         ok ".env created from .env.example with generated SECRET_KEY and POSTGRES_PASSWORD"
     else
         warn ".env created from .env.example - set SECRET_KEY and POSTGRES_PASSWORD by hand (openssl not found)"
@@ -382,25 +359,50 @@ TESTS_PASSED=0
 TESTS_FAILED=0
 TESTS_SKIPPED=0
 
-# The full suite, run inside the api container against the code that is
-# actually deployed there - not the working tree. After editing source, run
-# ./run.sh rebuild before trusting this.
-run_test_suite() {
-    local logfile xml details collected
-    logfile="$(mktemp)"; xml="$(mktemp)"; details="$(mktemp)"
+# Use the deployed code with an isolated database and working directory.
+# Write only the JUnit report to stdout, leaving setup and pytest output on stderr.
+run_isolated_tests() (
+    local test_db="$1" created=false status
+    cleanup_test_db() {
+        if [ "$created" = true ]; then
+            docker compose exec -T postgres sh -c 'dropdb -w -U "$POSTGRES_USER" -- "$1"' sh "$test_db" || exit 3
+        fi
+    }
+    trap cleanup_test_db EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
 
-    if ! docker compose exec -T api sh -c 'python -c "import pytest"' >/dev/null 2>&1; then
-        fail "pytest is not installed in the api image - run ./run.sh rebuild"
+    docker compose exec -T postgres sh -c 'createdb -w -U "$POSTGRES_USER" -- "$1"' sh "$test_db" || exit 3
+    created=true
+    docker compose exec -T postgres sh -c '
+        psql -X -w -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$1" -f /docker-entrypoint-initdb.d/init.sql
+    ' sh "$test_db" >&2 || exit 3
+
+    status=0
+    docker compose exec -T \
+        -e POSTGRES_DB="$test_db" -e REDIS_URL=redis://127.0.0.1:1/0 -e MODEL_PATH=./models \
+        -e LLM_PROVIDER=openai -e OPENAI_API_KEY=test-key -e OPENAI_BASE_URL=http://127.0.0.1:1 \
+        -e ANTHROPIC_API_KEY= -e NEWS_API_KEY= -e ALPHA_VANTAGE_KEY= \
+        -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 \
+        api sh /app/scripts/docker/run-isolated-tests.sh "$test_db" || status=$?
+    return "$status"
+)
+
+run_test_suite() {
+    local output_dir logfile xml details collected status=0
+    output_dir="$(mktemp -d)"
+    logfile="$output_dir/pytest.log"
+    xml="$output_dir/junit.xml"
+    details="$output_dir/details.txt"
+
+    run_isolated_tests "trademeup_test_${output_dir##*.}" >"$xml" 2>"$logfile" || status=$?
+    if [ "$status" -gt 1 ]; then
+        fail "the isolated suite could not complete or clean up"
+        tail -30 "$logfile" | sed 's/^/       /'
         SMOKE_FAILURES=$((SMOKE_FAILURES + 1))
-        rm -f "$logfile" "$xml" "$details"
+        rm -rf -- "$output_dir"
         return 0
     fi
-
-    docker compose exec -T api sh -c \
-        'cd /app && python -m pytest tests -q --tb=short --color=no -p no:cacheprovider \
-             -o junit_family=xunit1 --junitxml=/tmp/run-sh-junit.xml' \
-        >"$logfile" 2>&1 || true
-    docker compose exec -T api cat /tmp/run-sh-junit.xml >"$xml" 2>/dev/null || true
 
     local verdict name reason
     while IFS=$'\t' read -r verdict name reason; do
@@ -418,7 +420,7 @@ run_test_suite() {
         fail "the suite did not run"
         tail -30 "$logfile" | sed 's/^/       /'
         SMOKE_FAILURES=$((SMOKE_FAILURES + 1))
-        rm -f "$logfile" "$xml" "$details"
+        rm -rf -- "$output_dir"
         return 0
     fi
 
@@ -431,7 +433,7 @@ run_test_suite() {
         SMOKE_FAILURES=$((SMOKE_FAILURES + TESTS_FAILED))
     fi
 
-    rm -f "$logfile" "$xml" "$details"
+    rm -rf -- "$output_dir"
     return 0
 }
 
@@ -449,17 +451,25 @@ smoke_pg_role()        { pg_query "select current_user"; }
 smoke_pg_schema()      { pg_query "select count(*) || ' tables in public' from pg_tables where schemaname = 'public'"; }
 smoke_pg_extensions()  { pg_query "select string_agg(extname, ',') from pg_extension where extname in ('vector', 'uuid-ossp')"; }
 smoke_redis_ping()     { docker compose exec -T redis redis-cli ping; }
-smoke_api_to_pg()      { docker compose exec -T api python -c "import os,psycopg;
-c=psycopg.connect(os.environ['DATABASE_URL']);
+smoke_api_to_pg()      { docker compose exec -T api python -c "import psycopg;
+from src.config.settings import settings;
+c=psycopg.connect(settings.database_url);
 print(c.execute('select 1').fetchone()[0] and 'connected')"; }
 smoke_api_to_redis()   { docker compose exec -T api python -c "import os,redis;
+from urllib.parse import urlsplit;
 u=os.environ['REDIS_URL'];
-assert 'localhost' not in u and '127.0.0.1' not in u, f'REDIS_URL points at the container itself: {u}';
-print(u, redis.from_url(u).ping())"; }
+assert urlsplit(u).hostname not in {'localhost', '127.0.0.1', '::1'}, 'REDIS_URL points at the container itself';
+assert redis.from_url(u).ping();
+print('connected')"; }
 smoke_alembic()        { docker compose exec -T api sh -c "alembic current 2>/dev/null | grep -q head && echo 'at head'"; }
 smoke_api_health()     { curl -fsS --max-time 10 "$(api_url)/health"; }
 smoke_api_v1()         { curl -fsS -o /dev/null -w '%{http_code}' --max-time 10 "$(api_url)/docs"; }
-smoke_gui_http()       { curl -fsS -o /dev/null -w '%{http_code}' --max-time 15 "$(gui_url)/"; }
+smoke_gui_http() {
+    local status
+    status="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "$(gui_url)/")" || return 1
+    printf '%s\n' "$status"
+    [ "$status" = 200 ] || [ "$status" = 401 ]
+}
 
 cmd_test() {
     require_docker

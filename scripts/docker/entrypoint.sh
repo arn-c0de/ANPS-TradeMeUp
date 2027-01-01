@@ -7,20 +7,22 @@ import os
 import time
 import psycopg
 
-database_url = os.environ["DATABASE_URL"]
+from src.config.settings import settings
+
+database_url = settings.database_url
 deadline = time.time() + int(os.environ.get("DB_WAIT_TIMEOUT", "90"))
 
-last_error = None
+last_error_type = None
 while time.time() < deadline:
     try:
         with psycopg.connect(database_url):
             print("Database connection ready.")
             raise SystemExit(0)
     except Exception as exc:
-        last_error = exc
+        last_error_type = type(exc).__name__
         time.sleep(2)
 
-raise SystemExit(f"Database did not become ready: {last_error}")
+raise SystemExit(f"Database did not become ready ({last_error_type})")
 PY
 }
 

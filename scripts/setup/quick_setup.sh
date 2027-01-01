@@ -26,13 +26,14 @@ source venv/bin/activate
 
 echo "[3/6] Installing dependencies..."
 pip install --upgrade pip --quiet
-pip install -r requirements.txt --quiet
+if ! pip install -r requirements.txt --quiet; then
+    echo "[ERROR] Installing the dependencies failed, see above."
+    exit 1
+fi
 echo "✅ Dependencies installed"
 
 echo "[4/6] Testing PostgreSQL connection..."
-python3 scripts/db/test_db_connection.py 2>/dev/null || python scripts/db/test_db_connection.py 2>/dev/null
-
-if [ $? -ne 0 ]; then
+if ! python scripts/db/test_db_connection.py; then
     echo ""
     echo "[ERROR] PostgreSQL connection failed!"
     echo ""
@@ -48,11 +49,15 @@ fi
 
 echo ""
 echo "[5/6] Running Alembic migrations..."
-alembic upgrade head 2>/dev/null || echo "⚠️  Migrations skipped (may already be applied)"
+# Already applied migrations are not an error, so a failure here is a real one
+if ! alembic upgrade head; then
+    echo "[ERROR] Migrations failed, see above."
+    exit 1
+fi
 
 echo ""
 echo "[6/6] Verifying database tables..."
-python3 tests/checks/check_tables.py 2>/dev/null || python tests/checks/check_tables.py 2>/dev/null || echo "⚠️  Table check skipped"
+python tests/checks/check_tables.py || echo "⚠️  Table check skipped"
 
 echo ""
 echo "============================================================"

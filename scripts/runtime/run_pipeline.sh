@@ -42,7 +42,7 @@ echo "Select Pipeline Mode:"
 echo "================================================================================"
 echo ""
 echo "[1] Full Pipeline (All Agents - ~15 minutes)"
-echo "[2] Quick Test (5 articles - ~2 minutes)"
+echo "[2] Quick Test (3 articles - ~2 minutes)"
 echo "[3] Single Agent Test"
 echo "[4] Continuous Mode (runs indefinitely)"
 echo ""
@@ -60,7 +60,7 @@ case $choice in
     2)
         echo "⚡ Running QUICK TEST..."
         echo ""
-        python scripts/run_mvp_pipeline.py
+        python scripts/run_mvp_pipeline.py --quick
         ;;
     3)
         echo ""
@@ -76,7 +76,7 @@ case $choice in
         echo ""
         read -p "Enter agent number (1-8): " agent_choice
         echo ""
-        python scripts/run_ingestion.py --agent $agent_choice
+        python scripts/run_ingestion.py --agent "$agent_choice"
         ;;
     4)
         echo "🔄 Running CONTINUOUS MODE..."
@@ -95,9 +95,15 @@ case $choice in
         exit 1
         ;;
 esac
+EXIT_CODE=$?
 
 echo ""
 echo "================================================================================"
-echo "✅ Pipeline completed"
+if [ $EXIT_CODE -eq 0 ]; then
+    echo "✅ Pipeline completed"
+else
+    echo "❌ Pipeline failed with exit code $EXIT_CODE"
+fi
 echo "================================================================================"
 read -p "Press enter to continue..."
+exit $EXIT_CODE
