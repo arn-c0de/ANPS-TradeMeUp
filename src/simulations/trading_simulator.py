@@ -39,6 +39,10 @@ logger = logging.getLogger(__name__)
 # financing and borrow costs also accrue over the weekend.
 HOLDING_DAYS = {"1d": 1, "5d": 7, "20d": 28}
 
+# Portfolio and position the simulation assumes before the risk adjustment
+ASSUMED_PORTFOLIO_USD = 5000
+BASELINE_POSITION_USD = 250
+
 
 class TradingSimulationEngine:
     """Simulate trades based on predictions and risk framework."""
@@ -744,6 +748,10 @@ class TradingSimulationEngine:
 
         # Calculate dynamic share count based on price (higher shares for ultra-pennies)
         shares = self._calculate_dynamic_shares(price)
+        if price > 0 and not self._is_penny_stock(price):
+            # Costs belong to the position that is taken. A fixed share count
+            # spread the minimum commission over 50,000 USD at 500 USD a share.
+            shares = BASELINE_POSITION_USD / price
 
         total_cost_bps, cost_breakdown = self._estimate_costs_bps(
             price=price,
@@ -767,9 +775,7 @@ class TradingSimulationEngine:
 
         # Calculate risk-adjusted position size
         # Start with a FIXED DOLLAR AMOUNT baseline (not fixed shares!)
-        assumed_portfolio_value = 5000  # $5k default portfolio
-        baseline_dollar_position = 250  # $250 baseline position (5% of portfolio)
-        baseline_position_size_pct = (baseline_dollar_position / assumed_portfolio_value) * 100
+        baseline_position_size_pct = (BASELINE_POSITION_USD / ASSUMED_PORTFOLIO_USD) * 100
 
         # Calculate daily volume and initial metrics for risk calculation
         daily_volume_usd = (daily_volume * price) if daily_volume and price > 0 else 0
@@ -806,7 +812,7 @@ class TradingSimulationEngine:
         position_size_pct = min(position_size_pct, max_position_pct)
 
         # Calculate actual position value based on adjusted size
-        position_value = (assumed_portfolio_value * position_size_pct) / 100
+        position_value = (ASSUMED_PORTFOLIO_USD * position_size_pct) / 100
 
         # Convert numeric values to Python native types for PostgreSQL
         risk_score = to_python_type(risk_result["risk_score"])
@@ -856,7 +862,7 @@ class TradingSimulationEngine:
                 "shares_base": self.DEFAULT_SHARES,
                 "position_value_usd": position_value,
                 "position_size_pct": position_size_pct,
-                "assumed_portfolio_value": assumed_portfolio_value,
+                "assumed_portfolio_value": ASSUMED_PORTFOLIO_USD,
             },
             "constraints": constraint_info,
             "cost_details": {

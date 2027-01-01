@@ -188,3 +188,11 @@ def test_holding_costs_include_the_weekend():
     engine = TradingSimulationEngine()
     one, five = (engine._calculate_overnight_costs("up", horizon) for horizon in ("1d", "5d"))
     assert five == pytest.approx(7 * one)
+
+
+def test_costs_match_the_position_taken():
+    # The 1 USD minimum commission on a 250 USD position
+    simulation = simulate(None)
+    assert simulation.cost_breakdown["commission_bps"] == pytest.approx(40.0)
+    position = simulation.simulation_metadata["position_info"]
+    assert position["shares"] * 100.0 == pytest.approx(250.0)

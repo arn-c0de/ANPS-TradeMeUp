@@ -24,6 +24,9 @@ All notable changes to this project will be documented in this file.
 - Simulations whose horizon has ended keep their decision and exit levels. The
   pipeline recalculated them with the current price in every iteration
 - Financing and borrow costs of 5 and 20-day simulations include weekends
+- Simulated costs apply to the 250 USD position that is assumed, not to 100
+  shares. Costs of normally priced stocks rise, mostly through the minimum
+  commission, and small expected returns are held more often
 - The prediction details show the result at the end of the horizon
 - Top performers rank by expected gain, so sells are no longer always last, and
   count 5 and 20 trading sessions as 7 and 28 days
