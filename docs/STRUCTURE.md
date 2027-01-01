@@ -34,6 +34,7 @@ This repository follows a simple separation of concerns:
 - `scripts/db/`: database utilities and bootstrap helpers
 - `scripts/docker/`: container entrypoint and Compose helpers
 - `scripts/lib/`: shared shell helpers
+- `scripts/dev/`: developer tools, e.g. the `where.py` code lookup (see `AGENTS.md`)
 - `scripts/backfills/`: backfill orchestration scripts
 - root `scripts/*.py` files: pipeline jobs and project utilities still intended for active use
 
