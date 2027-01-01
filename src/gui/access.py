@@ -1,0 +1,73 @@
+"""Request guards for the administrative dashboard."""
+import os
+from hmac import compare_digest
+from urllib.parse import urlsplit
+
+from flask import abort, request
+from werkzeug.datastructures import WWWAuthenticate
+
+LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "[::1]")
+MAX_IMPORT_BYTES = 200 * 1024 * 1024
+MAX_DASHBOARD_REQUEST_BYTES = ((MAX_IMPORT_BYTES + 2) // 3) * 4 + 1024 * 1024
+
+
+def protect_dashboard(server):
+    """Allow local access and require credentials for configured remote origins."""
+    origins = frozenset(os.getenv("DASH_ALLOWED_ORIGINS", "").split())
+    password = os.getenv("DASH_PASSWORD", "")
+    if origins and not password:
+        raise ValueError("DASH_ALLOWED_ORIGINS requires DASH_PASSWORD")
+
+    trusted_hosts = list(LOOPBACK_HOSTS)
+    for origin in origins:
+        parsed = urlsplit(origin)
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username is not None
+            or origin != f"https://{parsed.netloc}"
+        ):
+            raise ValueError("DASH_ALLOWED_ORIGINS must contain HTTPS origins")
+        host = parsed.hostname
+        trusted_hosts.append(f"[{host}]" if ":" in host else host)
+
+    server.config["TRUSTED_HOSTS"] = trusted_hosts
+    server.config["MAX_CONTENT_LENGTH"] = MAX_DASHBOARD_REQUEST_BYTES
+
+    @server.after_request
+    def prevent_dashboard_framing(response):
+        response.headers["X-Frame-Options"] = "DENY"
+        return response
+
+    @server.before_request
+    def authorize_dashboard():
+        if password:
+            auth = request.authorization
+            if (
+                auth is None
+                or auth.type != "basic"
+                or auth.username != "admin"
+                or not compare_digest((auth.password or "").encode(), password.encode())
+            ):
+                abort(401, www_authenticate=WWWAuthenticate("basic", {"realm": "TradeMeUp"}))
+
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            origin = request.headers.get("Origin")
+            host = urlsplit(request.host_url).hostname
+            if host in {"localhost", "127.0.0.1", "::1"}:
+                if origin == request.host_url.rstrip("/"):
+                    return
+            if origin not in origins or urlsplit(origin).netloc != request.host:
+                abort(403)
+
+
+def dashboard_bind_host() -> str:
+    """Reject accidental public binding when running directly on the host."""
+    host = os.getenv("DASH_HOST", "127.0.0.1")
+    if (
+        host not in (*LOOPBACK_HOSTS, "::1")
+        and os.getenv("TRADEMEUP_CONTAINER") != "1"
+        and not os.getenv("DASH_PASSWORD")
+    ):
+        raise ValueError("A non-loopback DASH_HOST requires DASH_PASSWORD")
+    return host

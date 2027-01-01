@@ -1,18 +1,7 @@
-/* ANPS-TradeMeUp Dashboard - Enhanced Dark Theme */
-/* Base dark theme in theme_dark.css; this file adds chart/overlay-specific rules. */
-
-/* Text Colors */
-.text-muted {
-    color: #aaaaaa !important;
-}
-
-.text-light {
-    color: #ffffff !important;
-}
-
-p, span, small, label, h1, h2, h3, h4, h5, h6 {
-    color: inherit;
-}
+/*
+ * Live charts: tab bar, panels, trading overlay, splitters, fullscreen.
+ * Colors come from the tokens in theme_dark.css.
+ */
 
 /* Multi-Panel Chart Styles */
 .chart-panel-container {
@@ -38,9 +27,9 @@ p, span, small, label, h1, h2, h3, h4, h5, h6 {
 }
 
 .chart-tab-button {
-    background-color: #151515 !important;
-    border: 1px solid #333 !important;
-    color: #d0d0d0 !important;
+    background-color: var(--surface-2) !important;
+    border: 1px solid var(--border-strong) !important;
+    color: var(--text) !important;
     padding: 2px 8px !important;
     font-size: 0.75rem !important;
     line-height: 1.1 !important;
@@ -49,9 +38,9 @@ p, span, small, label, h1, h2, h3, h4, h5, h6 {
 }
 
 .chart-tab-button.active {
-    background-color: #0d6efd !important;
-    border-color: #0d6efd !important;
-    color: #ffffff !important;
+    background-color: var(--surface-3) !important;
+    border-color: var(--accent) !important;
+    color: var(--text-strong) !important;
 }
 
 .chart-tab-label {
@@ -77,11 +66,11 @@ p, span, small, label, h1, h2, h3, h4, h5, h6 {
 }
 
 .chart-tab-positive {
-    color: #00ff88 !important;
+    color: var(--success) !important;
 }
 
 .chart-tab-negative {
-    color: #ff4444 !important;
+    color: var(--danger) !important;
 }
 
 .chart-tab-timeframe {
@@ -93,7 +82,7 @@ p, span, small, label, h1, h2, h3, h4, h5, h6 {
 .chart-tab-close {
     padding: 0 6px !important;
     font-size: 0.8rem !important;
-    border-left: 1px solid #333 !important;
+    border-left: 1px solid var(--border-strong) !important;
     border-radius: 0 6px 0 0 !important;
     line-height: 1 !important;
 }
@@ -112,13 +101,13 @@ p, span, small, label, h1, h2, h3, h4, h5, h6 {
 
 .chart-panel-header {
     padding: 8px 12px;
-    background-color: #222;
-    border-bottom: 1px solid #444;
+    background-color: var(--surface-3);
+    border-bottom: 1px solid var(--border-strong);
 }
 
 /* Trading overlay */
 .trading-overlay {
-    background-color: #000 !important;
+    background-color: var(--surface) !important;
     opacity: 1 !important;
     filter: none !important;
     backdrop-filter: none !important;
@@ -151,9 +140,9 @@ p, span, small, label, h1, h2, h3, h4, h5, h6 {
 }
 
 .overlay-modal .modal-content {
-    background-color: #0a0a0a !important;
-    border: 1px solid #333 !important;
-    color: #e8e8e8 !important;
+    background-color: var(--surface-2) !important;
+    border: 1px solid var(--border-strong) !important;
+    color: var(--text) !important;
 }
 
 .overlay-tabs .nav-link {
@@ -174,12 +163,12 @@ p, span, small, label, h1, h2, h3, h4, h5, h6 {
 }
 
 .overlay-list-item:hover {
-    background-color: #222 !important;
+    background-color: var(--surface-3) !important;
     transform: translateX(2px);
 }
 
 .overlay-list-item:active {
-    background-color: #333 !important;
+    background-color: var(--border-strong) !important;
     transform: translateX(0);
 }
 
@@ -189,16 +178,16 @@ p, span, small, label, h1, h2, h3, h4, h5, h6 {
 }
 
 .overlay-list::-webkit-scrollbar-track {
-    background: #111;
+    background: var(--surface-2);
 }
 
 .overlay-list::-webkit-scrollbar-thumb {
-    background: #444;
+    background: var(--border-strong);
     border-radius: 2px;
 }
 
 .overlay-list::-webkit-scrollbar-thumb:hover {
-    background: #555;
+    background: var(--border-strong);
 }
 
 .overlay-group-container {
@@ -206,20 +195,20 @@ p, span, small, label, h1, h2, h3, h4, h5, h6 {
 }
 
 .overlay-accordion .accordion-item {
-    background-color: #0d0d0d;
-    border: 1px solid #333;
+    background-color: var(--surface-2);
+    border: 1px solid var(--border-strong);
     margin-bottom: 8px;
     border-radius: 6px;
 }
 
 .overlay-accordion .accordion-button {
-    background-color: #0d0d0d;
-    color: #e8e8e8;
+    background-color: var(--surface-2);
+    color: var(--text);
     font-size: 0.8rem;
 }
 
 .overlay-accordion .accordion-button:not(.collapsed) {
-    background-color: #111;
+    background-color: var(--surface-2);
     color: #ffffff;
 }
 
@@ -228,19 +217,19 @@ p, span, small, label, h1, h2, h3, h4, h5, h6 {
 }
 
 .overlay-empty {
-    color: #888;
+    color: var(--muted);
     font-size: 0.8rem;
 }
 
 .overlay-item-row {
-    background-color: #0d0d0d;
-    border: 1px solid #333;
+    background-color: var(--surface-2);
+    border: 1px solid var(--border-strong);
     border-radius: 6px;
     padding: 6px;
 }
 
 .overlay-divider {
-    border-top: 1px dashed #333;
+    border-top: 1px dashed var(--border-strong);
     opacity: 1;
     margin: 8px 0;
 }
@@ -251,24 +240,24 @@ p, span, small, label, h1, h2, h3, h4, h5, h6 {
 }
 
 .overlay-add-card {
-    background-color: #0d0d0d;
-    border: 1px dashed #333;
+    background-color: var(--surface-2);
+    border: 1px dashed var(--border-strong);
 }
 
 .overlay-price-input input {
     height: 28px;
     font-size: 0.75rem;
-    background-color: #0a0a0a;
-    color: #e8e8e8;
-    border: 1px solid #333;
+    background-color: var(--surface-2);
+    color: var(--text);
+    border: 1px solid var(--border-strong);
 }
 
 .overlay-color-input input {
     width: 36px;
     height: 28px;
     padding: 2px;
-    background-color: #0a0a0a;
-    border: 1px solid #333;
+    background-color: var(--surface-2);
+    border: 1px solid var(--border-strong);
 }
 
 .overlay-visible-toggle label {
@@ -286,24 +275,13 @@ p, span, small, label, h1, h2, h3, h4, h5, h6 {
     width: 32px;
 }
 
-.btn-group button.active {
-    background-color: #0d6efd !important;
-    border-color: #0d6efd !important;
-    color: white !important;
-}
-
-.favorite-icon {
-    color: #ffc107;
-    cursor: pointer;
-}
-
 /* Clickable symbol labels */
 .symbol-clickable {
     transition: color 0.2s ease, transform 0.1s ease;
 }
 
 .symbol-clickable:hover {
-    color: #00d9ff !important;
+    color: var(--accent) !important;
     transform: scale(1.05);
 }
 
@@ -386,306 +364,13 @@ p, span, small, label, h1, h2, h3, h4, h5, h6 {
 }
 
 /* Card heights based on content */
-.card-body .js-plotly-plot .plotly {
+.chart-container-normal .card-body .js-plotly-plot .plotly {
     min-height: 400px;
 }
 
 .chart-container-fullscreen .card-body .js-plotly-plot .plotly {
     height: 100% !important;
     min-height: auto !important;
-}
-
-/* Enhanced Color Scheme */
-.text-primary { color: #00d9ff !important; }
-.text-success { color: #00ff88 !important; }
-.text-warning { color: #ffaa00 !important; }
-.text-danger { color: #ff4444 !important; }
-.text-info { color: #00aaff !important; }
-
-/* Tables - base in theme_dark.css */
-.table-hover tbody tr:hover {
-    background-color: #252525 !important;
-}
-
-/* Disable ALL hover effects for rows that are being refreshed */
-table.table-hover tbody tr.refreshing-row,
-table.table-hover tbody tr.refreshing-row:hover,
-table tbody tr.refreshing-row,
-table tbody tr.refreshing-row:hover,
-.table-hover tbody tr.refreshing-row,
-.table-hover tbody tr.refreshing-row:hover,
-.table tbody tr.refreshing-row,
-.table tbody tr.refreshing-row:hover {
-    background-color: rgba(0, 0, 0, 0.4) !important;
-    cursor: wait !important;
-    pointer-events: none !important;
-}
-
-/* Disable hover effect for ALL elements inside refreshing rows */
-table.table-hover tbody tr.refreshing-row td,
-table.table-hover tbody tr.refreshing-row:hover td,
-table.table-hover tbody tr.refreshing-row th,
-table.table-hover tbody tr.refreshing-row:hover th,
-.table-hover tbody tr.refreshing-row td,
-.table-hover tbody tr.refreshing-row:hover td,
-.table-hover tbody tr.refreshing-row th,
-.table-hover tbody tr.refreshing-row:hover th,
-table tbody tr.refreshing-row td,
-table tbody tr.refreshing-row:hover td,
-.table tbody tr.refreshing-row td,
-.table tbody tr.refreshing-row:hover td {
-    background-color: transparent !important;
-    color: rgba(255, 255, 255, 0.7) !important;
-}
-
-/* Block pointer events on all children */
-tr.refreshing-row * {
-    pointer-events: none !important;
-}
-
-/* Navigation Tabs */
-.nav-tabs {
-    border-bottom: 1px solid #444 !important;
-}
-
-.nav-tabs .nav-link {
-    color: #aaaaaa !important;
-    background-color: transparent !important;
-    border: none !important;
-}
-
-.nav-tabs .nav-link:hover {
-    color: #ffffff !important;
-    background-color: #1a1a1a !important;
-}
-
-.nav-tabs .nav-link.active {
-    background-color: #1a1a1a !important;
-    border-color: #444 !important;
-    color: #00d9ff !important;
-    border-bottom: 2px solid #00d9ff !important;
-}
-
-/* Form Controls */
-.form-control {
-    background-color: #1a1a1a !important;
-    border: 1px solid #444 !important;
-    color: #ffffff !important;
-}
-
-.form-control:focus {
-    background-color: #222 !important;
-    border-color: #00d9ff !important;
-    color: #ffffff !important;
-    box-shadow: 0 0 0 0.2rem rgba(0, 217, 255, 0.25) !important;
-}
-
-.form-control::placeholder {
-    color: #666 !important;
-}
-
-/* Textarea (Logs) */
-textarea {
-    background-color: #0a0a0a !important;
-    color: #00ff00 !important;
-    border: 1px solid #333 !important;
-    font-family: 'Courier New', monospace !important;
-}
-
-/* Dropdowns */
-.dropdown-menu {
-    background-color: #1a1a1a !important;
-    border: 1px solid #444 !important;
-}
-
-.dropdown-item {
-    color: #ffffff !important;
-}
-
-.dropdown-item:hover {
-    background-color: #252525 !important;
-    color: #00d9ff !important;
-}
-
-/* Buttons */
-.btn-primary {
-    background-color: #00d9ff !important;
-    border-color: #00d9ff !important;
-    color: #000 !important;
-}
-
-.btn-primary:hover {
-    background-color: #00b8d9 !important;
-    border-color: #00b8d9 !important;
-}
-
-.btn-success {
-    background-color: #00ff88 !important;
-    border-color: #00ff88 !important;
-    color: #000 !important;
-}
-
-.btn-danger {
-    background-color: #ff4444 !important;
-    border-color: #ff4444 !important;
-}
-
-.btn-warning {
-    background-color: #ffaa00 !important;
-    border-color: #ffaa00 !important;
-    color: #000 !important;
-}
-
-.btn-info {
-    background-color: #00aaff !important;
-    border-color: #00aaff !important;
-    color: #000 !important;
-}
-
-/* Alerts in theme_dark.css */
-
-/* Badges */
-.badge {
-    font-weight: 500 !important;
-}
-
-/* Progress Bars */
-.progress {
-    background-color: #1a1a1a !important;
-    border: 1px solid #333 !important;
-}
-
-/* Navbar */
-.navbar {
-    background-color: #0a0a0a !important;
-    border-bottom: 1px solid #333 !important;
-}
-
-.navbar-brand {
-    color: #00d9ff !important;
-}
-
-/* Modals */
-.modal {
-    z-index: 10000 !important;
-    pointer-events: auto !important;
-}
-
-.modal-backdrop {
-    z-index: 9999 !important;
-    pointer-events: auto !important;
-}
-
-.modal-dialog {
-    pointer-events: auto !important;
-}
-
-.modal-content {
-    background-color: #1a1a1a !important;
-    border: 1px solid #444 !important;
-    color: #ffffff !important;
-    pointer-events: auto !important;
-    user-select: text !important;
-    -webkit-user-select: text !important;
-    -moz-user-select: text !important;
-}
-
-/* Ensure modal body is scrollable even on mobile/trackpad (override possible inherited rules) */
-.modal-body {
-    max-height: 70vh !important;
-    overflow-y: auto !important;
-    overflow-x: hidden !important;
-    -webkit-overflow-scrolling: touch !important;
-    scrollbar-width: thin !important;
-    pointer-events: auto !important;
-    user-select: text !important;
-    -webkit-user-select: text !important;
-    -moz-user-select: text !important;
-}
-
-/* Specific styling for prediction modal body */
-.prediction-modal-body-scroll {
-    max-height: 70vh !important;
-    overflow-y: scroll !important;
-    overflow-x: hidden !important;
-    -webkit-overflow-scrolling: touch !important;
-    position: relative !important;
-    pointer-events: auto !important;
-    user-select: text !important;
-    -webkit-user-select: text !important;
-}
-
-
-.modal-header {
-    border-bottom: 1px solid #444 !important;
-    pointer-events: auto !important;
-}
-
-.modal-footer {
-    border-top: 1px solid #444 !important;
-    pointer-events: auto !important;
-}
-
-/* Scrollbar in theme_dark.css */
-
-/* Links */
-a {
-    color: #00d9ff !important;
-}
-
-a:hover {
-    color: #00b8d9 !important;
-}
-
-/* Code Blocks */
-code {
-    background-color: #1a1a1a !important;
-    color: #00ff88 !important;
-    padding: 2px 6px !important;
-    border-radius: 3px !important;
-}
-
-pre {
-    background-color: #0a0a0a !important;
-    color: #ffffff !important;
-    border: 1px solid #333 !important;
-    padding: 10px !important;
-    border-radius: 4px !important;
-}
-
-/* Loading Indicators */
-._dash-loading {
-    color: #00d9ff !important;
-}
-
-/* News Feed - Compact Modern Design (extends theme_dark) */
-.news-card-compact {
-    transition: all 0.2s ease !important;
-}
-.news-card-compact:hover {
-    box-shadow: 0 2px 8px rgba(0, 217, 255, 0.1) !important;
-}
-.news-card-compact .card-body {
-    padding: 0.75rem !important;
-}
-.news-title {
-    font-size: 14px !important;
-    line-height: 1.4 !important;
-    display: block !important;
-}
-
-.badge-sm {
-    font-size: 10px !important;
-    padding: 2px 6px !important;
-}
-
-/* Fix any remaining light backgrounds */
-.bg-light {
-    background-color: #1a1a1a !important;
-}
-
-.bg-white {
-    background-color: #1a1a1a !important;
 }
 
 /* ===== OVERLAY DRAG LABEL (PRICE DISPLAY WHEN MOVING LINES) ===== */
@@ -700,43 +385,151 @@ pre {
     font-size: 16px;
     font-weight: bold;
     font-family: 'Courier New', monospace;
-    border: 3px solid #00ff88;
-    box-shadow: 0 6px 20px rgba(0, 255, 136, 0.6), 0 0 30px rgba(0, 255, 136, 0.4);
+    border: 1px solid #00ff88;
     pointer-events: none !important;
     z-index: 99999 !important;
     white-space: nowrap;
     transition: opacity 0.1s ease;
-    letter-spacing: 1px;
 }
 
-/* Create New Simulations – native <details> toggle */
-.create-sim-details {
-    border: none !important;
-    outline: none !important;
+/* Quad panel styling */
+.quad-panel-hover {
+    transition: border-color 0.3s ease, box-shadow 0.3s ease;
 }
-.create-sim-summary {
-    display: block;
-    cursor: pointer;
-    padding: 0.5rem 1rem;
-    font-size: 0.95rem;
-    color: #fff !important;
-    background-color: #222 !important;
-    border-bottom: 1px solid #444 !important;
-    list-style: none;
-    user-select: none;
+.quad-panel-hover:hover {
+    box-shadow: 0 6px 16px rgba(91, 155, 255, 0.5) !important;
+    border-color: rgba(91, 155, 255, 0.9) !important;
 }
-.create-sim-summary::-webkit-details-marker,
-.create-sim-summary::marker {
+.quad-panel-hover:hover .position-absolute {
+    opacity: 1 !important;
+    transform: scale(1.05);
+    background-color: rgba(40,40,40,0.95) !important;
+}
+.panel-focused {
+    border: 3px solid rgba(91, 155, 255, 0.9) !important;
+    box-shadow: 0 0 20px rgba(91, 155, 255, 0.6) !important;
+}
+
+.panel-settings-modal {
+    z-index: 3003 !important;
+}
+.panel-settings-modal .modal-dialog {
+    z-index: 3004 !important;
+}
+.modal-backdrop.show {
+    z-index: 3002 !important;
+}
+
+/* Resizable chart splitters */
+.chart-splitter-horizontal {
+    height: 8px;
+    background: linear-gradient(to bottom, rgba(91, 155, 255, 0.2), rgba(91, 155, 255, 0.4), rgba(91, 155, 255, 0.2));
+    cursor: ns-resize;
+    position: relative;
+    z-index: 100;
+    transition: background 0.2s ease;
+}
+.chart-splitter-horizontal:hover {
+    background: linear-gradient(to bottom, rgba(91, 155, 255, 0.4), rgba(91, 155, 255, 0.7), rgba(91, 155, 255, 0.4));
+}
+.chart-splitter-horizontal:active {
+    background: rgba(91, 155, 255, 0.8);
+}
+.chart-splitter-vertical {
+    width: 8px;
+    background: linear-gradient(to right, rgba(91, 155, 255, 0.2), rgba(91, 155, 255, 0.4), rgba(91, 155, 255, 0.2));
+    cursor: ew-resize;
+    position: relative;
+    z-index: 100;
+    transition: background 0.2s ease;
+    display: inline-block;
+    height: 100%;
+}
+.chart-splitter-vertical:hover {
+    background: linear-gradient(to right, rgba(91, 155, 255, 0.4), rgba(91, 155, 255, 0.7), rgba(91, 155, 255, 0.4));
+}
+.chart-splitter-vertical:active {
+    background: rgba(91, 155, 255, 0.8);
+}
+.resizable-panel {
+    position: relative;
+    overflow: hidden;
+}
+
+.chart-container-normal {
+    position: relative;
+    width: 100%;
+}
+.chart-container-fullscreen {
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    z-index: 3000 !important;
+    background-color: var(--bg) !important;
+    overflow-y: auto !important;
+    overflow-x: hidden !important;
+    padding: 5px 10px !important;
+    box-sizing: border-box !important;
+}
+.chart-container-fullscreen .card {
+    margin-bottom: 5px !important;
+    overflow: hidden !important;
+}
+.chart-container-fullscreen .card-body {
+    overflow: hidden !important;
+}
+.chart-container-fullscreen .h-100 {
+    height: 100% !important;
+    max-height: 100% !important;
+}
+.chart-container-fullscreen .js-plotly-plot,
+.chart-container-fullscreen .plotly,
+.chart-container-fullscreen .plotly .main-svg {
+    height: 100% !important;
+    max-height: 100% !important;
+    width: 100% !important;
+}
+.chart-container-fullscreen .dash-graph,
+._dash-loading-callback {
+    height: 100% !important;
+    display: flex !important;
+    flex-direction: column !important;
+}
+.chart-container-fullscreen [id^="chart-content"] > div {
+    height: 100% !important;
+    display: flex !important;
+    flex-direction: column !important;
+}
+.chart-container-fullscreen .mb-3 {
+    margin-bottom: 10px !important;
+}
+.chart-container-fullscreen .mb-2 {
+    margin-bottom: 10px !important;
+}
+.chart-container-fullscreen .row:last-child {
+    margin-bottom: 0 !important;
+}
+.chart-container-fullscreen .row:last-child .col {
+    margin-bottom: 0 !important;
+}
+
+/* The center line scripts attach to every plot, but only price charts need them */
+.dash-graph .chart-center-line-overlay,
+.dash-graph .chart-center-timestamp,
+.dash-graph .chart-last-update,
+.js-plotly-plot .js-placeholder {
     display: none;
 }
-.create-sim-summary::before {
-    content: "▸ ";
-    opacity: 0.7;
-    margin-right: 0.25rem;
+:is(.chart-container-normal, .chart-container-fullscreen) .dash-graph :is(.chart-center-line-overlay, .chart-center-timestamp:not(:empty), .chart-last-update:not(:empty)) {
+    display: block;
 }
-.create-sim-details[open] .create-sim-summary::before {
-    content: "▾ ";
-}
-.create-sim-summary:hover {
-    background-color: #2a2a2a !important;
+
+.chart-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem 0;
+    font-size: 0.8rem;
 }

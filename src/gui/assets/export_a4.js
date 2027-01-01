@@ -36,7 +36,7 @@
             script.crossOrigin = 'anonymous';
             script.onload = function() {
                 html2canvasLoaded = true;
-                console.log('✅ html2canvas loaded successfully');
+                console.log('html2canvas loaded successfully');
                 resolve();
             };
             script.onerror = function() {
@@ -54,16 +54,31 @@
      * Show loading indicator on button
      */
     function setButtonLoading(button, isLoading) {
-        if (isLoading) {
-            button.disabled = true;
-            button.dataset.originalText = button.textContent;
-            button.textContent = '⏳';
-            button.title = 'Exporting...';
-        } else {
-            button.disabled = false;
-            button.textContent = button.dataset.originalText || '📄';
-            button.title = 'Export as DIN A4 PNG';
+        button.disabled = isLoading;
+        button.title = isLoading ? 'Exporting...' : 'Export as DIN A4 PNG';
+        const icon = button.querySelector('.icon');
+        if (icon) {
+            icon.classList.toggle('icon-image-down', !isLoading);
+            icon.classList.toggle('icon-loader-circle', isLoading);
+            icon.classList.toggle('icon-spin', isLoading);
         }
+    }
+
+    /**
+     * html2canvas ignores CSS masks and would paint every icon as a solid
+     * square, so the cloned document gets real images in the icon's color.
+     */
+    function replaceMaskIcons(clonedDocument) {
+        clonedDocument.querySelectorAll('#prediction-modal-body i.icon').forEach(function(icon) {
+            const style = clonedDocument.defaultView.getComputedStyle(icon);
+            const match = style.getPropertyValue('--icon').match(/url\("(.*)"\)/);
+            if (!match) return;
+            const image = clonedDocument.createElement('img');
+            const color = encodeURIComponent(style.color);
+            image.src = match[1].replace("stroke='black'", "stroke='" + color + "'");
+            image.style.cssText = `width:${style.width};height:${style.height};vertical-align:-0.125em`;
+            icon.replaceWith(image);
+        });
     }
 
     /**
@@ -105,14 +120,15 @@
                 throw new Error('Modal content not found');
             }
 
-            console.log('📸 Starting screenshot capture...');
+            console.log('Starting screenshot capture...');
 
             // Configure html2canvas options for high quality
             const canvas = await html2canvas(modalBody, {
                 scale: 2,                    // Higher scale for better quality
                 useCORS: true,              // Enable cross-origin images
                 allowTaint: true,           // Allow cross-origin content
-                backgroundColor: '#060606', // Dark background matching theme
+                backgroundColor: '#11161f', // Dark background matching theme
+                onclone: replaceMaskIcons,
                 logging: false,             // Disable debug logging
                 windowWidth: A4_WIDTH_PX,   // Set viewport width to A4
                 windowHeight: A4_HEIGHT_PX, // Set viewport height to A4
@@ -120,7 +136,7 @@
                 scrollX: -window.scrollX
             });
 
-            console.log('✅ Screenshot captured, converting to PNG...');
+            console.log('Screenshot captured, converting to PNG...');
 
             // Convert canvas to blob
             canvas.toBlob(function(blob) {
@@ -146,14 +162,14 @@
                 setTimeout(() => {
                     document.body.removeChild(link);
                     URL.revokeObjectURL(url);
-                    console.log('✅ Export completed:', filename);
+                    console.log('Export completed:', filename);
                 }, 100);
 
                 setButtonLoading(exportButton, false);
             }, 'image/png', 1.0); // Maximum quality
 
         } catch (error) {
-            console.error('❌ Export failed:', error);
+            console.error('Export failed:', error);
             alert('Export failed: ' + error.message);
 
             const exportButton = document.getElementById('export-prediction-a4-png');
@@ -177,7 +193,7 @@
                 exportModalAsPNG();
             });
 
-            console.log('✅ Export button listener setup complete');
+            console.log('Export button listener setup complete');
         }
     }
 
@@ -200,7 +216,7 @@
                                      modal.style.display === 'block';
 
                         if (isOpen && !html2canvasLoaded) {
-                            console.log('📦 Preloading html2canvas...');
+                            console.log('Preloading html2canvas...');
                             loadHtml2Canvas().catch(err =>
                                 console.warn('Preload failed:', err)
                             );

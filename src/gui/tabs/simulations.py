@@ -12,7 +12,9 @@ from dash.exceptions import PreventUpdate
 from sqlalchemy import delete, desc, func, select
 from sqlalchemy.orm import Session, joinedload
 
+from src.gui.utils.icons import icon, icon_text
 from src.gui.utils.options import HORIZON_FILTER_OPTIONS
+from src.gui.utils.ticks import tab_tick
 from src.gui.utils.triggers import component_id_of, parse_component_id
 from src.models.database import engine as _engine
 from src.models.database import get_scoped_session
@@ -41,13 +43,13 @@ def create_layout():
                         html.Details(
                             [
                                 html.Summary(
-                                    "\U0001F4BC Portfolio Settings",
+                                    icon_text("briefcase", "Portfolio Settings"),
                                     className="create-sim-summary"
                                 ),
                                 dbc.CardBody([
                                     dbc.Row([
                                         dbc.Col([
-                                            html.Small("Portfolio Capital", className="text-muted d-block mb-1"),
+                                            html.Small("Portfolio Capital", className="field-label"),
                                             dcc.Input(
                                                 id="portfolio-capital-input",
                                                 type="number",
@@ -61,7 +63,7 @@ def create_layout():
                                             )
                                         ], width=6, md=3),
                                         dbc.Col([
-                                            html.Small("Currency", className="text-muted d-block mb-1"),
+                                            html.Small("Currency", className="field-label"),
                                             dcc.Dropdown(
                                                 id="portfolio-currency-dropdown",
                                                 options=[
@@ -73,12 +75,11 @@ def create_layout():
                                                 clearable=False,
                                                 persistence=True,
                                                 persistence_type="local",
-                                                className="small",
-                                                style={"fontSize": "0.85rem"}
+
                                             )
                                         ], width=6, md=2),
                                         dbc.Col([
-                                            html.Small("Risk Adjustment", className="text-muted d-block mb-1"),
+                                            html.Small("Risk Adjustment", className="field-label"),
                                             dcc.Dropdown(
                                                 id="portfolio-risk-adjustment",
                                                 options=[
@@ -91,8 +92,7 @@ def create_layout():
                                                 clearable=False,
                                                 persistence=True,
                                                 persistence_type="local",
-                                                className="small",
-                                                style={"fontSize": "0.85rem"}
+
                                             )
                                         ], width=12, md=3),
                                         dbc.Col([
@@ -104,9 +104,9 @@ def create_layout():
                             className="create-sim-details",
                             open=False
                         )
-                    ], className="mb-2")
+                    ])
                 ], width=12)
-            ], className="mb-2"),
+            ], className="mb-3"),
 
             # Create New Simulations Section (native <details> – instant expand/collapse, no JS)
             dbc.Row([
@@ -115,25 +115,24 @@ def create_layout():
                         html.Details(
                             [
                                 html.Summary(
-                                    "➕ Create New Simulations",
+                                    icon_text("plus", "Create New Simulations"),
                                     className="create-sim-summary"
                                 ),
                                 dbc.CardBody([
                                     dbc.Row([
                                         dbc.Col([
-                                            html.Small("Entities", className="text-muted d-block mb-1"),
+                                            html.Small("Entities", className="field-label"),
                                             dcc.Dropdown(
                                                 id="create-sim-entity-filter",
                                                 multi=True,
                                                 placeholder="All entities...",
                                                 persistence=True,
                                                 persistence_type="local",
-                                                className="small",
-                                                style={"fontSize": "0.85rem"}
+
                                             )
                                         ], width=12, md=6, className="mb-2 mb-md-0"),
                                         dbc.Col([
-                                            html.Small("Selection Mode", className="text-muted d-block mb-1"),
+                                            html.Small("Selection Mode", className="field-label"),
                                             dcc.RadioItems(
                                                 id="create-sim-mode",
                                                 options=[
@@ -144,29 +143,27 @@ def create_layout():
                                                 persistence=True,
                                                 persistence_type="local",
                                                 inline=True,
-                                                className="small",
-                                                style={"fontSize": "0.85rem"}
+
                                             )
                                         ], width=12, md=6)
                                     ], className="g-3 mb-2"),
                                     html.Div([
                                         dbc.Row([
                                             dbc.Col([
-                                                html.Small("Date Range", className="text-muted d-block mb-1"),
+                                                html.Small("Date Range", className="field-label"),
                                                 dcc.DatePickerRange(
                                                     id="create-sim-date-range",
                                                     start_date=None,
                                                     end_date=None,
                                                     persistence=True,
                                                     persistence_type="local",
-                                                    className="small",
-                                                )
+                                                                    )
                                             ], width=12)
                                         ], className="g-3")
                                     ], id="create-sim-date-range-container", className="mb-2"),
                                     dbc.Row([
                                         dbc.Col([
-                                            html.Small("Horizon", className="text-muted d-block mb-1"),
+                                            html.Small("Horizon", className="field-label"),
                                             dcc.Dropdown(
                                                 id="create-sim-horizon-filter",
                                                 options=HORIZON_FILTER_OPTIONS,
@@ -174,12 +171,11 @@ def create_layout():
                                                 clearable=False,
                                                 persistence=True,
                                                 persistence_type="local",
-                                                className="small",
-                                                style={"fontSize": "0.85rem"}
+
                                             )
                                         ], width=6, md=2),
                                         dbc.Col([
-                                            html.Small("Limit", className="text-muted d-block mb-1"),
+                                            html.Small("Limit", className="field-label"),
                                             dcc.Input(
                                                 id="create-sim-limit",
                                                 type="number",
@@ -192,7 +188,7 @@ def create_layout():
                                             )
                                         ], width=4, md=2),
                                         dbc.Col([
-                                            html.Small("\u00a0", className="d-block mb-1"),
+                                            html.Small("\u00a0", className="field-label"),
                                             dbc.Button(
                                                 "Create",
                                                 id="btn-create-simulations",
@@ -208,42 +204,39 @@ def create_layout():
                             className="create-sim-details",
                             open=False
                         )
-                    ], className="mb-2")
+                    ])
                 ], width=12)
-            ], className="mb-2"),
+            ], className="mb-3"),
 
             # Filter Simulations Section
             dbc.Row([
                 dbc.Col([
                     dbc.Card([
                         dbc.CardBody([
-                            html.Small("Filter Simulations", className="text-muted d-block mb-1"),
                             dbc.Row([
                                 dbc.Col([
-                                    html.Small("Entity/Ticker", className="text-muted d-block"),
+                                    html.Small("Entity/Ticker", className="field-label"),
                                     dcc.Dropdown(
                                         id="sim-entity-filter",
                                         multi=True,
                                         placeholder="All entities...",
                                         persistence=True,
                                         persistence_type="local",
-                                        className="small",
-                                        style={"fontSize": "0.85rem"}
+
                                     )
                                 ], width=4),
                                 dbc.Col([
-                                    html.Small("Date Range", className="text-muted d-block"),
+                                    html.Small("Date Range", className="field-label"),
                                     dcc.DatePickerRange(
                                         id="sim-date-filter",
                                         start_date=(datetime.now() - timedelta(days=7)).date(),
                                         end_date=datetime.now().date(),
                                         persistence=True,
                                         persistence_type="local",
-                                        className="small",
-                                    )
+                                            )
                                 ], width=3),
                                 dbc.Col([
-                                    html.Small("Horizon", className="text-muted d-block"),
+                                    html.Small("Horizon", className="field-label"),
                                     dcc.Dropdown(
                                         id="sim-horizon-filter",
                                         options=HORIZON_FILTER_OPTIONS,
@@ -251,12 +244,11 @@ def create_layout():
                                         clearable=False,
                                         persistence=True,
                                         persistence_type="local",
-                                        className="small",
-                                        style={"fontSize": "0.85rem"}
+
                                     )
                                 ], width=2),
                                 dbc.Col([
-                                    html.Small("Decision", className="text-muted d-block"),
+                                    html.Small("Decision", className="field-label"),
                                     dcc.Dropdown(
                                         id="sim-decision-filter",
                                         options=[
@@ -269,15 +261,14 @@ def create_layout():
                                         clearable=False,
                                         persistence=True,
                                         persistence_type="local",
-                                        className="small",
-                                        style={"fontSize": "0.85rem"}
+
                                     )
                                 ], width=3)
                             ], className="g-2")
                         ], className="py-2")
-                    ], className="mb-2")
+                    ])
                 ], width=12)
-            ], className="mb-2"),
+            ], className="mb-3"),
 
             # Simulations Table Section
             dbc.Row([
@@ -285,21 +276,21 @@ def create_layout():
                     dbc.Card([
                         dbc.CardHeader([
                             dbc.Row([
-                                dbc.Col(html.H6("🧪 Trading Simulations"), className="d-flex align-items-center"),
+                                dbc.Col(html.H6(icon_text("flask-conical", "Trading Simulations")), className="d-flex align-items-center"),
                                 dbc.Col([
                                     dbc.ButtonGroup([
                                         dbc.Button(
-                                            "🔄 Resimulate All",
+                                            icon_text("refresh-cw", "Resimulate All"),
                                             id="btn-resimulate-all-simulations",
-                                            color="primary",
+                                            color="primary", outline=True,
                                             size="sm",
                                             className="me-1",
                                             title="Recalculate all existing simulations with latest market data"
                                         ),
                                         dbc.Button(
-                                            "🗑️ Clear All",
+                                            icon_text("trash-2", "Clear All"),
                                             id="btn-clear-all-simulations",
-                                            color="danger",
+                                            color="danger", outline=True,
                                             size="sm",
                                             title="Delete all simulations from database"
                                         )
@@ -308,7 +299,6 @@ def create_layout():
                             ], className="g-0")
                         ], className="py-1"),
                         dbc.CardBody([
-                            html.Small("Simulation results generated from predictions vs market data", className="text-muted d-block mb-2"),
                             html.Div(
                                 id="simulation-table",
                                 style={"maxHeight": "800px", "overflowY": "auto"}
@@ -323,7 +313,7 @@ def create_layout():
 
             # Clear All Simulations Confirmation Modal
             dbc.Modal([
-                dbc.ModalHeader(dbc.ModalTitle("⚠️ Confirm Delete All Simulations")),
+                dbc.ModalHeader(dbc.ModalTitle(icon_text("triangle-alert", "Confirm Delete All Simulations"))),
                 dbc.ModalBody([
                     html.P("Are you sure you want to delete ALL simulations? This action cannot be undone."),
                     html.P(html.Strong("This will permanently remove all simulation data from the database."), className="text-danger")
@@ -336,7 +326,7 @@ def create_layout():
 
             # Resimulate All Confirmation Modal
             dbc.Modal([
-                dbc.ModalHeader(dbc.ModalTitle("🔄 Confirm Resimulate All")),
+                dbc.ModalHeader(dbc.ModalTitle(icon_text("refresh-cw", "Confirm Resimulate All"))),
                 dbc.ModalBody([
                     html.P("This will recalculate all existing simulations with the latest market data."),
                     html.P("Depending on the number of simulations, this may take a few moments."),
@@ -362,10 +352,7 @@ def create_layout():
                 "top": 66,
                 "right": 10,
                 "width": 350,
-                "zIndex": 9999,
-                "backgroundColor": "#1e1e1e",
-                "border": "1px solid #444",
-                "boxShadow": "0 4px 8px rgba(0,0,0,0.3)"
+                "zIndex": 9999
             }
         )
     ])
@@ -513,8 +500,8 @@ def get_simulation_table(engine, entity_filter=None, date_range=None, decision_f
                     html.Td(sim.created_at.strftime("%Y-%m-%d %H:%M") if sim.created_at else "N/A"),
                     html.Td([
                         entity.entity_name if entity else sim.entity_id,
-                        dbc.Badge("⭐", color="warning", className="ms-1", title=f"Ultra-Penny Stock ({shares_multiplier:.0f}x shares, {cost_method.replace('_', ' ')})") if is_ultra_penny else (
-                            dbc.Badge("💎", color="info", className="ms-1", title=f"Penny Stock ({cost_method.replace('_', ' ')})") if is_penny_stock else ""
+                        dbc.Badge(icon("gem"), color="warning", className="ms-1", title=f"Ultra-Penny Stock ({shares_multiplier:.0f}x shares, {cost_method.replace('_', ' ')})") if is_ultra_penny else (
+                            dbc.Badge(icon("gem"), color="info", className="ms-1", title=f"Penny Stock ({cost_method.replace('_', ' ')})") if is_penny_stock else ""
                         )
                     ], className="text-primary"),
                     html.Td(sim.horizon or "N/A"),
@@ -524,12 +511,12 @@ def get_simulation_table(engine, entity_filter=None, date_range=None, decision_f
                     html.Td(f"{expected_return:+.2f}%" if expected_return is not None else "—",
                             className=expected_color),
                     html.Td(
-                        f"{actual_return:+.2f}%" if actual_return is not None else "⚠ N/A",
+                        f"{actual_return:+.2f}%" if actual_return is not None else "N/A",
                         className=actual_color,
                         title="Market data unavailable" if actual_return is None else None
                     ),
                     html.Td(
-                        f"{divergence:+.2f}%" if divergence is not None else "⚠ N/A",
+                        f"{divergence:+.2f}%" if divergence is not None else "N/A",
                         className=divergence_color,
                         title="Requires actual return data" if divergence is None else None
                     ),
@@ -565,33 +552,25 @@ def get_simulation_table(engine, entity_filter=None, date_range=None, decision_f
                     html.Td([
                         dbc.ButtonGroup([
                             dbc.Button(
-                                "📊",
+                                icon("chart-column"),
                                 id={"type": "sim-detail-btn", "index": str(sim.prediction_id)},
-                                color="primary",
+                                color="primary", outline=True,
                                 size="sm",
                                 className="me-1 touch-button",
-                                title="View prediction details",
-                                style={
-                                    "minWidth": "44px",
-                                    "minHeight": "44px",
-                                    "touchAction": "manipulation",
-                                    "pointerEvents": "auto",
-                                    "cursor": "pointer",
-                                    "zIndex": "10"
-                                }
+                                title="View prediction details"
                             ),
                             dbc.Button(
-                                "🔄",
+                                icon("refresh-cw"),
                                 id={"type": "refresh-sim", "index": str(sim.simulation_id)},
-                                color="info",
+                                color="info", outline=True,
                                 size="sm",
                                 className="me-1",
                                 title="Refresh simulation"
                             ),
                             dbc.Button(
-                                "🗑️",
+                                icon("trash-2"),
                                 id={"type": "delete-sim", "index": str(sim.simulation_id)},
-                                color="danger",
+                                color="danger", outline=True,
                                 size="sm",
                                 title="Delete simulation"
                             )
@@ -621,7 +600,7 @@ def get_simulation_table(engine, entity_filter=None, date_range=None, decision_f
             ], bordered=True, hover=False, striped=True, className="table-dark")
     except Exception as e:
         return dbc.Alert(
-            f"⚠️ Unable to load simulations: {str(e)}",
+            icon_text("triangle-alert", f"Unable to load simulations: {str(e)}"),
             color="warning"
         )
 
@@ -769,7 +748,7 @@ def register_callbacks(app):
 
     @app.callback(
         Output("sim-entity-filter", "options"),
-        [Input("interval-component", "n_intervals"),
+        [tab_tick("simulations"),
          Input("sim-date-filter", "start_date"),
          Input("sim-date-filter", "end_date")]
     )
@@ -786,7 +765,7 @@ def register_callbacks(app):
          Input("sim-decision-filter", "value"),
          Input("create-sim-status", "children"),
          Input("sim-delete-status", "data"),
-         Input("interval-component", "n_intervals"),
+         tab_tick("simulations"),
          Input("portfolio-capital-input", "value"),
          Input("portfolio-currency-dropdown", "value"),
          Input("portfolio-risk-adjustment", "value")]
@@ -812,7 +791,7 @@ def register_callbacks(app):
 
     @app.callback(
         Output("create-sim-entity-filter", "options"),
-        [Input("interval-component", "n_intervals"),
+        [tab_tick("simulations"),
          Input("create-sim-date-range", "start_date"),
          Input("create-sim-date-range", "end_date")]
     )
@@ -858,10 +837,9 @@ def register_callbacks(app):
 
                     if end_date:
                         end = datetime.fromisoformat(end_date) if isinstance(end_date, str) else end_date
-                        if hasattr(end, "date") and not isinstance(end, datetime):
-                            end = datetime.combine(end, datetime.max.time()).replace(tzinfo=UTC)
-                        elif isinstance(end, datetime) and end.tzinfo is None:
-                            end = end.replace(tzinfo=UTC)
+                        # The date picker sends a plain day, which belongs to the range
+                        end_day = end.date() if isinstance(end, datetime) else end
+                        end = datetime.combine(end_day, datetime.max.time(), tzinfo=UTC)
                     else:
                         end = datetime.now(UTC)  # Default to now
 
@@ -1113,7 +1091,7 @@ def register_callbacks(app):
                 }
 
                 return dbc.Alert(
-                    f"✅ Successfully resimulated {updated_count} of {total} simulations. Errors: {error_count}",
+                    icon_text("circle-check", f"Successfully resimulated {updated_count} of {total} simulations. Errors: {error_count}"),
                     color="success" if error_count == 0 else "warning",
                     dismissable=True,
                     duration=6000
@@ -1123,7 +1101,7 @@ def register_callbacks(app):
             logger.error(f"Error resimulating all simulations: {e}", exc_info=True)
             activity_logger.log_activity(f"Error resimulating all simulations: {e}", "ERROR")
             return dbc.Alert(
-                f"❌ Error resimulating simulations: {str(e)}",
+                icon_text("circle-x", f"Error resimulating simulations: {str(e)}"),
                 color="danger",
                 dismissable=True,
                 duration=6000
@@ -1148,10 +1126,10 @@ def register_callbacks(app):
             return html.Small("Enter portfolio capital to see summary", className="text-muted fst-italic"), store_data
 
         currency_symbol = {"EUR": "\u20AC", "USD": "$", "GBP": "\u00A3"}.get(currency, currency)
-        risk_adj_pct = (risk_adj or 0.3) * 100
+        risk_adj_pct = (risk_adj if risk_adj is not None else 0.3) * 100
 
         summary = html.Div([
-            html.Small("Portfolio Summary:", className="text-muted d-block mb-1"),
+            html.Small("Portfolio Summary:", className="field-label"),
             html.Div([
                 html.Strong(f"{currency_symbol}{capital:,.0f}", className="text-success d-block"),
                 html.Small(f"Risk Adjustment: {risk_adj_pct:.0f}%", className="text-muted")

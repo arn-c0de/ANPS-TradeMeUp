@@ -17,15 +17,18 @@ from dash import html
 from sqlalchemy import and_, desc, func, or_, select
 from sqlalchemy.orm import Session
 
+from src.gui.components import metric_card
 from src.gui.error_handling import handle_db_errors
-from src.gui.utils.plot_theme import apply_dark_theme, message_figure
-from src.models.analysis import FactVerification, ImpactScore, MarketRegime, SurpriseScore
+from src.gui.utils.icons import icon, icon_text
+from src.gui.utils.plot_theme import ACCENT, apply_dark_theme, message_figure
+from src.models.analysis import FactVerification, ImpactScore, SurpriseScore
 from src.models.data_quality import DataQualityScore
 from src.models.entities import Entity, NewsEntityMapping
 from src.models.predictions import Prediction, PredictionOutcome
-from src.models.processed_news import ProcessedNews
+from src.models.processed_news import ProcessedNews, sentiment_overall_sql
 from src.models.raw_news import RawNews
 from src.models.trading_simulation import TradingSimulation
+from src.utils.urls import public_web_link
 
 from .utils import _parse_date_range
 
@@ -33,6 +36,9 @@ logger = logging.getLogger(__name__)
 
 # Sentiment scores above/below +/- this threshold count as positive/negative.
 SENTIMENT_THRESHOLD = 0.3
+
+# Bars in the quality histogram; scores are 0-1, so each spans 0.05.
+QUALITY_BINS = 20
 
 
 # ---------------------------------------------------------------------------
@@ -61,27 +67,55 @@ def _classify_sentiment(score: float) -> str:
     return "neutral"
 
 
-def _query_entity_sentiment_rows(db: Session, start_date, end_date):
-    """Fetch (entity_name, entity_id, sentiment, fetched_at) rows with sentiment in range."""
+def _sentiment_bucket_counts(score) -> tuple:
+    """COUNT(*) FILTER columns for (positive, neutral, negative) scores."""
+    return (
+        func.count().filter(score > SENTIMENT_THRESHOLD),
+        func.count().filter(score.between(-SENTIMENT_THRESHOLD, SENTIMENT_THRESHOLD)),
+        func.count().filter(score < -SENTIMENT_THRESHOLD),
+    )
+
+
+def _query_entity_sentiment_stats(db: Session, start_date, end_date) -> dict:
+    """Per-entity sentiment stats in range, aggregated by the database.
+
+    Returns:
+        Dict entity_name -> {positive, neutral, negative, total, avg}, in name
+        order so that ties rank the same on every refresh.
+    """
+    score = sentiment_overall_sql()
+    positive, neutral, negative = _sentiment_bucket_counts(score)
     stmt = select(
         Entity.entity_name,
-        Entity.entity_id,
-        ProcessedNews.sentiment,
-        RawNews.fetched_at
+        positive.label("positive"),
+        neutral.label("neutral"),
+        negative.label("negative"),
+        func.count(score).label("total"),
+        func.coalesce(func.avg(score), 0.0).label("avg"),
     ).join(
         NewsEntityMapping, Entity.entity_id == NewsEntityMapping.entity_id
     ).join(
-        RawNews, NewsEntityMapping.news_id == RawNews.news_id
-    ).join(
-        ProcessedNews, RawNews.news_id == ProcessedNews.news_id
+        ProcessedNews, NewsEntityMapping.news_id == ProcessedNews.news_id
     ).where(
         ProcessedNews.sentiment.isnot(None)
     )
+    if start_date or end_date:
+        stmt = stmt.join(RawNews, RawNews.news_id == ProcessedNews.news_id)
     if start_date:
         stmt = stmt.where(RawNews.fetched_at >= start_date)
     if end_date:
         stmt = stmt.where(RawNews.fetched_at <= end_date)
-    return db.execute(stmt).all()
+    rows = db.execute(stmt.group_by(Entity.entity_name).order_by(Entity.entity_name)).all()
+    return {
+        row.entity_name: {
+            "positive": row.positive,
+            "neutral": row.neutral,
+            "negative": row.negative,
+            "total": row.total,
+            "avg": row.avg,
+        }
+        for row in rows
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -98,13 +132,21 @@ def _count_in_range(db: Session, count_column, timestamp_column, start_date, end
     return db.scalar(stmt) or 0
 
 
+def _recent_counts(db: Session, timestamp_column, hour_ago, day_ago) -> tuple:
+    """Rows newer than (1h, 24h), in one scan of the last day only."""
+    row = db.execute(select(
+        func.count().filter(timestamp_column >= hour_ago),
+        func.count(),
+    ).where(timestamp_column >= day_ago)).one()
+    return row[0], row[1]
+
+
 def _count_unique_mentioned_entities(db: Session, start_date=None, end_date=None) -> int:
     """Count distinct entities mentioned in news within the given range."""
-    stmt = select(
-        func.count(func.distinct(NewsEntityMapping.entity_id))
-    ).join(
-        RawNews, NewsEntityMapping.news_id == RawNews.news_id
-    )
+    stmt = select(func.count(func.distinct(NewsEntityMapping.entity_id)))
+    # news_id is a NOT NULL foreign key, so the join only matters for the dates
+    if start_date or end_date:
+        stmt = stmt.join(RawNews, NewsEntityMapping.news_id == RawNews.news_id)
     if start_date:
         stmt = stmt.where(RawNews.fetched_at >= start_date)
     if end_date:
@@ -112,103 +154,59 @@ def _count_unique_mentioned_entities(db: Session, start_date=None, end_date=None
     return db.scalar(stmt) or 0
 
 
-def _average_quality(db: Session, start_date=None, end_date=None):
-    """Average data-quality score within the given range (None when no rows)."""
-    stmt = select(func.avg(DataQualityScore.quality_score))
-    if start_date:
-        stmt = stmt.where(DataQualityScore.created_at >= start_date)
-    if end_date:
-        stmt = stmt.where(DataQualityScore.created_at <= end_date)
-    return db.scalar(stmt)
+# Metric key -> (column to count, timestamp column the filters apply to)
+_COUNTED_METRICS = {
+    "news": (RawNews.news_id, RawNews.fetched_at),
+    "processed": (ProcessedNews.news_id, ProcessedNews.processing_timestamp),
+    "entities": (Entity.entity_id, Entity.created_at),
+    "predictions": (Prediction.prediction_id, Prediction.created_at),
+    "impacts": (ImpactScore.score_id, ImpactScore.created_at),
+    "surprises": (SurpriseScore.surprise_id, SurpriseScore.created_at),
+    "fact_checks": (FactVerification.verification_id, FactVerification.verified_at),
+    "simulations": (TradingSimulation.simulation_id, TradingSimulation.created_at),
+}
 
 
-def _collect_total_counts(db: Session, start_date, end_date) -> dict:
-    """Collect overall totals for the metric cards, optionally date-filtered."""
-    avg_quality = _average_quality(db, start_date, end_date)
-    return {
-        "news": _count_in_range(db, RawNews.news_id, RawNews.fetched_at, start_date, end_date),
-        "processed": _count_in_range(db, ProcessedNews.news_id, ProcessedNews.processing_timestamp, start_date, end_date),
-        "entities": _count_in_range(db, Entity.entity_id, Entity.created_at, start_date, end_date),
-        "unique_entities": _count_unique_mentioned_entities(db, start_date, end_date),
-        "predictions": _count_in_range(db, Prediction.prediction_id, Prediction.created_at, start_date, end_date),
-        "impacts": _count_in_range(db, ImpactScore.score_id, ImpactScore.created_at, start_date, end_date),
-        "surprises": _count_in_range(db, SurpriseScore.surprise_id, SurpriseScore.created_at, start_date, end_date),
-        "regimes": _count_in_range(db, MarketRegime.regime_id, MarketRegime.created_at, start_date, end_date),
-        "fact_checks": _count_in_range(db, FactVerification.verification_id, FactVerification.verified_at, start_date, end_date),
-        "simulations": _count_in_range(db, TradingSimulation.simulation_id, TradingSimulation.created_at, start_date, end_date),
-        # Queried for parity with the historical implementation; not currently
-        # shown on a metric card.
-        "avg_quality": round(avg_quality, 2) if avg_quality else 0,
-    }
+def _collect_counts(db: Session, start_date, end_date, hour_ago, day_ago) -> tuple:
+    """Collect the metric card numbers.
 
+    Returns:
+        Tuple of dicts (totals, recent_1h, recent_24h). Only the totals honour
+        the date filter; the increments always describe recent activity.
+    """
+    totals, recent_1h, recent_24h = {}, {}, {}
+    for key, (count_column, timestamp_column) in _COUNTED_METRICS.items():
+        totals[key] = _count_in_range(db, count_column, timestamp_column, start_date, end_date)
+        recent_1h[key], recent_24h[key] = _recent_counts(db, timestamp_column, hour_ago, day_ago)
 
-def _collect_recent_counts(db: Session, since: datetime) -> dict:
-    """Collect activity counts since a timestamp (used for the 1h/24h deltas)."""
-    avg_quality = _average_quality(db, start_date=since)
-    return {
-        "news": _count_in_range(db, RawNews.news_id, RawNews.fetched_at, since, None),
-        "processed": _count_in_range(db, ProcessedNews.news_id, ProcessedNews.processing_timestamp, since, None),
-        "entities": _count_in_range(db, Entity.entity_id, Entity.created_at, since, None),
-        "unique_entities": _count_unique_mentioned_entities(db, start_date=since),
-        "predictions": _count_in_range(db, Prediction.prediction_id, Prediction.created_at, since, None),
-        "impacts": _count_in_range(db, ImpactScore.score_id, ImpactScore.created_at, since, None),
-        "surprises": _count_in_range(db, SurpriseScore.surprise_id, SurpriseScore.created_at, since, None),
-        "fact_checks": _count_in_range(db, FactVerification.verification_id, FactVerification.verified_at, since, None),
-        "simulations": _count_in_range(db, TradingSimulation.simulation_id, TradingSimulation.created_at, since, None),
-        # Queried for parity with the historical implementation; not currently
-        # shown on a metric card.
-        "avg_quality": round(avg_quality, 2) if avg_quality is not None else None,
-    }
+    totals["unique_entities"] = _count_unique_mentioned_entities(db, start_date, end_date)
+    recent_1h["unique_entities"] = _count_unique_mentioned_entities(db, hour_ago)
+    recent_24h["unique_entities"] = _count_unique_mentioned_entities(db, day_ago)
+    return totals, recent_1h, recent_24h
 
 
 def _prediction_performance(db: Session, start_date, end_date) -> tuple:
     """Average actual return (%) across tracked prediction outcomes.
 
+    actual_return is already stored as a percentage (-17.03 = -17.03%);
+    zero returns mean "no market data" and are left out.
+
     Returns:
         Tuple of (average_return_pct, tracked_count).
     """
-    stmt = select(PredictionOutcome).join(
-        Prediction, PredictionOutcome.prediction_id == Prediction.prediction_id
-    ).where(
-        PredictionOutcome.actual_return.isnot(None)
-    )
+    stmt = select(
+        func.avg(PredictionOutcome.actual_return),
+        func.count(),
+    ).where(func.abs(PredictionOutcome.actual_return) > 0.001)
+    if start_date or end_date:
+        stmt = stmt.join(Prediction, PredictionOutcome.prediction_id == Prediction.prediction_id)
     if start_date:
         stmt = stmt.where(Prediction.created_at >= start_date)
     if end_date:
         stmt = stmt.where(Prediction.created_at <= end_date)
 
-    total_return_pct = 0.0
-    tracked_count = 0
-    for outcome in db.scalars(stmt).all():
-        try:
-            if outcome.actual_return is not None and abs(outcome.actual_return) > 0.001:
-                # actual_return is already stored as a percentage (e.g. -17.03 = -17.03%)
-                total_return_pct += outcome.actual_return
-                tracked_count += 1
-        except Exception as e:
-            logger.debug(f"Error calculating performance: {e}")
-
-    average = (total_return_pct / tracked_count) if tracked_count > 0 else 0.0
-    return average, tracked_count
-
-
-def _metric_card(icon: str, label: str, value: str, value_class: str,
-                 meta_left, meta_right) -> dbc.Card:
-    """Build one small metric card for the overview row."""
-    return dbc.Card(
-        dbc.CardBody([
-            html.Div([
-                html.Span(icon, className="me-1", style={"fontSize": "18px"}),
-                html.Small(label, className="text-muted", style={"fontSize": "0.75rem"})
-            ], className="d-flex align-items-center"),
-            html.Div(f"{value}", className=f"{value_class} fw-bold", style={"fontSize": "1.3rem"}),
-            html.Div([
-                html.Small(meta_left, className="text-success me-2") if meta_left else None,
-                html.Small(meta_right, className="text-info") if meta_right else None
-            ], className="d-flex flex-wrap", style={"fontSize": "0.7rem"})
-        ], className="py-2 px-2"),
-        className="h-100"
-    )
+    average, tracked_count = db.execute(stmt).one()
+    return average or 0.0, tracked_count
 
 
 def _build_metrics_row(totals: dict, recent_1h: dict, recent_24h: dict,
@@ -232,33 +230,33 @@ def _build_metrics_row(totals: dict, recent_1h: dict, recent_24h: dict,
         revenue_class = "text-secondary"
 
     count_cards = [
-        # (icon, label, key into totals/recent dicts, value CSS class)
-        ("📰", "Articles", "news", "text-primary"),
-        ("🧠", "LLM", "processed", "text-success"),
-        ("🏢", "Entities Created", "entities", "text-info"),
-        ("📊", "Tracked in News", "unique_entities", "text-cyan"),
-        ("🔮", "Predictions", "predictions", "text-warning"),
-        ("💥", "Impacts", "impacts", "text-danger"),
-        ("🎯", "Surprises", "surprises", "text-warning"),
-        ("✅", "Fact Checks", "fact_checks", "text-success"),
-        ("🧪", "Simulations", "simulations", "text-primary"),
+        # (icon, label, key into totals/recent dicts)
+        ("newspaper", "Articles", "news"),
+        ("brain", "LLM", "processed"),
+        ("building-2", "Entities Created", "entities"),
+        ("search", "Tracked in News", "unique_entities"),
+        ("sparkles", "Predictions", "predictions"),
+        ("zap", "Impacts", "impacts"),
+        ("target", "Surprises", "surprises"),
+        ("shield-check", "Fact Checks", "fact_checks"),
+        ("flask-conical", "Simulations", "simulations"),
     ]
     columns = [
         dbc.Col(
-            _metric_card(icon, label, f"{totals[key]:,}", value_class,
-                         f"+{recent_1h[key]} 1h", f"+{recent_24h[key]} 24h"),
-            xs=6, sm=4, md=2
+            metric_card(icon_name, label, f"{totals[key]:,}",
+                        meta_left=f"+{recent_1h[key]} 1h", meta_right=f"+{recent_24h[key]} 24h"),
+            xs=6, sm=4, lg=True
         )
-        for icon, label, key, value_class in count_cards
+        for icon_name, label, key in count_cards
     ]
     columns.append(
         dbc.Col(
-            _metric_card("💰", "Revenue", revenue_value, revenue_class,
+            metric_card("coins", "Revenue", revenue_value, revenue_class,
                          revenue_meta_left, revenue_meta_right),
-            xs=6, sm=4, md=2
+            xs=6, sm=4, lg=True
         )
     )
-    return html.Div([dbc.Row(columns, className="g-2 mb-2")])
+    return html.Div([dbc.Row(columns, className="g-2")])
 
 
 @handle_db_errors(default_message="Unable to load statistics", show_details=False)
@@ -278,10 +276,9 @@ def get_statistics_metrics(engine, date_range=None, granularity="all"):
         start_date, end_date = _parse_date_range(date_range)
 
         with Session(engine) as db:
-            totals = _collect_total_counts(db, start_date, end_date)
-            # The 1h/24h increments always show recent activity regardless of filter.
-            recent_1h = _collect_recent_counts(db, hour_ago)
-            recent_24h = _collect_recent_counts(db, day_ago)
+            totals, recent_1h, recent_24h = _collect_counts(
+                db, start_date, end_date, hour_ago, day_ago
+            )
             avg_return_pct, tracked_count = _prediction_performance(db, start_date, end_date)
 
         return _build_metrics_row(totals, recent_1h, recent_24h, avg_return_pct, tracked_count)
@@ -290,7 +287,7 @@ def get_statistics_metrics(engine, date_range=None, granularity="all"):
         return dbc.Row([
             dbc.Col([
                 html.Div([
-                    html.P("⚠️ Unable to load statistics", className="text-warning mb-2"),
+                    html.P(icon_text("triangle-alert", "Unable to load statistics"), className="text-warning mb-2"),
                     html.Small(f"Error: {str(e)}", className="text-muted")
                 ], className="text-center")
             ], width=12)
@@ -319,12 +316,12 @@ def get_event_distribution_chart(engine, date_range=None):
             event_data = db.execute(stmt).all()
 
         if not event_data:
-            return {}
+            return message_figure("No events classified yet")
 
         event_df = pd.DataFrame(event_data, columns=['event_type', 'count'])
         fig = px.bar(
             event_df, x='event_type', y='count',
-            color='event_type'
+            color_discrete_sequence=[ACCENT]
         )
         apply_dark_theme(
             fig,
@@ -342,7 +339,14 @@ def get_quality_distribution_chart(engine, date_range=None):
     try:
         start_date, end_date = _parse_date_range(date_range)
         with Session(engine) as db:
-            stmt = select(DataQualityScore.quality_score)
+            # Bin in SQL: the browser used to receive every single score.
+            # The top bin includes its upper edge, hence LEAST().
+            bin_index = func.least(
+                func.floor(DataQualityScore.quality_score * QUALITY_BINS), QUALITY_BINS - 1
+            )
+            stmt = select(bin_index.label('bin'), func.count()).where(
+                DataQualityScore.quality_score.isnot(None)
+            ).group_by('bin').order_by('bin')
             if start_date:
                 stmt = stmt.where(DataQualityScore.created_at >= start_date)
             if end_date:
@@ -350,13 +354,14 @@ def get_quality_distribution_chart(engine, date_range=None):
             quality_data = db.execute(stmt).all()
 
         if not quality_data:
-            return {}
+            return message_figure("No quality scores yet")
 
-        scores = [q[0] for q in quality_data if q[0] is not None]
-        fig = px.histogram(
-            x=scores,
-            nbins=20
+        fig = px.bar(
+            x=[(bin_index + 0.5) / QUALITY_BINS for bin_index, _ in quality_data],
+            y=[count for _, count in quality_data],
+            color_discrete_sequence=[ACCENT]
         )
+        fig.update_traces(width=1 / QUALITY_BINS)
         apply_dark_theme(
             fig,
             xaxis_title="Quality Score",
@@ -372,35 +377,28 @@ def get_sentiment_distribution_chart(engine, date_range=None):
     try:
         start_date, end_date = _parse_date_range(date_range)
         with Session(engine) as db:
-            stmt = select(ProcessedNews.sentiment).where(
-                ProcessedNews.sentiment.isnot(None)
-            )
+            score = sentiment_overall_sql()
+            stmt = select(
+                func.count(), func.count(score), *_sentiment_bucket_counts(score)
+            ).where(ProcessedNews.sentiment.isnot(None))
             if start_date:
                 stmt = stmt.where(ProcessedNews.processing_timestamp >= start_date)
             if end_date:
                 stmt = stmt.where(ProcessedNews.processing_timestamp <= end_date)
-            sentiments_data = db.execute(stmt).all()
+            analyzed, scored, positive, neutral, negative = db.execute(stmt).one()
 
-        if not sentiments_data:
+        if not analyzed:
             return message_figure("No sentiment data yet<br>Run content analysis")
 
-        sentiment_scores = []
-        for (sentiment_value,) in sentiments_data:
-            score = _parse_sentiment_overall(sentiment_value)
-            if score is not None:
-                sentiment_scores.append(score)
-
-        if not sentiment_scores:
+        if not scored:
             return message_figure("No valid sentiment scores", hide_axes=False)
-
-        positive = sum(1 for s in sentiment_scores if s > SENTIMENT_THRESHOLD)
-        neutral = sum(1 for s in sentiment_scores if -SENTIMENT_THRESHOLD <= s <= SENTIMENT_THRESHOLD)
-        negative = sum(1 for s in sentiment_scores if s < -SENTIMENT_THRESHOLD)
 
         fig = px.pie(
             names=['Positive', 'Neutral', 'Negative'],
             values=[positive, neutral, negative],
-            color_discrete_sequence=['#28a745', '#6c757d', '#dc3545']
+            color=['Positive', 'Neutral', 'Negative'],
+            color_discrete_map={'Positive': '#35c48a', 'Neutral': '#66728a', 'Negative': '#f26d78'},
+            hole=0.6
         )
         apply_dark_theme(
             fig,
@@ -418,27 +416,28 @@ def get_impact_distribution_chart(engine, date_range=None):
     try:
         start_date, end_date = _parse_date_range(date_range)
         with Session(engine) as db:
-            stmt = select(ImpactScore.impact_score)
+            stmt = select(
+                func.count(),
+                func.count().filter(ImpactScore.impact_score < 0.4),
+                func.count().filter(
+                    ImpactScore.impact_score >= 0.4, ImpactScore.impact_score < 0.7
+                ),
+                func.count().filter(ImpactScore.impact_score >= 0.7),
+            )
             if start_date:
                 stmt = stmt.where(ImpactScore.created_at >= start_date)
             if end_date:
                 stmt = stmt.where(ImpactScore.created_at <= end_date)
-            impact_scores = db.execute(stmt).all()
+            total, low, medium, high = db.execute(stmt).one()
 
-        if not impact_scores:
+        if not total:
             return message_figure("No impact scores yet<br>Run impact analysis")
-
-        scores = [s[0] for s in impact_scores if s[0] is not None]
-
-        high = sum(1 for s in scores if s >= 0.7)
-        medium = sum(1 for s in scores if 0.4 <= s < 0.7)
-        low = sum(1 for s in scores if s < 0.4)
 
         fig = px.bar(
             x=['Low (<0.4)', 'Medium (0.4-0.7)', 'High (≥0.7)'],
             y=[low, medium, high],
             color=['Low', 'Medium', 'High'],
-            color_discrete_sequence=['#6c757d', '#ffc107', '#dc3545']
+            color_discrete_sequence=['#66728a', '#e5b04a', '#f26d78']
         )
         apply_dark_theme(
             fig,
@@ -494,20 +493,19 @@ def get_top_entities_list(engine, date_range=None):
 
         rows = []
         for i, (name, entity_id, mentions) in enumerate(top_entities, 1):
-            badge_color = "danger" if i <= 3 else "warning" if i <= 6 else "secondary"
             rows.append(
                 html.Div([
-                    dbc.Badge(f"#{i}", color=badge_color, className="me-2"),
+                    html.Span(i, className="text-muted small me-2"),
                     dbc.Button(
                         name,
                         id={"type": "entity-detail-btn", "index": name},
                         color="link",
                         className="text-light p-0 text-start",
-                        style={"textDecoration": "none", "flex": "1"}
+                        style={"textDecoration": "none", "flex": "1", "justifyContent": "flex-start"}
                     ),
                     html.Small(f" ({entity_id})" if entity_id else "", className="text-muted ms-1"),
                     dbc.Badge(f"{mentions}", color="info", className="ms-2")
-                ], className="d-flex align-items-center mb-2")
+                ], className="d-flex align-items-center py-1 border-bottom")
             )
 
         return html.Div(rows)
@@ -523,23 +521,12 @@ def _sentiment_window_start(timeframe: str):
     return datetime.now(UTC) - timedelta(days=days)
 
 
-def _average_sentiment_per_entity(rows) -> list:
-    """Aggregate sentiment rows into per-entity averages, sorted descending."""
-    scores_by_entity = {}
-    for name, _entity_id, sentiment_value, _fetched_at in rows:
-        scores_by_entity.setdefault(name, [])
-        score = _parse_sentiment_overall(sentiment_value)
-        if score is not None:
-            scores_by_entity[name].append(score)
-
+def _average_sentiment_per_entity(entity_stats: dict) -> list:
+    """Per-entity averages for the chart, sorted descending."""
     averages = [
-        {
-            'entity': name,
-            'avg_sentiment': sum(scores) / len(scores),
-            'count': len(scores)
-        }
-        for name, scores in scores_by_entity.items()
-        if scores
+        {'entity': name, 'avg_sentiment': stats['avg'], 'count': stats['total']}
+        for name, stats in entity_stats.items()
+        if stats['total'] > 0
     ]
     averages.sort(key=lambda item: item['avg_sentiment'], reverse=True)
     return averages
@@ -554,14 +541,14 @@ def _build_entity_sentiment_figure(top_entities: list) -> go.Figure:
         y='entity',
         orientation='h',
         color='avg_sentiment',
-        color_continuous_scale=['#dc3545', '#6c757d', '#28a745']
+        color_continuous_scale=['#f26d78', '#66728a', '#35c48a']
     )
     apply_dark_theme(
         fig,
         xaxis_title="Average Sentiment Score",
         yaxis_title="Entity",
         showlegend=False,
-        height=max(400, len(top_entities) * 30),
+        height=max(260, len(top_entities) * 28),
         margin=dict(l=150, r=40, t=40, b=40)
     )
     return fig
@@ -576,7 +563,7 @@ def get_entity_sentiment_chart(engine, date_range=None, timeframe="30d"):
             start_date = _sentiment_window_start(timeframe)
 
         with Session(engine) as db:
-            entity_sentiments = _query_entity_sentiment_rows(db, start_date, end_date)
+            entity_sentiments = _query_entity_sentiment_stats(db, start_date, end_date)
 
         if not entity_sentiments:
             return message_figure(
@@ -594,26 +581,6 @@ def get_entity_sentiment_chart(engine, date_range=None, timeframe="30d"):
 # ---------------------------------------------------------------------------
 # Top positive/negative entities
 # ---------------------------------------------------------------------------
-
-def _aggregate_entity_sentiment_stats(rows) -> dict:
-    """Aggregate sentiment rows into per-entity positive/neutral/negative counts."""
-    entity_stats = {}
-    for name, _entity_id, sentiment_value, _fetched_at in rows:
-        stats = entity_stats.setdefault(
-            name, {'positive': 0, 'negative': 0, 'neutral': 0, 'total': 0, 'avg': 0}
-        )
-        score = _parse_sentiment_overall(sentiment_value)
-        if score is None:
-            continue
-        stats['total'] += 1
-        stats['avg'] += score
-        stats[_classify_sentiment(score)] += 1
-
-    for stats in entity_stats.values():
-        if stats['total'] > 0:
-            stats['avg'] /= stats['total']
-    return entity_stats
-
 
 def _rank_entity_row(rank: int, name: str, stats: dict, direction: str) -> html.Div:
     """Build one ranked entity row for the top positive/negative lists."""
@@ -642,9 +609,9 @@ def _rank_entity_row(rank: int, name: str, stats: dict, direction: str) -> html.
                           color=badge_colors[kind], className="me-1")
                 for kind in badge_order
             ],
-            html.Small(f" | Avg: {stats['avg']:.2f}", className="text-muted ms-2")
+            html.Small(f"Avg {stats['avg']:.2f}", className="text-muted ms-2")
         ])
-    ], className="mb-3 p-2 border-bottom border-secondary")
+    ], className="py-2 border-bottom")
 
 
 def _get_top_entities(engine, direction: str, search_term: str = "", show_all: bool = False,
@@ -672,12 +639,10 @@ def _get_top_entities(engine, direction: str, search_term: str = "", show_all: b
         range_label = "last 30 days" if using_default_range else "selected range"
 
         with Session(engine) as db:
-            results = _query_entity_sentiment_rows(db, start_date, end_date)
+            entity_stats = _query_entity_sentiment_stats(db, start_date, end_date)
 
-        if not results:
+        if not entity_stats:
             return html.P(f"No sentiment data in {range_label}", className="text-muted")
-
-        entity_stats = _aggregate_entity_sentiment_stats(results)
 
         if direction == "positive":
             # Best average sentiment first, ties broken by positive count
@@ -774,53 +739,54 @@ def get_top_negative_entities(engine, search_term="", show_all=False, date_range
 # Entity details table
 # ---------------------------------------------------------------------------
 
-def _entity_sort_expression(sort_column: str):
-    """Map a sort column name from the UI to a SQLAlchemy expression."""
-    columns = {
-        "entity_name": Entity.entity_name,
-        "type": Entity.entity_type,
-        "id": Entity.entity_id,
-        "mentions": func.count(NewsEntityMapping.mapping_id.distinct()),
-        "impact_count": func.count(ImpactScore.score_id.distinct()),
-        "avg_impact": func.avg(ImpactScore.impact_score),
-    }
-    return columns.get(sort_column, func.count(NewsEntityMapping.mapping_id))
-
-
 def _query_entity_details(db: Session, search_term: str, sort_column, sort_direction,
                           start_date, end_date):
-    """Query up to 50 entities with mention/impact aggregates, filtered and sorted."""
-    impact_join_conditions = [Entity.entity_id == ImpactScore.entity_id]
-    if start_date:
-        impact_join_conditions.append(ImpactScore.created_at >= start_date)
-    if end_date:
-        impact_join_conditions.append(ImpactScore.created_at <= end_date)
+    """Query up to 50 entities with mention/impact aggregates, filtered and sorted.
 
+    Mentions and impacts are aggregated separately and joined afterwards.
+    Joining both detail tables in one statement multiplied them: an entity
+    with 1,000 mentions and 1,000 impacts produced a million rows to group.
+    """
+    mention_stmt = select(
+        NewsEntityMapping.entity_id,
+        func.count().label('mentions')
+    ).group_by(NewsEntityMapping.entity_id)
+    if start_date or end_date:
+        mention_stmt = mention_stmt.join(RawNews, NewsEntityMapping.news_id == RawNews.news_id)
+
+    impact_stmt = select(
+        ImpactScore.entity_id,
+        func.count().label('impact_count'),
+        func.avg(ImpactScore.impact_score).label('avg_impact')
+    ).group_by(ImpactScore.entity_id)
+
+    if start_date:
+        mention_stmt = mention_stmt.where(RawNews.fetched_at >= start_date)
+        impact_stmt = impact_stmt.where(ImpactScore.created_at >= start_date)
+    if end_date:
+        mention_stmt = mention_stmt.where(RawNews.fetched_at <= end_date)
+        impact_stmt = impact_stmt.where(ImpactScore.created_at <= end_date)
+
+    mention_stats = mention_stmt.subquery()
+    impact_stats = impact_stmt.subquery()
+    mentions = func.coalesce(mention_stats.c.mentions, 0)
+    impact_count = func.coalesce(impact_stats.c.impact_count, 0)
+
+    # A date filter only keeps entities mentioned within the range
     stmt = select(
         Entity.entity_name,
         Entity.entity_id,
         Entity.entity_type,
         Entity.metadata_,
-        func.count(NewsEntityMapping.mapping_id.distinct()).label('mentions'),
-        func.count(ImpactScore.score_id.distinct()).label('impact_count'),
-        func.avg(ImpactScore.impact_score).label('avg_impact')
+        mentions.label('mentions'),
+        impact_count.label('impact_count'),
+        impact_stats.c.avg_impact
+    ).join(
+        mention_stats, Entity.entity_id == mention_stats.c.entity_id,
+        isouter=not (start_date or end_date)
     ).outerjoin(
-        NewsEntityMapping, Entity.entity_id == NewsEntityMapping.entity_id
-    ).outerjoin(
-        RawNews, NewsEntityMapping.news_id == RawNews.news_id
-    ).outerjoin(
-        ImpactScore, and_(*impact_join_conditions)
-    ).group_by(
-        Entity.entity_name,
-        Entity.entity_id,
-        Entity.entity_type,
-        Entity.metadata_
+        impact_stats, Entity.entity_id == impact_stats.c.entity_id
     )
-
-    if start_date:
-        stmt = stmt.where(RawNews.fetched_at >= start_date)
-    if end_date:
-        stmt = stmt.where(RawNews.fetched_at <= end_date)
 
     if search_term:
         stmt = stmt.where(
@@ -830,31 +796,40 @@ def _query_entity_details(db: Session, search_term: str, sort_column, sort_direc
             )
         )
 
+    sort_columns = {
+        "entity_name": Entity.entity_name,
+        "type": Entity.entity_type,
+        "id": Entity.entity_id,
+        "mentions": mentions,
+        "impact_count": impact_count,
+        "avg_impact": impact_stats.c.avg_impact,
+    }
     if sort_column and sort_direction:
-        sort_expr = _entity_sort_expression(sort_column)
-        stmt = stmt.order_by(sort_expr.asc() if sort_direction == "asc" else sort_expr.desc())
+        sort_expr = sort_columns.get(sort_column, mentions)
+        order = sort_expr.asc() if sort_direction == "asc" else sort_expr.desc().nullslast()
     else:
         # Default sorting: by mentions descending
-        stmt = stmt.order_by(func.count(NewsEntityMapping.mapping_id).desc())
+        order = mentions.desc()
 
-    return db.execute(stmt.limit(50)).all()
+    # entity_id breaks ties, so rows do not swap places between refreshes
+    return db.execute(stmt.order_by(order, Entity.entity_id).limit(50)).all()
 
 
 def _entity_table_header(sort_column, sort_direction) -> list:
     """Build the entity table header with clickable, sort-aware column buttons."""
-    def sort_icon(column_name: str) -> str:
+    def sort_icon(column_name: str):
         if sort_column != column_name:
-            return ""
+            return None
         if sort_direction == "asc":
-            return " ▲"
+            return icon("chevron-up", "ms-1")
         if sort_direction == "desc":
-            return " ▼"
-        return ""
+            return icon("chevron-down", "ms-1")
+        return None
 
     def sortable_header(label: str, column_name: str, width: str) -> html.Th:
         return html.Th(
             html.Button(
-                f"{label}{sort_icon(column_name)}",
+                [label, sort_icon(column_name)],
                 id={"type": "sort-column-btn", "column": column_name},
                 className="btn btn-link text-light p-0 text-decoration-none",
                 style={"cursor": "pointer"}
@@ -989,7 +964,7 @@ def get_news_volume_chart(engine, date_range=None):
             markers=True
         )
         fig.update_traces(
-            line=dict(color='#00d9ff', width=2),
+            line=dict(color=ACCENT, width=2),
             marker=dict(size=6)
         )
         apply_dark_theme(
@@ -1092,7 +1067,7 @@ def _entity_stat_card(value: str, label: str, value_class: str) -> dbc.Col:
 def _sentiment_breakdown_column(sentiment_stats: dict) -> dbc.Col:
     """Build the sentiment breakdown column (progress bar plus badges)."""
     return dbc.Col([
-        html.H5("📊 Sentiment Breakdown"),
+        html.H5(icon_text("chart-column", "Sentiment Breakdown")),
         html.Div([
             dbc.Progress([
                 dbc.Progress(value=sentiment_stats['positive'], color="success", bar=True),
@@ -1117,7 +1092,7 @@ def _event_types_column(event_types: dict) -> dbc.Col:
         ])
     else:
         content = html.P("No event types classified", className="text-muted")
-    return dbc.Col([html.H5("📈 Event Types"), content], width=6)
+    return dbc.Col([html.H5(icon_text("trending-up", "Event Types")), content], width=6)
 
 
 def _metadata_section(metadata_items: list, raw_metadata):
@@ -1128,7 +1103,7 @@ def _metadata_section(metadata_items: list, raw_metadata):
         content = html.Ul(metadata_items, className="text-muted")
     else:
         content = html.P("No metadata available", className="text-muted")
-    return html.Div([html.H5("ℹ️ Metadata"), content], className="mb-4")
+    return html.Div([html.H5(icon_text("info", "Metadata")), content], className="mb-4")
 
 
 def _news_sentiment_badge(sentiment_value):
@@ -1167,12 +1142,13 @@ def _entity_news_card(mapping) -> dbc.Card:
                 html.Div([
                     html.A(
                         html.Strong(mapping.title or "No title", className="text-light"),
-                        href=mapping.url if mapping.url else "#",
+                        href=public_web_link(mapping.url),
                         target="_blank",
+                        rel="noopener noreferrer",
                         className="text-decoration-none"
                     ),
                     dbc.Button(
-                        ["📊 Prediction"],
+                        icon_text("target", "Prediction"),
                         id={"type": "news-pred-detail-btn", "index": str(mapping.news_id)},
                         size="sm",
                         color="primary",
@@ -1241,7 +1217,7 @@ def get_entity_full_details(engine, entity_name):
                 _event_types_column(event_types)
             ], className="mb-4"),
             _metadata_section(metadata_items, entity.metadata_),
-            html.H5(f"📰 Recent News Articles (Last {len(news_mappings)})"),
+            html.H5(icon_text("newspaper", f"Recent News Articles (Last {len(news_mappings)})")),
             news_list
         ])
 
@@ -1268,7 +1244,7 @@ def _index_monthly_trend(market_provider, index_symbol: str) -> tuple:
     """Get the index performance over the last month.
 
     Returns:
-        Tuple of (change_pct, badge_color, trend_icon).
+        Tuple of (change_pct, badge_color, trend_icon name).
     """
     try:
         index_df = market_provider.get_historical_data(index_symbol, period="1mo")
@@ -1277,33 +1253,20 @@ def _index_monthly_trend(market_provider, index_symbol: str) -> tuple:
             start_price = index_df['Close'].iloc[0]
             change_pct = ((current_price - start_price) / start_price) * 100
             if change_pct > 0:
-                return change_pct, "success", "📈"
-            return change_pct, "danger", "📉"
+                return change_pct, "success", "trending-up"
+            return change_pct, "danger", "trending-down"
     except Exception:
         pass
-    return 0, "secondary", "➡️"
+    return 0, "secondary", "arrow-right"
 
 
-def _tracked_stocks_for_index(engine, index_data: dict, entity_symbols: dict) -> list:
-    """Find stocks from an index that exist as entities and have predictions."""
-    tracked_stocks = []
-    for stock_symbol in index_data["top_stocks"]:
-        entity = entity_symbols.get(stock_symbol)
-        if entity is None:
-            continue
-
-        with Session(engine) as db:
-            pred_count = db.scalar(select(func.count(Prediction.prediction_id)).where(
-                Prediction.entity_id == entity.entity_id
-            ))
-
-        if pred_count > 0:
-            tracked_stocks.append({
-                "symbol": stock_symbol,
-                "entity_id": entity.entity_id,
-                "pred_count": pred_count
-            })
-    return tracked_stocks
+def _tracked_stocks_for_index(index_data: dict, pred_counts: dict) -> list:
+    """Find stocks from an index that have predictions; entity ids are tickers."""
+    return [
+        {"symbol": symbol, "entity_id": symbol, "pred_count": pred_counts[symbol]}
+        for symbol in index_data["top_stocks"]
+        if symbol in pred_counts
+    ]
 
 
 def _index_card(index_name: str, change_pct: float, trend_color: str,
@@ -1323,7 +1286,7 @@ def _index_card(index_name: str, change_pct: float, trend_color: str,
     return dbc.Card([
         dbc.CardHeader([
             html.Div([
-                html.H6(f"{trend_icon} {index_name}", className="mb-0"),
+                html.H6(icon_text(trend_icon, index_name), className="mb-0"),
                 dbc.Badge(
                     f"{change_pct:+.2f}% (30d)",
                     color=trend_color,
@@ -1332,7 +1295,7 @@ def _index_card(index_name: str, change_pct: float, trend_color: str,
             ], className="d-flex align-items-center justify-content-between")
         ]),
         dbc.CardBody([
-            html.P(f"{len(tracked_stocks)} tracked stocks with predictions:", className="mb-2"),
+            html.P(f"{len(tracked_stocks)} tracked stocks with predictions", className="text-muted small mb-2"),
             html.Div(stock_buttons)
         ])
     ], className="mb-3")
@@ -1340,24 +1303,29 @@ def _index_card(index_name: str, change_pct: float, trend_color: str,
 
 def get_index_trends(engine):
     """Get index trends and related stock predictions"""
-    from src.services.market_data import MarketDataProvider
+    # The shared instance: a fresh provider per refresh had an empty cache and
+    # re-downloaded every index from the network on each tick.
+    from src.services.market_data import market_data
 
     try:
         indices = _load_index_constituents()
-        market_provider = MarketDataProvider()
 
-        # Get entities from database that match stocks in indices
         with Session(engine) as db:
-            all_entities = db.scalars(select(Entity)).all()
-            entity_symbols = {e.entity_name: e for e in all_entities}
+            pred_counts = {
+                entity_id: count
+                for entity_id, count in db.execute(select(
+                    Prediction.entity_id, func.count()
+                ).group_by(Prediction.entity_id))
+            }
 
         index_displays = []
         for index_name, index_data in indices.items():
-            change_pct, trend_color, trend_icon = _index_monthly_trend(
-                market_provider, index_data["index_symbol"]
-            )
-            tracked_stocks = _tracked_stocks_for_index(engine, index_data, entity_symbols)
+            tracked_stocks = _tracked_stocks_for_index(index_data, pred_counts)
             if tracked_stocks:
+                # Only indices that are actually shown cost a price lookup
+                change_pct, trend_color, trend_icon = _index_monthly_trend(
+                    market_data, index_data["index_symbol"]
+                )
                 index_displays.append(
                     _index_card(index_name, change_pct, trend_color, trend_icon, tracked_stocks)
                 )
@@ -1485,7 +1453,7 @@ def get_stock_predictions_detail(engine, stock_symbol):
 
     try:
         with Session(engine) as db:
-            entity = db.scalar(select(Entity).where(Entity.entity_name == stock_symbol).limit(1))
+            entity = db.scalar(select(Entity).where(Entity.entity_id == stock_symbol).limit(1))
             if not entity:
                 return f"{stock_symbol} - Not Found", html.P("Stock not found in database", className="text-muted")
 

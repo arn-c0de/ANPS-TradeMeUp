@@ -4,17 +4,21 @@ Predictions Tab - View and Filter Predictions
 
 import logging
 from datetime import UTC, datetime, timedelta
+from queue import Full
 
 import dash
 import dash_bootstrap_components as dbc
 from dash import ALL, Input, Output, State, dcc, html
 from dash.exceptions import PreventUpdate
-from sqlalchemy import desc, select
+from sqlalchemy import case, cast, desc, func, select
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Session, joinedload
 
 from src.gui.helpers.prediction_details_popup import get_prediction_details
 from src.gui.utils.callbacks import safe_callback
-from src.gui.utils.task_queue import add_gui_task, get_task_queue
+from src.gui.utils.icons import direction_icon, icon, icon_text
+from src.gui.utils.task_queue import TaskStatus, get_task_queue
+from src.gui.utils.ticks import tab_tick
 from src.gui.utils.time_format import format_time_ago
 from src.gui.utils.triggers import parse_component_id
 from src.models.analysis import SurpriseScore
@@ -24,7 +28,6 @@ from src.models.predictions import Prediction
 from src.models.trading_simulation import TradingSimulation
 from src.services.prediction_performance_service import prediction_performance_service
 from src.utils.json_helpers import ensure_dict
-from src.utils.json_helpers import ensure_list as _ensure_list
 
 logger = logging.getLogger(__name__)
 
@@ -64,10 +67,9 @@ def create_layout():
                 dbc.Col([
                     dbc.Card([
                         dbc.CardBody([
-                            html.H6("Filter Predictions", className="mb-3"),
                             dbc.Row([
                                 dbc.Col([
-                                    dbc.Label("Entity/Ticker:"),
+                                    dbc.Label("Entity/Ticker"),
                                     dcc.Dropdown(
                                         id="pred-entity-filter",
                                         multi=True,
@@ -76,15 +78,15 @@ def create_layout():
                                     )
                                 ], width=3),
                                 dbc.Col([
-                                    dbc.Label("Date Range:"),
+                                    dbc.Label("Date Range"),
                                     dcc.DatePickerRange(
                                         id="pred-date-filter",
                                         start_date=(datetime.now() - timedelta(days=7)).date(),
                                         end_date=datetime.now().date(),
                                     )
-                                ], width=2),
+                                ], width=3),
                                 dbc.Col([
-                                    dbc.Label("Horizon:"),
+                                    dbc.Label("Horizon"),
                                     dcc.Dropdown(
                                         id="pred-horizon-filter",
                                         options=[
@@ -97,7 +99,7 @@ def create_layout():
                                     )
                                 ], width=2),
                                 dbc.Col([
-                                    dbc.Label("🎯 Surprise Score:"),
+                                    dbc.Label("Surprise Score"),
                                     dcc.Dropdown(
                                         id="pred-surprise-filter",
                                         options=[
@@ -111,13 +113,13 @@ def create_layout():
                                     )
                                 ], width=2),
                                 dbc.Col([
-                                    dbc.Label("Min Confidence:"),
+                                    dbc.Label("Min Confidence"),
                                     dcc.Slider(
                                         id="pred-confidence-filter",
                                         min=0, max=100, step=10, value=0,
-                                        marks={i: f"{i}%" for i in range(0, 101, 20)}
+                                        marks={i: f"{i}%" for i in range(0, 101, 50)}
                                     )
-                                ], width=3)
+                                ], width=2)
                             ])
                         ])
                     ])
@@ -126,9 +128,8 @@ def create_layout():
             dbc.Row([
                 dbc.Col([
                     dbc.Card([
-                        dbc.CardHeader(html.H5("🎯 Active Predictions")),
+                        dbc.CardHeader(html.H5(icon_text("target", "Active Predictions"))),
                         dbc.CardBody([
-                            html.P("Click on a prediction to see details", className="text-muted mb-3"),
                             html.Div(
                                 id="predictions-table",
                                 style={"maxHeight": "800px", "overflowY": "auto"}
@@ -154,10 +155,7 @@ def create_layout():
                 "top": 66,
                 "right": 10,
                 "width": 350,
-                "zIndex": 9999,
-                "backgroundColor": "#1e1e1e",
-                "border": "1px solid #444",
-                "boxShadow": "0 4px 8px rgba(0,0,0,0.3)"
+                "zIndex": 9999
             }
         )
     ])
@@ -181,7 +179,7 @@ def get_predictions_table(engine, entity_filter=None, date_range=None, min_confi
         with engine.connect() as connection, Session(bind=connection) as db:
             # If refreshing, expire cache to ensure we get fresh data instead of stale cached objects
             if refreshing_prediction_id:
-                logger.info(f"🔄 Expiring session cache before loading predictions (refreshing: {refreshing_prediction_id})")
+                logger.info(f"Expiring session cache before loading predictions (refreshing: {refreshing_prediction_id})")
                 db.expire_all()
 
             # Use eager loading to fetch entity and outcome in single query (fixes N+1 problem)
@@ -219,34 +217,30 @@ def get_predictions_table(engine, entity_filter=None, date_range=None, min_confi
             if min_confidence > 0:
                 stmt = stmt.where(Prediction.confidence >= min_confidence / 100)
 
-            predictions = db.scalars(stmt.limit(200)).unique().all()
-
-            # Filter by surprise score if needed
             if surprise_filter and surprise_filter != 'all':
-                filtered_preds = []
-                for pred in predictions:
-                    # Get related news IDs (ensure JSONB arrays or JSON strings are parsed to Python lists)
-                    news_ids = _ensure_list(pred.related_news_ids, [])
-                    if news_ids:
-                        # Ensure all IDs are strings (SQLAlchemy IN expects a list/tuple of scalars)
-                        news_ids = [str(n) for n in news_ids]
-                        # Check surprise scores for related news
-                        surprise_scores = db.scalars(select(SurpriseScore).where(
-                            SurpriseScore.news_id.in_(news_ids)
-                        )).all()
+                # Filter before the limit, otherwise only the newest 200
+                # predictions are searched. avg() ignores missing scores.
+                # Going from a prediction's few articles to their scores uses
+                # idx_surprise_news; the other direction reads every score.
+                news_ids = case(
+                    (func.jsonb_typeof(Prediction.related_news_ids) == 'array',
+                     Prediction.related_news_ids),
+                    else_=cast([], JSONB),
+                )
+                article = func.jsonb_array_elements_text(news_ids).table_valued("value")
+                avg_surprise = select(
+                    func.avg(func.abs(SurpriseScore.surprise_normalized))
+                ).select_from(article).join(
+                    SurpriseScore, SurpriseScore.news_id == cast(article.c.value, UUID)
+                ).correlate(Prediction).scalar_subquery()
+                if surprise_filter == 'high':
+                    stmt = stmt.where(avg_surprise > 0.7)
+                elif surprise_filter == 'medium':
+                    stmt = stmt.where(avg_surprise.between(0.4, 0.7))
+                elif surprise_filter == 'low':
+                    stmt = stmt.where(avg_surprise < 0.4)
 
-                        if surprise_scores:
-                            # Get average surprise score (use surprise_normalized field)
-                            avg_surprise = sum(abs(s.surprise_normalized) for s in surprise_scores if s.surprise_normalized) / len(surprise_scores)
-
-                            # Apply filter
-                            if surprise_filter == 'high' and avg_surprise > 0.7:
-                                filtered_preds.append(pred)
-                            elif surprise_filter == 'medium' and 0.4 <= avg_surprise <= 0.7:
-                                filtered_preds.append(pred)
-                            elif surprise_filter == 'low' and avg_surprise < 0.4:
-                                filtered_preds.append(pred)
-                predictions = filtered_preds
+            predictions = db.scalars(stmt.limit(200)).unique().all()
 
             # Try to load simulations (table may not exist yet)
             simulation_lookup = {}
@@ -277,7 +271,6 @@ def get_predictions_table(engine, entity_filter=None, date_range=None, min_confi
                 # Defensive: handle cases where JSONB is returned as string
                 probs = ensure_dict(pred.direction_probabilities, {})
                 direction = max(probs, key=probs.get) if probs else "unknown"
-                direction_emoji = {"up": "🔼", "down": "🔽", "flat": "➡️"}.get(direction, "❓")
 
                 # Get confidence color
                 conf_color = "text-success" if pred.confidence and pred.confidence > 0.7 else "text-warning"
@@ -317,34 +310,34 @@ def get_predictions_table(engine, entity_filter=None, date_range=None, min_confi
                     # actual_return is already stored as percentage (e.g., -17.03 = -17.03%)
                     return_val = outcome.actual_return
 
-                    logger.info(f"📊 Showing saved performance for {pred.prediction_id}: return_val={return_val}, outcome.actual_return={outcome.actual_return}")
+                    logger.debug(f"Showing saved performance for {pred.prediction_id}: return_val={return_val}, outcome.actual_return={outcome.actual_return}")
 
                     # Format last update time
                     if outcome.evaluation_timestamp:
                         time_str = format_time_ago(datetime.now(UTC) - outcome.evaluation_timestamp)
-                        update_info = html.Small(f"({time_str})", className="text-muted", style={"fontSize": "0.7rem"})
+                        update_info = html.Small(time_str, className="text-muted ms-2")
                     else:
                         update_info = ""
 
                     perf_display = html.Td([
-                        html.Div(
+                        html.Span(
                             f"{return_val:+.2f}%",
                             className="text-success" if return_val > 0 else "text-danger" if return_val < 0 else "text-muted"
                         ),
                         update_info
-                    ], title="Saved performance data - click 🔄 to update")
+                    ], title="Saved performance data - use the refresh button to update")
 
                     # Show result based on saved direction_correct
                     result_display = html.Td(
-                        "✅" if outcome.direction_correct else "❌",
+                        icon("circle-check", "text-success") if outcome.direction_correct else icon("circle-x", "text-danger"),
                         className="text-center",
-                        title="Saved result - click 🔄 to update"
+                        title="Saved result - use the refresh button to update"
                     )
                     return_24h_display = html.Td("—", className="text-muted text-center")
                 else:
                     # Not yet loaded
                     perf_display = html.Td("—", className="text-muted text-center",
-                                          title="Click 🔄 to load")
+                                          title="Use the refresh button to load")
                     result_display = html.Td("—", className="text-muted text-center")
                     return_24h_display = html.Td("—", className="text-muted text-center")
 
@@ -366,7 +359,7 @@ def get_predictions_table(engine, entity_filter=None, date_range=None, min_confi
                 rows.append(html.Tr([
                     html.Td(pred.created_at.strftime("%Y-%m-%d %H:%M") if pred.created_at else "N/A"),
                     html.Td(entity.entity_name if entity else "Unknown", className="text-primary"),
-                    html.Td([direction_emoji, " ", direction.upper()]),
+                    html.Td([direction_icon(direction), " ", direction.upper()]),
                     html.Td(f"{pred.confidence:.2%}" if pred.confidence else "N/A", className=conf_color),
                     decision_display,
                     risk_display,
@@ -376,31 +369,15 @@ def get_predictions_table(engine, entity_filter=None, date_range=None, min_confi
                     html.Td(pred.horizon if pred.horizon else "N/A"),
                     html.Td([
                         dbc.Button(
-                            "⏳" if is_refreshing else "🔄",
+                            icon("loader-circle", "icon-spin") if is_refreshing else icon("refresh-cw"),
                             id={"type": "pred-refresh-btn", "index": str(pred.prediction_id)},
                             size="sm", color="success", outline=True, className="me-1 touch-button",
                             title="Refreshing..." if is_refreshing else "Load & Save Performance",
-                            disabled=is_refreshing,
-                            style={
-                                "minWidth": "44px",
-                                "minHeight": "44px",
-                                "touchAction": "manipulation",
-                                "pointerEvents": "auto",
-                                "cursor": "pointer",
-                                "zIndex": "10"
-                            }
+                            disabled=is_refreshing
                         ),
                         dbc.Button("Details",
                                    id={"type": "pred-detail-btn", "index": str(pred.prediction_id)},
-                                   size="sm", color="info", outline=True, className="touch-button",
-                                   style={
-                                       "minWidth": "70px",
-                                       "minHeight": "44px",
-                                       "touchAction": "manipulation",
-                                       "pointerEvents": "auto",
-                                       "cursor": "pointer",
-                                       "zIndex": "10"
-                                   })
+                                   size="sm", color="info", outline=True, className="touch-button")
                     ], style={"whiteSpace": "nowrap", "position": "relative"})
                 ], style=row_style, className=row_class if row_class else None))
 
@@ -412,9 +389,9 @@ def get_predictions_table(engine, entity_filter=None, date_range=None, min_confi
                     html.Th("Confidence"),
                     html.Th("Decision", title="Simulation decision"),
                     html.Th("Risk", title="Composite risk score (0-1)"),
-                    html.Th("📊 Performance", title="Click 🔄 to load live data"),
-                    html.Th("✓/✗ Result", title="Strategy outcome"),
-                    html.Th("📈 24h", title="24h performance"),
+                    html.Th("Performance", title="Use the refresh button to load live data"),
+                    html.Th("Result", title="Strategy outcome"),
+                    html.Th("24h", title="24h performance"),
                     html.Th("Horizon"),
                     html.Th("Actions")
                 ])),
@@ -422,7 +399,7 @@ def get_predictions_table(engine, entity_filter=None, date_range=None, min_confi
             ], bordered=True, hover=False, striped=True, className="table-dark predictions-table-no-hover")
     except Exception as e:
         return dbc.Alert(
-            f"⚠️ Unable to load predictions: {str(e)}",
+            icon_text("triangle-alert", f"Unable to load predictions: {str(e)}"),
             color="warning"
         )
 
@@ -433,9 +410,11 @@ def get_entity_options(engine):
         with Session(engine) as db:
             # Get all entities that have predictions (regardless of entity_type)
             # This includes companies, ETFs, indices, etc.
-            entities = db.scalars(select(Entity).join(
-                Prediction, Entity.entity_id == Prediction.entity_id
-            ).distinct().order_by(Entity.entity_name)).all()
+            entities = db.execute(select(Entity.entity_id, Entity.entity_name).where(
+                select(Prediction.prediction_id).where(
+                    Prediction.entity_id == Entity.entity_id
+                ).exists()
+            ).order_by(Entity.entity_name)).all()
 
             return [
                 {'label': f"{e.entity_name} ({e.entity_id})", 'value': e.entity_id}
@@ -450,7 +429,7 @@ def register_callbacks(app):
 
     @app.callback(
         Output("pred-entity-filter", "options"),
-        Input("interval-component", "n_intervals")
+        tab_tick("predictions")
     )
     @safe_callback(default_return=[])
     def update_entity_filter_options(n):
@@ -472,9 +451,6 @@ def register_callbacks(app):
         """Update predictions table with filters (removed interval for performance)"""
         date_range = (start_date, end_date) if start_date or end_date else None
         refreshing_id = loading_state.get("prediction_id") if loading_state else None
-        # If a simulation/modal action provided a sync trigger with a prediction_id, use it for visual feedback
-        if sim_sync and isinstance(sim_sync, dict) and sim_sync.get('prediction_id'):
-            refreshing_id = sim_sync.get('prediction_id')
         return get_predictions_table(
             _engine,
             entity_filter=entities,
@@ -558,26 +534,18 @@ def register_callbacks(app):
             return {}, dash.no_update, False, "", "info"
         if "pred-refresh-btn" in trigger_id and ".n_clicks" in trigger_id:
             prediction_id = parse_component_id(trigger_id).get("index")
-            if prediction_id:
-                # Use the centralized performance service (same code path as the details popup)
-                def refresh_task():
-                    """Wrapper task to call the centralized performance calculation and saving service."""
-                    try:
-                        # This service handles its own session and commits internally
-                        result = prediction_performance_service.calculate_and_save_performance(
-                            _engine, prediction_id
-                        )
-                        return result
-                    except Exception as e:
-                        logger.error(f"Error in refresh_task wrapper for {prediction_id}: {e}", exc_info=True)
-                        return {"status": "error", "error": str(e)}
-
+            if isinstance(prediction_id, str) and prediction_id:
                 queue_mgr = get_task_queue()
-                queue_stats = queue_mgr.get_queue_stats()
-                queue_size = queue_stats.get('queue_sizes', {}).get('refresh_prediction', 0)
-                task_id = add_gui_task(task_type="refresh_prediction", function=refresh_task, priority=1)
-                toast_msg = f"Refreshing... (queue position: {queue_size + 1})" if queue_size > 0 else "Refreshing performance..."
-                return {"prediction_id": prediction_id, "task_id": task_id}, dash.no_update, True, toast_msg, "info"
+                try:
+                    task_id = queue_mgr.add_task(
+                        "refresh_prediction", prediction_performance_service.calculate_and_save_performance,
+                        _engine, prediction_id, priority=1,
+                    )
+                except Full:
+                    return dash.no_update, dash.no_update, True, "Refresh queue is full. Try again shortly.", "warning"
+                except RuntimeError:
+                    return dash.no_update, dash.no_update, True, "Refresh queue is unavailable.", "warning"
+                return {"prediction_id": prediction_id, "task_id": task_id}, dash.no_update, True, "Refreshing performance...", "info"
         return {}, dash.no_update, False, "", "info"
 
     @app.callback(
@@ -586,7 +554,7 @@ def register_callbacks(app):
          Output("refresh-toast", "children", allow_duplicate=True),
          Output("refresh-toast", "icon", allow_duplicate=True),
          Output("refresh-loading-state", "data", allow_duplicate=True)],
-        [Input("interval-component", "n_intervals")],
+        [tab_tick("predictions")],
         [State("refresh-loading-state", "data"),
          State("pred-horizon-filter", "value"),
          State("pred-entity-filter", "value"),
@@ -598,13 +566,12 @@ def register_callbacks(app):
     )
     def refresh_prediction_performance(n_intervals, loading_state, horizon, entities, start_date, end_date, surprise_filter, min_conf):
         """Check task queue and update UI when tasks complete"""
-        from src.gui.utils.task_queue import TaskStatus
         try:
-            if not loading_state or "task_id" not in loading_state:
+            if not isinstance(loading_state, dict):
                 raise PreventUpdate
             task_id = loading_state.get("task_id")
             prediction_id = loading_state.get("prediction_id")
-            if not task_id or not prediction_id:
+            if not isinstance(task_id, str) or not isinstance(prediction_id, str):
                 raise PreventUpdate
             queue_mgr = get_task_queue()
             status = queue_mgr.get_task_status(task_id)
@@ -613,8 +580,10 @@ def register_callbacks(app):
         except Exception as e:
             logger.error(f"Error in refresh_prediction_performance: {e}", exc_info=True)
             raise PreventUpdate
-        if status is None or status in [TaskStatus.PENDING, TaskStatus.RUNNING]:
+        if status is None or status in (TaskStatus.PENDING, TaskStatus.RUNNING):
             raise PreventUpdate
+        if status is None:
+            return dash.no_update, True, "Refresh status is no longer available.", "warning", {}
         try:
             date_range = (start_date, end_date) if start_date or end_date else None
             table = get_predictions_table(
@@ -631,7 +600,10 @@ def register_callbacks(app):
             toast_icon = "info"
             if status == TaskStatus.COMPLETED:
                 result = queue_mgr.get_task_result(task_id)
-                if result and isinstance(result, dict):
+                if isinstance(result, dict) and result.get("status") != "success":
+                    toast_msg = f"Performance not updated: {result.get('error', 'unknown error')}"
+                    toast_icon = "danger"
+                elif result and isinstance(result, dict):
                     toast_msg = f"Performance updated: {result.get('total_return_pct', 0):+.2f}%"
                     toast_icon = "success"
                 else:
@@ -688,7 +660,7 @@ def register_callbacks(app):
                     ).limit(1))
 
                     if pred and pred.entity_id:
-                        logger.info(f"📊 Batch-updating all predictions for {pred.entity_id}")
+                        logger.info(f"Batch-updating all predictions for {pred.entity_id}")
 
                         from src.services.auto_prediction_processor import auto_processor
                         update_stats = auto_processor.update_all_predictions_for_entity(
@@ -696,7 +668,7 @@ def register_callbacks(app):
                             pred.entity_id
                         )
 
-                        logger.info(f"✅ Batch update complete: {update_stats['updated']}/{update_stats['total_found']} predictions updated")
+                        logger.info(f"Batch update complete: {update_stats['updated']}/{update_stats['total_found']} predictions updated")
             except Exception as e:
                 logger.error(f"Error in batch update: {e}")
                 # Continue anyway to show modal

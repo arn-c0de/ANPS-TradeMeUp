@@ -66,7 +66,7 @@ def _calculate_stats(df: pd.DataFrame, symbol: str) -> dict | None:
         volume = df['Volume'].iloc[-1] if 'Volume' in df.columns else 0
 
         color = "success" if price_change >= 0 else "danger"
-        arrow = "🔼" if price_change >= 0 else "🔽"
+        arrow = "trending-up" if price_change >= 0 else "trending-down"
 
         return {
             'symbol': symbol,

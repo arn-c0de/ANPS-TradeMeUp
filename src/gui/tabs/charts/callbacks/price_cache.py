@@ -7,6 +7,7 @@ import dash_bootstrap_components as dbc
 from dash import Input, Output, html
 
 # The shared provider singleton, not a per-module instance.
+from src.gui.utils.icons import icon
 from src.services.market_data import market_data
 
 
@@ -97,9 +98,9 @@ def register_price_cache_callbacks(app):
                     className=f"chart-tab-button{' active' if is_active else ''}"
                 ),
                 dbc.Button(
-                    "×",
+                    icon("x"),
                     id={"type": "chart-tab-close-btn", "index": tab['id']},
-                    color="danger" if is_active else "secondary",
+                    color="secondary",
                     size="sm",
                     outline=True,
                     className="chart-tab-close",

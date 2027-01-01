@@ -5,8 +5,11 @@ import json
 import logging
 import re
 import socket
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time
+from io import StringIO
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from threading import Lock
 from typing import Any
 from uuid import UUID
 
@@ -17,11 +20,13 @@ from sqlalchemy import delete, func, inspect, select, text
 from sqlalchemy.orm import Session
 
 from src.config.settings import VERSION
+from src.gui.access import MAX_IMPORT_BYTES
 from src.gui.helpers.record_browser import (
     delete_modal,
     delete_result,
     register_record_browser,
 )
+from src.gui.utils.icons import icon, icon_text
 from src.gui.utils.options import EXPORT_TIMERANGE_OPTIONS
 from src.models.analysis import (
     FactVerification,
@@ -44,6 +49,7 @@ logger = logging.getLogger(__name__)
 
 # ── constants ────────────────────────────────────────────────────────────────
 HISTORY_FILE = Path(__file__).resolve().parents[3] / "data" / "db_history.json"
+_HISTORY_LOCK = Lock()
 EXPORT_FORMAT = "TradeMeUp-DB-Export"
 EXPORT_FORMAT_VERSION = "1.0"
 PAGE_SIZE = 20
@@ -53,7 +59,6 @@ PAGE_SIZE = 20
 DB_STATS_TTL = 10
 
 # Security limits
-_MAX_IMPORT_BYTES = 200 * 1024 * 1024   # 200 MB decoded
 _MAX_ROWS_PER_TABLE = 500_000
 _UUID_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I
@@ -130,30 +135,42 @@ def _serialize_row(row) -> dict:
 
 # ── history file helpers ──────────────────────────────────────────────────────
 def _load_history() -> list:
-    if not HISTORY_FILE.exists():
-        return []
     try:
-        return json.loads(HISTORY_FILE.read_text())
-    except Exception:
+        events = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return []
+    return [event for event in events if isinstance(event, dict)] if isinstance(events, list) else []
 
 
 def _save_history(events: list) -> None:
     HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
-    HISTORY_FILE.write_text(json.dumps(events, indent=2))
+    with NamedTemporaryFile(dir=HISTORY_FILE.parent, mode="w", encoding="utf-8", delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            json.dump(events, file, indent=2)
+            file.close()
+            temporary.replace(HISTORY_FILE)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
-def _record_event(event_type: str, stats: dict, notes: str = "", source_file: str = "") -> None:
-    events = _load_history()
-    events.append({
-        "event_type": event_type,
-        "timestamp": datetime.now(UTC).isoformat(),
-        "hostname": socket.gethostname(),
-        "stats": stats,
-        "notes": notes,
-        "source_file": source_file,
-    })
-    _save_history(events)
+def _record_event(event_type: str, stats: dict, notes: str = "", source_file: str = "") -> bool:
+    with _HISTORY_LOCK:
+        events = _load_history()
+        events.append({
+            "event_type": event_type,
+            "timestamp": datetime.now(UTC).isoformat(),
+            "hostname": socket.gethostname(),
+            "stats": stats,
+            "notes": notes,
+            "source_file": source_file,
+        })
+        try:
+            _save_history(events)
+        except OSError as exc:
+            logger.warning("Could not save database %s history (%s)", event_type, type(exc).__name__)
+            return False
+        return True
 
 
 # ── database query helpers ────────────────────────────────────────────────────
@@ -390,107 +407,110 @@ def _cutoff_from_range(timerange: str, custom_start: str | None, custom_end: str
     from datetime import timedelta
     now = datetime.now(UTC)
     _map = {"1d": 1, "7d": 7, "30d": 30, "90d": 90}
-    if timerange in _map:
+    if timerange == "all":
+        return None, None
+    if isinstance(timerange, str) and timerange in _map:
         return now - timedelta(days=_map[timerange]), now
     if timerange == "custom" and custom_start:
         try:
-            start = datetime.fromisoformat(custom_start).replace(tzinfo=UTC)
-            end = datetime.fromisoformat(custom_end).replace(tzinfo=UTC) if custom_end else now
-            if start > end:
-                start, end = end, start
-            return start, end
-        except (ValueError, TypeError):
-            return None, None
-    return None, None
+            first = date.fromisoformat(custom_start[:10])
+            last = date.fromisoformat(custom_end[:10]) if custom_end else now.date()
+            if first > last:
+                first, last = last, first
+            # The last day belongs to the range
+            return (datetime.combine(first, time.min, tzinfo=UTC),
+                    datetime.combine(last, time.max, tzinfo=UTC))
+        except (ValueError, TypeError) as exc:
+            raise ValueError("Invalid custom date range.") from exc
+    raise ValueError("Select a valid date range and a start date for custom ranges.")
 
 
 def _export_db(selected_tables: list,
                timerange: str = "all",
                custom_start: str | None = None,
-               custom_end: str | None = None) -> str:
-    data: dict[str, list] = {}
-    stats: dict[str, int] = {}
-    start_dt, end_dt = _cutoff_from_range(timerange, custom_start, custom_end)
-    try:
-        with Session(_engine) as db:
-            for tbl in _TABLE_ORDER_EXPORT:
-                if tbl not in selected_tables:
-                    continue
-                model = _MODEL_MAP[tbl]
-                stmt = select(model)
-                date_col_name = _DATE_COLS.get(tbl)
-                if start_dt and date_col_name and hasattr(model, date_col_name):
-                    date_col = getattr(model, date_col_name)
-                    stmt = stmt.where(date_col >= start_dt, date_col <= end_dt)
-                rows = db.scalars(stmt).all()
-                data[tbl] = [_serialize_row(r) for r in rows]
-                stats[tbl] = len(data[tbl])
-    except Exception as e:
-        return json.dumps({"error": str(e)})
+               custom_end: str | None = None) -> tuple[str, dict[str, int]]:
+    if not isinstance(selected_tables, list) or not selected_tables or any(
+        not isinstance(table, str) or table not in _TABLE_ORDER_EXPORT for table in selected_tables
+    ):
+        raise ValueError("Select one or more valid tables to export.")
 
-    history = _load_history()
-    export_obj = {
+    start_dt, end_dt = _cutoff_from_range(timerange, custom_start, custom_end)
+    metadata = {
         "format": EXPORT_FORMAT,
         "format_version": EXPORT_FORMAT_VERSION,
         "app_version": VERSION,
         "exported_at": datetime.now(UTC).isoformat(),
         "hostname": socket.gethostname(),
-        "export_stats": stats,
-        "import_history": history,
-        "data": data,
+        "import_history": _load_history(),
     }
-    _record_event("export", stats, notes=f"tables: {', '.join(selected_tables)}")
-    return json.dumps(export_obj, indent=2, cls=_DBEncoder)
+    stats: dict[str, int] = {}
+    encoder = _DBEncoder(ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+    with StringIO() as output:
+        def write(chunk: str) -> None:
+            # The encoder emits ASCII, so character counts are also byte counts.
+            if output.tell() + len(chunk) > MAX_IMPORT_BYTES:
+                raise ValueError("Export exceeds the import size limit. Select fewer tables or a shorter date range.")
+            output.write(chunk)
+
+        write(encoder.encode(metadata)[:-1])
+        write(',"data":{')
+        with Session(_engine) as db:
+            if db.bind.dialect.name == "postgresql":
+                db.connection(execution_options={"isolation_level": "REPEATABLE READ", "postgresql_readonly": True})
+            for table in _TABLE_ORDER_EXPORT:
+                if table not in selected_tables:
+                    continue
+                if stats:
+                    write(",")
+                write(encoder.encode(table) + ":[")
+                model = _MODEL_MAP[table]
+                stmt = select(model)
+                date_col_name = _DATE_COLS.get(table)
+                if start_dt and date_col_name and hasattr(model, date_col_name):
+                    date_col = getattr(model, date_col_name)
+                    stmt = stmt.where(date_col >= start_dt, date_col <= end_dt)
+                count = 0
+                with db.scalars(stmt.execution_options(yield_per=100)) as rows:
+                    for row in rows:
+                        if count >= _MAX_ROWS_PER_TABLE:
+                            raise ValueError(f"Export of {table} exceeds the import row limit. Select a shorter date range.")
+                        if count:
+                            write(",")
+                        for chunk in encoder.iterencode(_serialize_row(row)):
+                            write(chunk)
+                        count += 1
+                stats[table] = count
+                write("]")
+        write('},"export_stats":')
+        write(encoder.encode(stats))
+        write("}")
+        content = output.getvalue()
+
+    _record_event("export", stats, notes=f"tables: {', '.join(stats)}")
+    return content, stats
 
 
 def _parse_import_file(content_b64: str) -> tuple[dict | None, str | None]:
     """Returns (parsed_obj, error_message). Exactly one is None."""
+    if not isinstance(content_b64, str):
+        return None, "Select a .tmu export file."
     try:
         if "," in content_b64:
             content_b64 = content_b64.split(",", 1)[1]
 
         # Size guard before decoding
-        if len(content_b64) > _MAX_IMPORT_BYTES * 4 // 3 + 4:
-            return None, f"File exceeds the {_MAX_IMPORT_BYTES // (1024*1024)} MB import limit."
+        exceeds_limit = f"File exceeds the {MAX_IMPORT_BYTES // (1024*1024)} MiB import limit."
+        if len(content_b64) > ((MAX_IMPORT_BYTES + 2) // 3) * 4:
+            return None, exceeds_limit
 
-        raw = base64.b64decode(content_b64).decode("utf-8")
+        raw = base64.b64decode(content_b64, validate=True)
 
-        if len(raw.encode()) > _MAX_IMPORT_BYTES:
-            return None, f"File exceeds the {_MAX_IMPORT_BYTES // (1024*1024)} MB import limit."
+        if len(raw) > MAX_IMPORT_BYTES:
+            return None, exceeds_limit
 
-        obj = json.loads(raw)
+        obj = json.loads(raw.decode("utf-8"))
 
-        if not isinstance(obj, dict):
-            return None, "Invalid file: top-level structure must be a JSON object."
-        if obj.get("format") != EXPORT_FORMAT:
-            return None, "Invalid file: not a TradeMeUp export (.tmu)."
-        if obj.get("format_version") != EXPORT_FORMAT_VERSION:
-            return None, (
-                f"Unsupported format version '{obj.get('format_version')}'. "
-                f"Expected '{EXPORT_FORMAT_VERSION}'."
-            )
-
-        data = obj.get("data")
-        if not isinstance(data, dict):
-            return None, "Invalid file: 'data' section missing or malformed."
-
-        # Validate per-table structure
-        for tbl, rows in data.items():
-            if tbl not in _MODEL_MAP:
-                # Unknown table — skip silently (forward-compat)
-                continue
-            if not isinstance(rows, list):
-                return None, f"Invalid file: table '{tbl}' must be a list."
-            if len(rows) > _MAX_ROWS_PER_TABLE:
-                return None, (
-                    f"Table '{tbl}' contains {len(rows):,} rows which exceeds the "
-                    f"per-table limit of {_MAX_ROWS_PER_TABLE:,}."
-                )
-            for i, row in enumerate(rows[:5]):          # spot-check first 5
-                if not isinstance(row, dict):
-                    return None, f"Invalid file: row {i} in '{tbl}' is not a JSON object."
-
-        return obj, None
+        return _validate_import(obj)
     except (UnicodeDecodeError, base64.binascii.Error):
         return None, "File could not be decoded. Is it a valid .tmu export?"
     except json.JSONDecodeError:
@@ -498,6 +518,39 @@ def _parse_import_file(content_b64: str) -> tuple[dict | None, str | None]:
     except Exception:
         return None, "Unexpected error while reading the file."
 
+
+def _validate_import(obj: object) -> tuple[dict | None, str | None]:
+    if not isinstance(obj, dict):
+        return None, "Invalid file: top-level structure must be a JSON object."
+    if obj.get("format") != EXPORT_FORMAT:
+        return None, "Invalid file: not a TradeMeUp export (.tmu)."
+    if obj.get("format_version") != EXPORT_FORMAT_VERSION:
+        return None, (
+            f"Unsupported format version '{obj.get('format_version')}'. "
+            f"Expected '{EXPORT_FORMAT_VERSION}'."
+        )
+
+    data = obj.get("data")
+    if not isinstance(data, dict):
+        return None, "Invalid file: 'data' section missing or malformed."
+
+    # Validate per-table structure
+    for tbl, rows in data.items():
+        if tbl not in _MODEL_MAP:
+            # Unknown table — skip silently (forward-compat)
+            continue
+        if not isinstance(rows, list):
+            return None, f"Invalid file: table '{tbl}' must be a list."
+        if len(rows) > _MAX_ROWS_PER_TABLE:
+            return None, (
+                f"Table '{tbl}' contains {len(rows):,} rows which exceeds the "
+                f"per-table limit of {_MAX_ROWS_PER_TABLE:,}."
+            )
+        for i, row in enumerate(rows):
+            if not isinstance(row, dict):
+                return None, f"Invalid file: row {i} in '{tbl}' is not a JSON object."
+
+    return obj, None
 
 def _sanitise_str(val: Any, max_len: int = 200) -> str:
     """Return a safe printable string, truncated to max_len."""
@@ -530,9 +583,14 @@ def _coerce_row(row_dict: dict, tbl: str) -> dict:
             elif col_type in (Integer,):
                 result[key] = int(val)
             elif col_type in (Boolean,):
-                result[key] = bool(val)
+                if isinstance(val, bool):
+                    result[key] = val
+                elif str(val).strip().lower() in ("true", "1", "false", "0"):
+                    result[key] = str(val).strip().lower() in ("true", "1")
+                else:
+                    raise ValueError("Invalid boolean")
             elif col_type in (String, Text):
-                result[key] = str(val)[:10_000]
+                result[key] = str(val)
             elif col_type in (DateTime,):
                 if isinstance(val, str):
                     dt = datetime.fromisoformat(val)
@@ -547,8 +605,8 @@ def _coerce_row(row_dict: dict, tbl: str) -> dict:
                     result[key] = val
             else:
                 result[key] = val
-        except (ValueError, TypeError):
-            result[key] = None
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise ValueError(f"Invalid value for {tbl}.{key}.") from exc
     return result
 
 
@@ -557,23 +615,26 @@ def _execute_import(obj: dict, mode: str,
                     custom_start: str | None = None,
                     custom_end: str | None = None) -> dict:
     """mode: 'merge' or 'replace'. Returns result stats dict."""
-    _invalidate_db_stats()
-    data = obj.get("data", {})
-    if not isinstance(data, dict):
-        return {"results": {}, "errors": ["Malformed import file."]}
+    obj, error = _validate_import(obj)
+    if error is not None:
+        return {"results": {}, "errors": [error]}
+    data = obj["data"]
 
     results: dict[str, int] = {}
     errors: list[str] = []
-    start_dt, end_dt = _cutoff_from_range(timerange, custom_start, custom_end)
+    try:
+        start_dt, end_dt = _cutoff_from_range(timerange, custom_start, custom_end)
+    except ValueError as exc:
+        return {"results": {}, "errors": [str(exc)]}
 
     def _in_window(row_dict: dict, tbl: str) -> bool:
         if not start_dt:
             return True
         col = _DATE_COLS.get(tbl)
-        if not col or col not in row_dict or row_dict[col] is None:
+        if not col:
             return True
         try:
-            val = row_dict[col]
+            val = row_dict.get(col)
             if isinstance(val, str):
                 dt = datetime.fromisoformat(val)
                 if dt.tzinfo is None:
@@ -581,77 +642,75 @@ def _execute_import(obj: dict, mode: str,
             else:
                 dt = val
             return start_dt <= dt <= end_dt
-        except Exception:
-            return True
+        except (TypeError, ValueError):
+            return False
 
     if mode not in ("merge", "replace"):
         return {"results": {}, "errors": ["Invalid import mode."]}
 
+    tables = [table for table in _TABLE_ORDER_EXPORT if table in data and table in _MODEL_MAP]
+
+    def _instance(row: dict, table: str):
+        attrs = _COLUMN_ATTRS[table]
+        return _MODEL_MAP[table](**{attrs[key]: value for key, value in _coerce_row(row, table).items()})
+
     if mode == "replace":
+        if timerange != "all":
+            return {"results": {}, "errors": ["Replace mode requires the full date range."]}
         try:
-            with Session(_engine) as db:
-                for tbl in reversed(_TABLE_ORDER_EXPORT):
-                    if tbl in data and tbl in _MODEL_MAP:
-                        db.execute(delete(_MODEL_MAP[tbl]))
-                db.commit()
-        except Exception:
-            return {"results": {}, "errors": ["Failed to clear existing data before replace."]}
-
-    for tbl in _TABLE_ORDER_EXPORT:
-        if tbl not in data or tbl not in _MODEL_MAP:
-            continue
-        raw_rows = data[tbl]
-        if not isinstance(raw_rows, list):
-            errors.append(f"{tbl}: skipped (not a list).")
-            continue
-        raw_rows = raw_rows[:_MAX_ROWS_PER_TABLE]
-
-        model = _MODEL_MAP[tbl]
-        rows = [r for r in raw_rows if isinstance(r, dict) and _in_window(r, tbl)]
-        inserted = 0
-        skipped = 0
-        for row_dict in rows:
-            try:
-                safe = _coerce_row(row_dict, tbl)
-                with Session(_engine) as db:
-                    attrs = _COLUMN_ATTRS[tbl]
-                    instance = model(**{attrs[k]: v for k, v in safe.items()})
-                    if mode == "merge":
-                        db.merge(instance)
-                    else:
+            with Session(_engine) as db, db.begin():
+                for table in reversed(tables):
+                    db.execute(delete(_MODEL_MAP[table]))
+                for table in tables:
+                    for row in data[table]:
+                        db.add(_instance(row, table))
+                        db.flush()
+                    results[table] = len(data[table])
+        except Exception as exc:
+            logger.warning("Database replacement failed (%s)", type(exc).__name__)
+            return {"results": {}, "errors": ["Replacement failed. All changes were rolled back."]}
+    else:
+        for table in tables:
+            inserted = skipped = 0
+            for row in data[table]:
+                if not _in_window(row, table):
+                    continue
+                try:
+                    with Session(_engine) as db:
+                        instance = _instance(row, table)
+                        # Existing rows win: the file may be older than they are
+                        key = inspect(_MODEL_MAP[table]).primary_key_from_instance(instance)
+                        if None not in key and db.get(_MODEL_MAP[table], tuple(key)) is not None:
+                            continue
                         db.add(instance)
-                    db.commit()
-                    inserted += 1
-            except Exception:
-                skipped += 1
-        results[tbl] = inserted
-        if skipped:
-            errors.append(f"{tbl}: {skipped} row(s) skipped due to constraint violations.")
+                        db.commit()
+                        inserted += 1
+                except Exception:
+                    skipped += 1
+            results[table] = inserted
+            if skipped:
+                errors.append(f"{table}: {skipped} row(s) skipped due to constraint violations.")
 
+    _invalidate_db_stats()
     # Sanitise file metadata before writing to local history
     filter_note = "" if timerange == "all" else f", filter={timerange}"
     safe_host = _sanitise_str(obj.get("hostname", "unknown"), 64)
     safe_ts   = _sanitise_str(obj.get("exported_at", "unknown"), 32)
-    _record_event(
+    recorded = _record_event(
         "import",
         results,
         notes=f"mode={mode}{filter_note}, from={safe_host}, exported={safe_ts}",
         source_file=safe_host,
     )
+    if not recorded:
+        errors.append("Import history could not be saved.")
     return {"results": results, "errors": errors}
 
 
 # ── layout helpers ────────────────────────────────────────────────────────────
-def _stat_card(title: str, value: Any, color: str = "primary") -> dbc.Col:
-    return dbc.Col(
-        dbc.Card([
-            dbc.CardBody([
-                html.P(title, className="text-muted small mb-1"),
-                html.H4(str(value), className=f"fw-bold text-{color} mb-0"),
-            ], className="p-3")
-        ], className="rounded-3 border-0 shadow-sm h-100"),
-        xs=6, md=3, className="mb-3"
-    )
+def _stat_card(title: str, value: Any) -> html.Div:
+    text = f"{value:,}" if isinstance(value, int) else str(value)
+    return html.Div([html.Span(title), html.Strong(text)], className="kv-row")
 
 
 # ── record browser rows ───────────────────────────────────────────────────────
@@ -660,7 +719,7 @@ def _news_cells(r: dict) -> list[html.Td]:
         html.Td(r["title"] + ("…" if len(r["title"]) == 80 else ""), className="small"),
         html.Td(r["source"], className="small"),
         html.Td(r["published_at"], className="small text-muted"),
-        html.Td("✓" if r["processed"] else "–",
+        html.Td(icon("check") if r["processed"] else "–",
                 className="text-success" if r["processed"] else "text-muted"),
         html.Td(str(r["predictions"]),
                 className="text-warning" if r["predictions"] else "text-muted"),
@@ -704,35 +763,24 @@ def _simulation_cells(r: dict) -> list[html.Td]:
 # ── create_layout ─────────────────────────────────────────────────────────────
 def create_layout() -> dbc.Container:
     return dbc.Container([
-        # Header
-        dbc.Row([
-            dbc.Col([
-                html.H2("Databases", className="mb-1 fw-bold"),
-                html.P("Browse, export, import, and manage your PostgreSQL database.",
-                       className="text-muted mb-0"),
-            ], width=12),
-        ], className="mb-4"),
-
-        # Stats row (populated by callback)
-        html.Div(id="db-stats-row", className="mb-4"),
-
-        # Refresh button
-        dbc.Row([
-            dbc.Col(
-                dbc.Button("↻ Refresh Stats", id="db-refresh-stats",
-                           color="outline-secondary", size="sm"),
-                width="auto"
-            )
+        dbc.Card([
+            dbc.CardHeader([
+                html.H5(icon_text("database", "Table Overview")),
+                dbc.Button(icon_text("refresh-cw", "Refresh Stats"), id="db-refresh-stats",
+                           color="secondary", outline=True, size="sm"),
+            ]),
+            # Populated by callback
+            dbc.CardBody(html.Div(id="db-stats-row")),
         ], className="mb-3"),
 
         # Main sub-tabs
         dbc.Tabs([
             # ── Browse ────────────────────────────────────────────────────────
-            dbc.Tab(label="🔍 Browse", tab_id="db-tab-browse", children=[
-                html.Div(className="pt-4", children=[
+            dbc.Tab(label="Browse", tab_class_name="nav-icon icon-search", tab_id="db-tab-browse", children=[
+                html.Div(className="pt-3", children=[
                     dbc.Tabs([
                         # News browser
-                        dbc.Tab(label="📰 News", tab_id="db-browse-news", children=[
+                        dbc.Tab(label="News", tab_class_name="nav-icon icon-newspaper", tab_id="db-browse-news", children=[
                             html.Div(className="pt-3", children=[
                                 html.Div(id="db-news-table-container"),
                                 html.Div(id="db-news-page-controls"),
@@ -741,7 +789,7 @@ def create_layout() -> dbc.Container:
                             ])
                         ]),
                         # Predictions browser
-                        dbc.Tab(label="🎯 Predictions", tab_id="db-browse-preds", children=[
+                        dbc.Tab(label="Predictions", tab_class_name="nav-icon icon-target", tab_id="db-browse-preds", children=[
                             html.Div(className="pt-3", children=[
                                 html.Div(id="db-pred-table-container"),
                                 html.Div(id="db-pred-page-controls"),
@@ -749,7 +797,7 @@ def create_layout() -> dbc.Container:
                             ])
                         ]),
                         # Simulations browser
-                        dbc.Tab(label="🧪 Simulations", tab_id="db-browse-sims", children=[
+                        dbc.Tab(label="Simulations", tab_class_name="nav-icon icon-flask-conical", tab_id="db-browse-sims", children=[
                             html.Div(className="pt-3", children=[
                                 html.Div(id="db-sim-table-container"),
                                 html.Div(id="db-sim-page-controls"),
@@ -761,8 +809,8 @@ def create_layout() -> dbc.Container:
             ]),
 
             # ── Export ────────────────────────────────────────────────────────
-            dbc.Tab(label="📤 Export", tab_id="db-tab-export", children=[
-                html.Div(className="pt-4", children=[
+            dbc.Tab(label="Export", tab_class_name="nav-icon icon-upload", tab_id="db-tab-export", children=[
+                html.Div(className="pt-3", children=[
                     dbc.Row([
                         dbc.Col([
                             dbc.Card([
@@ -808,12 +856,12 @@ def create_layout() -> dbc.Container:
                                     dbc.Row([
                                         dbc.Col(
                                             dbc.Button("Select All", id="db-export-select-all",
-                                                       size="sm", color="outline-secondary"),
+                                                       size="sm", color="secondary", outline=True),
                                             width="auto"
                                         ),
                                         dbc.Col(
                                             dbc.Button("Clear All", id="db-export-clear-all",
-                                                       size="sm", color="outline-secondary"),
+                                                       size="sm", color="secondary", outline=True),
                                             width="auto"
                                         ),
                                     ], className="mb-4"),
@@ -822,20 +870,20 @@ def create_layout() -> dbc.Container:
                                         "this file will see when and where it was originally created.",
                                         color="info", className="small mb-4"
                                     ),
-                                    dbc.Button("⬇ Export to .tmu", id="db-export-btn",
-                                               color="primary", className="w-100 rounded-2"),
+                                    dbc.Button(icon_text("download", "Export to .tmu"), id="db-export-btn",
+                                               color="primary", className="w-100"),
                                     html.Div(id="db-export-status", className="mt-3"),
                                     dcc.Download(id="db-export-download"),
                                 ])
-                            ], className="rounded-3 border-0 shadow-sm")
+                            ], className="mb-3")
                         ], md=8)
                     ])
                 ])
             ]),
 
             # ── Import ────────────────────────────────────────────────────────
-            dbc.Tab(label="📥 Import", tab_id="db-tab-import", children=[
-                html.Div(className="pt-4", children=[
+            dbc.Tab(label="Import", tab_class_name="nav-icon icon-download", tab_id="db-tab-import", children=[
+                html.Div(className="pt-3", children=[
                     dbc.Row([
                         dbc.Col([
                             dbc.Card([
@@ -855,6 +903,7 @@ def create_layout() -> dbc.Container:
                                             "backgroundColor": "#1a1a2e",
                                         },
                                         accept=".tmu,.json",
+                                        max_size=MAX_IMPORT_BYTES,
                                         className="mb-4",
                                     ),
                                     # Preview area
@@ -898,27 +947,27 @@ def create_layout() -> dbc.Container:
                                             className="mb-3 small",
                                         ),
                                         dbc.Alert(
-                                            "Replace mode will permanently delete all existing data in the imported tables before inserting. "
-                                            "This cannot be undone.",
+                                            "Replace mode requires the full date range. A successful import permanently "
+                                            "replaces existing records in the imported tables.",
                                             id="db-import-replace-warning",
                                             color="warning",
                                             style={"display": "none"},
                                             className="small mb-3",
                                         ),
-                                        dbc.Button("✓ Confirm Import", id="db-import-confirm-btn",
-                                                   color="success", className="w-100 rounded-2"),
+                                        dbc.Button(icon_text("check", "Confirm Import"), id="db-import-confirm-btn",
+                                                   color="success", className="w-100"),
                                         html.Div(id="db-import-result", className="mt-3"),
                                     ]),
                                 ])
-                            ], className="rounded-3 border-0 shadow-sm")
+                            ], className="mb-3")
                         ], md=8)
                     ])
                 ])
             ]),
 
             # ── History ───────────────────────────────────────────────────────
-            dbc.Tab(label="📋 History", tab_id="db-tab-history", children=[
-                html.Div(className="pt-4", children=[
+            dbc.Tab(label="History", tab_class_name="nav-icon icon-history", tab_id="db-tab-history", children=[
+                html.Div(className="pt-3", children=[
                     dbc.Row([
                         dbc.Col([
                             dbc.Card([
@@ -926,13 +975,13 @@ def create_layout() -> dbc.Container:
                                     dbc.Row([
                                         dbc.Col(html.H6("Import / Export History", className="mb-0 fw-semibold")),
                                         dbc.Col(
-                                            dbc.Button("↻ Refresh", id="db-history-refresh",
-                                                       size="sm", color="outline-secondary"),
+                                            dbc.Button(icon_text("refresh-cw", "Refresh"), id="db-history-refresh",
+                                                       size="sm", color="secondary", outline=True),
                                             width="auto"
                                         ),
                                         dbc.Col(
-                                            dbc.Button("🗑 Clear History", id="db-history-clear-btn",
-                                                       size="sm", color="outline-danger"),
+                                            dbc.Button(icon_text("trash-2", "Clear History"), id="db-history-clear-btn",
+                                                       size="sm", color="danger", outline=True),
                                             width="auto"
                                         ),
                                     ], align="center")
@@ -941,7 +990,7 @@ def create_layout() -> dbc.Container:
                                     html.Div(id="db-history-table"),
                                     html.Div(id="db-history-clear-status", className="mt-2"),
                                 ])
-                            ], className="rounded-3 border-0 shadow-sm")
+                            ], className="mb-3")
                         ], width=12)
                     ])
                 ])
@@ -994,24 +1043,24 @@ def register_callbacks(app) -> None:
         if "_error" in stats:
             return dbc.Alert(f"DB error: {stats['_error']}", color="danger")
         cards = [
-            _stat_card("Raw News", stats.get("raw_news", 0), "info"),
-            _stat_card("Processed News", stats.get("processed_news", 0), "info"),
-            _stat_card("Predictions", stats.get("predictions", 0), "success"),
-            _stat_card("Simulations", stats.get("trading_simulations", 0), "success"),
-            _stat_card("Entities", stats.get("entities", 0), "warning"),
-            _stat_card("Entity Relations", stats.get("entity_relationships", 0), "warning"),
-            _stat_card("News↔Entity Maps", stats.get("news_entity_mapping", 0), "secondary"),
-            _stat_card("Impact Scores", stats.get("impact_scores", 0), "secondary"),
-            _stat_card("Surprise Scores", stats.get("surprise_scores", 0), "light"),
-            _stat_card("Outcomes", stats.get("prediction_outcomes", 0), "light"),
-            _stat_card("Market Regimes", stats.get("market_regimes", 0), "light"),
-            _stat_card("Chart Overlays", stats.get("chart_overlays", 0), "light"),
-            _stat_card("Backtest Results", stats.get("backtest_results", 0), "light"),
-            _stat_card("Market Data", stats.get("market_data", 0), "light"),
-            _stat_card("Fact Verif.", stats.get("fact_verifications", 0), "light"),
-            _stat_card("DB Size", stats.get("_db_size", "N/A"), "primary"),
+            _stat_card("Raw News", stats.get("raw_news", 0)),
+            _stat_card("Processed News", stats.get("processed_news", 0)),
+            _stat_card("Predictions", stats.get("predictions", 0)),
+            _stat_card("Simulations", stats.get("trading_simulations", 0)),
+            _stat_card("Entities", stats.get("entities", 0)),
+            _stat_card("Entity Relations", stats.get("entity_relationships", 0)),
+            _stat_card("News–Entity Maps", stats.get("news_entity_mapping", 0)),
+            _stat_card("Impact Scores", stats.get("impact_scores", 0)),
+            _stat_card("Surprise Scores", stats.get("surprise_scores", 0)),
+            _stat_card("Outcomes", stats.get("prediction_outcomes", 0)),
+            _stat_card("Market Regimes", stats.get("market_regimes", 0)),
+            _stat_card("Chart Overlays", stats.get("chart_overlays", 0)),
+            _stat_card("Backtest Results", stats.get("backtest_results", 0)),
+            _stat_card("Market Data", stats.get("market_data", 0)),
+            _stat_card("Fact Verif.", stats.get("fact_verifications", 0)),
+            _stat_card("DB Size", stats.get("_db_size", "N/A")),
         ]
-        return dbc.Row(cards)
+        return html.Div(cards, className="kv-grid")
 
     # ── news browser ──────────────────────────────────────────────────────────
     register_record_browser(
@@ -1132,22 +1181,21 @@ def register_callbacks(app) -> None:
         if not selected_tables:
             return dash.no_update, dbc.Alert("Select at least one table.", color="warning")
         try:
-            content = _export_db(selected_tables, timerange, custom_start, custom_end)
+            content, stats = _export_db(selected_tables, timerange, custom_start, custom_end)
             ts = datetime.now().strftime("%Y%m%d_%H%M%S")
             suffix = "" if timerange == "all" else f"_{timerange}"
             filename = f"trademeup_export{suffix}_{ts}.tmu"
-            parsed = json.loads(content)
-            total = sum(
-                len(parsed.get("data", {}).get(t, []))
-                for t in selected_tables
-            )
+            total = sum(stats.values())
             status = dbc.Alert(
-                f"Export ready: {len(selected_tables)} tables, {total} total records.",
+                f"Export ready: {len(stats)} tables, {total} total records.",
                 color="success", dismissable=True
             )
             return dcc.send_string(content, filename), status
-        except Exception as e:
-            return dash.no_update, dbc.Alert(f"Export failed: {e}", color="danger")
+        except ValueError as exc:
+            return dash.no_update, dbc.Alert(f"Export failed: {exc}", color="danger")
+        except Exception as exc:
+            logger.warning("Database export failed (%s)", type(exc).__name__)
+            return dash.no_update, dbc.Alert("Database export failed.", color="danger")
 
     # ── import upload + preview ───────────────────────────────────────────────
     @app.callback(
@@ -1168,16 +1216,17 @@ def register_callbacks(app) -> None:
                 None,
                 {"display": "none"},
             )
-        stats = obj.get("export_stats", {})
-        history = obj.get("import_history", [])
+        stats = {table: len(rows) for table, rows in obj["data"].items() if table in _MODEL_MAP}
+        history = obj.get("import_history")
+        history = [event for event in history[-100:] if isinstance(event, dict)] if isinstance(history, list) else []
         preview = dbc.Card([
             dbc.CardHeader(html.H6("File Preview", className="mb-0 fw-semibold")),
             dbc.CardBody([
                 dbc.Row([
                     dbc.Col([
-                        html.P([html.Strong("Exported at: "), obj.get("exported_at", "?")], className="small mb-1"),
-                        html.P([html.Strong("Hostname: "), obj.get("hostname", "?")], className="small mb-1"),
-                        html.P([html.Strong("App version: "), obj.get("app_version", "?")], className="small mb-1"),
+                        html.P([html.Strong("Exported at: "), _sanitise_str(obj.get("exported_at", "?"), 32)], className="small mb-1"),
+                        html.P([html.Strong("Hostname: "), _sanitise_str(obj.get("hostname", "?"), 64)], className="small mb-1"),
+                        html.P([html.Strong("App version: "), _sanitise_str(obj.get("app_version", "?"), 32)], className="small mb-1"),
                         html.P([html.Strong("Format version: "), obj.get("format_version", "?")], className="small mb-3"),
                     ]),
                 ]),
@@ -1198,10 +1247,10 @@ def register_callbacks(app) -> None:
                     html.Thead(html.Tr([html.Th("Date"), html.Th("Type"), html.Th("Host"), html.Th("Notes")])),
                     html.Tbody([
                         html.Tr([
-                            html.Td(e.get("timestamp", "")[:19], className="small"),
-                            html.Td(e.get("event_type", ""), className="small"),
-                            html.Td(e.get("hostname", ""), className="small"),
-                            html.Td(e.get("notes", "")[:60], className="small text-muted"),
+                            html.Td(_sanitise_str(e.get("timestamp", ""), 19), className="small"),
+                            html.Td(_sanitise_str(e.get("event_type", ""), 32), className="small"),
+                            html.Td(_sanitise_str(e.get("hostname", ""), 64), className="small"),
+                            html.Td(_sanitise_str(e.get("notes", ""), 60), className="small text-muted"),
                         ]) for e in history
                     ])
                 ], bordered=False, hover=True, size="sm", responsive=True,
@@ -1253,8 +1302,8 @@ def register_callbacks(app) -> None:
         ]
         children = [
             dbc.Alert(
-                [html.Strong("Import complete! "), f"{total} records inserted/merged."],
-                color="success", dismissable=True
+                f"{total} new records inserted, existing ones kept." if results and mode != "replace" else f"{total} records inserted." if results else "No records imported.",
+                color="success" if results else "warning", dismissable=True
             ),
             dbc.Table([
                 html.Thead(html.Tr([html.Th("Table"), html.Th("Inserted")])),
@@ -1310,5 +1359,9 @@ def register_callbacks(app) -> None:
     def _clear_history(n_clicks):
         if not n_clicks:
             return dash.no_update
-        _save_history([])
+        try:
+            with _HISTORY_LOCK:
+                _save_history([])
+        except OSError:
+            return dbc.Alert("History could not be cleared.", color="danger", dismissable=True)
         return dbc.Alert("History cleared.", color="info", dismissable=True, duration=3000)

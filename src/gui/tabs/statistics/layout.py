@@ -5,14 +5,16 @@ Statistics Tab - Layout Definition
 import dash_bootstrap_components as dbc
 from dash import dcc, html
 
+from src.gui.utils.icons import icon_text
 
-def _entity_list_card(direction: str, title: str) -> dbc.Col:
+
+def _entity_list_card(direction: str, icon_name: str, title: str) -> dbc.Col:
     """Searchable, infinitely scrolling entity list for one sentiment direction."""
     return dbc.Col([
         dbc.Card([
             dbc.CardHeader([
                 html.Div([
-                    html.H5(title, className="mb-0 d-inline"),
+                    html.H5(icon_text(icon_name, title), className="mb-0 d-inline"),
                     dbc.Input(
                         id=f"{direction}-entity-search-input",
                         type="text",
@@ -26,10 +28,10 @@ def _entity_list_card(direction: str, title: str) -> dbc.Col:
             dbc.CardBody([
                 html.Div(
                     id=f"top-{direction}-entities",
-                    style={"maxHeight": "650px", "overflowY": "auto", "overflowX": "hidden"}
+                    style={"maxHeight": "420px", "overflowY": "auto", "overflowX": "hidden"}
                 ),
                 dcc.Input(id=f"{direction}-entities-scroll-trigger", type="hidden", value="0"),
-                html.Small("💡 Showing entities sorted by average sentiment score", className="text-muted d-block mt-2")
+                html.Small("Sorted by average sentiment score", className="text-muted d-block mt-2")
             ])
         ])
     ], width=6)
@@ -45,7 +47,7 @@ def create_layout():
                     dbc.CardBody([
                         dbc.Row([
                             dbc.Col([
-                                html.Small("Granularity:", className="text-muted mb-1 d-block", style={"fontSize": "0.7em"}),
+                                html.Small("Granularity", className="field-label"),
                                 dcc.Dropdown(
                                     id="stats-granularity",
                                     options=[
@@ -57,35 +59,33 @@ def create_layout():
                                         {"label": "All Time", "value": "all"}
                                     ],
                                     value="all",
-                                    clearable=False,
-                                    style={"fontSize": "0.75em"}
+                                    clearable=False
                                 )
                             ], width=2),
                             dbc.Col([
-                                html.Small("Date Range:", className="text-muted mb-1 d-block", style={"fontSize": "0.7em"}),
+                                html.Small("Date Range", className="field-label"),
                                 dcc.DatePickerRange(
                                     id="stats-date-range",
                                     start_date=None,
                                     end_date=None,
-                                    display_format="YYYY-MM-DD",
-                                    style={"fontSize": "0.75em"}
+                                    display_format="YYYY-MM-DD"
                                 )
                             ], width=2),
                             dbc.Col([
-                                html.Small("Quick Select:", className="text-muted mb-1 d-block", style={"fontSize": "0.7em"}),
+                                html.Small("Quick Select", className="field-label"),
                                 dbc.ButtonGroup([
-                                    dbc.Button("1h", id="quick-1h", size="sm", outline=True, color="primary", style={"fontSize": "0.7em"}),
-                                    dbc.Button("12h", id="quick-12h", size="sm", outline=True, color="primary", style={"fontSize": "0.7em"}),
-                                    dbc.Button("24h", id="quick-24h", size="sm", outline=True, color="primary", style={"fontSize": "0.7em"}),
-                                    dbc.Button("7d", id="quick-7d", size="sm", outline=True, color="primary", style={"fontSize": "0.7em"}),
-                                    dbc.Button("30d", id="quick-30d", size="sm", outline=True, color="primary", style={"fontSize": "0.7em"}),
-                                    dbc.Button("90d", id="quick-90d", size="sm", outline=True, color="primary", style={"fontSize": "0.7em"}),
-                                    dbc.Button("1y", id="quick-1y", size="sm", outline=True, color="primary", style={"fontSize": "0.7em"}),
-                                    dbc.Button("All", id="quick-all", size="sm", outline=True, color="primary", style={"fontSize": "0.7em"})
+                                    dbc.Button("1h", id="quick-1h", size="sm", outline=True, color="primary"),
+                                    dbc.Button("12h", id="quick-12h", size="sm", outline=True, color="primary"),
+                                    dbc.Button("24h", id="quick-24h", size="sm", outline=True, color="primary"),
+                                    dbc.Button("7d", id="quick-7d", size="sm", outline=True, color="primary"),
+                                    dbc.Button("30d", id="quick-30d", size="sm", outline=True, color="primary"),
+                                    dbc.Button("90d", id="quick-90d", size="sm", outline=True, color="primary"),
+                                    dbc.Button("1y", id="quick-1y", size="sm", outline=True, color="primary"),
+                                    dbc.Button("All", id="quick-all", size="sm", outline=True, color="primary")
                                 ], size="sm")
                             ], width=5),
                             dbc.Col([
-                                html.Small("Custom (h):", className="text-muted mb-1 d-block", style={"fontSize": "0.7em"}),
+                                html.Small("Custom (h)", className="field-label"),
                                 dbc.Input(
                                     id="custom-hours-input",
                                     type="number",
@@ -93,50 +93,48 @@ def create_layout():
                                     min=1,
                                     max=8760,
                                     debounce=True,
-                                    size="sm",
-                                    style={"fontSize": "0.75em"}
+                                    size="sm"
                                 )
                             ], width=2),
                             dbc.Col([
-                                html.Small("\u00a0", className="mb-1 d-block", style={"fontSize": "0.7em"}),
+                                html.Small("\u00a0", className="field-label"),
                                 dbc.Button(
                                     "Reset",
                                     id="stats-reset-filter",
                                     size="sm",
                                     color="secondary",
                                     outline=True,
-                                    className="w-100",
-                                    style={"fontSize": "0.75em"}
+                                    className="w-100"
                                 )
                             ], width=1)
                         ], className="g-2")
                     ], className="py-2 px-3")
-                ], className="border-primary", style={"borderWidth": "1px"})
+                ], className="filter-card")
             ], width=12)
-        ], className="mb-2"),
+        ], className="mb-3"),
 
         # Overall Metrics (compact top bar)
         dbc.Row([
             dbc.Col([
                 html.Div(id="statistics-metrics")
             ], width=12)
-        ], className="mb-2"),
+        ], className="mb-3"),
 
         # Event & Quality Distribution
         dbc.Row([
             dbc.Col([
                 dbc.Card([
-                    dbc.CardHeader(html.H5("📈 Event Type Distribution")),
+                    dbc.CardHeader(html.H5(icon_text("trending-up", "Event Type Distribution"))),
                     dbc.CardBody([
-                        dcc.Graph(id="event-distribution-chart")
+                        dcc.Graph(id="event-distribution-chart", style={"height": "280px"})
                     ])
                 ])
             ], width=6),
             dbc.Col([
                 dbc.Card([
-                    dbc.CardHeader(html.H5("🎯 Quality Distribution")),
+                    dbc.CardHeader(html.H5(icon_text("target", "Quality Distribution"))),
                     dbc.CardBody([
-                        dcc.Graph(id="quality-distribution-chart")
+                        dcc.Graph(id="quality-distribution-chart", style={"height": "280px"})
                     ])
                 ])
             ], width=6)
@@ -146,23 +144,23 @@ def create_layout():
         dbc.Row([
             dbc.Col([
                 dbc.Card([
-                    dbc.CardHeader(html.H5("🎭 Sentiment Distribution")),
+                    dbc.CardHeader(html.H5(icon_text("smile", "Sentiment Distribution"))),
                     dbc.CardBody([
-                        dcc.Graph(id="sentiment-distribution-chart", style={"height": "100%", "width": "100%"})
+                        dcc.Graph(id="sentiment-distribution-chart", style={"height": "280px"})
                     ], style={"overflow": "hidden"})
                 ])
             ], width=4),
             dbc.Col([
                 dbc.Card([
-                    dbc.CardHeader(html.H5("💥 Impact Score Distribution")),
+                    dbc.CardHeader(html.H5(icon_text("zap", "Impact Score Distribution"))),
                     dbc.CardBody([
-                        dcc.Graph(id="impact-distribution-chart", style={"height": "100%", "width": "100%"})
+                        dcc.Graph(id="impact-distribution-chart", style={"height": "280px"})
                     ], style={"overflow": "hidden"})
                 ])
             ], width=4),
             dbc.Col([
                 dbc.Card([
-                    dbc.CardHeader(html.H5("🏢 Top Entities")),
+                    dbc.CardHeader(html.H5(icon_text("building-2", "Top Entities"))),
                     dbc.CardBody([
                         html.Div(id="top-entities-list")
                     ])
@@ -174,7 +172,7 @@ def create_layout():
         dbc.Row([
             dbc.Col([
                 dbc.Card([
-                    dbc.CardHeader(html.H5("📈 Market Index Trends & Tracked Stocks")),
+                    dbc.CardHeader(html.H5(icon_text("trending-up", "Market Index Trends & Tracked Stocks"))),
                     dbc.CardBody([
                         html.Div(id="index-trends-display")
                     ])
@@ -188,7 +186,7 @@ def create_layout():
                 dbc.Card([
                     dbc.CardHeader([
                         html.Div([
-                            html.H5("📊 Entity Sentiment Analysis", className="mb-0 d-inline"),
+                            html.H5(icon_text("chart-column", "Entity Sentiment Analysis"), className="mb-0 d-inline"),
                             dbc.Select(
                                 id="sentiment-timeframe-selector",
                                 options=[
@@ -212,8 +210,8 @@ def create_layout():
 
         # NEW: Top Positive & Negative Entities
         dbc.Row([
-            _entity_list_card("positive", "📈 Positive Entities (Selected Range)"),
-            _entity_list_card("negative", "📉 Negative Entities (Selected Range)"),
+            _entity_list_card("positive", "trending-up", "Positive Entities"),
+            _entity_list_card("negative", "trending-down", "Negative Entities"),
         ], className="mb-3"),
 
         # NEW: Entity Details Table
@@ -222,7 +220,7 @@ def create_layout():
                 dbc.Card([
                     dbc.CardHeader([
                         html.Div([
-                            html.H5("🏢 Entity Details", className="mb-0 d-inline"),
+                            html.H5(icon_text("building-2", "Entity Details"), className="mb-0 d-inline"),
                             dbc.Input(
                                 id="entity-search-input",
                                 type="text",
@@ -250,9 +248,9 @@ def create_layout():
         dbc.Row([
             dbc.Col([
                 dbc.Card([
-                    dbc.CardHeader(html.H5("📰 News Volume Over Time")),
+                    dbc.CardHeader(html.H5(icon_text("newspaper", "News Volume Over Time"))),
                     dbc.CardBody([
-                        dcc.Graph(id="news-volume-chart")
+                        dcc.Graph(id="news-volume-chart", style={"height": "280px"})
                     ])
                 ])
             ], width=12)
@@ -280,7 +278,7 @@ def create_layout():
         dbc.Toast(
             "No prediction found for this news article. The prediction may not have been created yet.",
             id="no-prediction-toast",
-            header="⚠️ No Prediction Found",
+            header=icon_text("triangle-alert", "No Prediction Found"),
             is_open=False,
             dismissable=True,
             icon="warning",
@@ -290,10 +288,7 @@ def create_layout():
                 "top": 66,
                 "right": 10,
                 "width": 350,
-                "zIndex": 9999,
-                "backgroundColor": "#1e1e1e",
-                "border": "1px solid #ffc107",
-                "boxShadow": "0 4px 8px rgba(0,0,0,0.3)"
+                "zIndex": 9999
             }
         ),
 

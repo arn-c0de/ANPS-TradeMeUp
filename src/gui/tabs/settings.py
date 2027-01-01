@@ -4,15 +4,20 @@ Settings Tab - System Configuration and Database Management
 
 import re
 from datetime import UTC, datetime, timedelta
+from io import StringIO
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from threading import Lock
 
 import dash
 import dash_bootstrap_components as dbc
 from dash import Input, Output, State, dcc, html
+from dotenv.parser import parse_stream
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from src.config.settings import settings as _settings
+from src.gui.utils.icons import icon_text
 from src.models.analysis import FactVerification, ImpactScore, SignalDecayModel, SurpriseScore
 from src.models.data_quality import DataQualityScore
 from src.models.database import engine as _engine
@@ -39,42 +44,31 @@ LLM_MODELS = {
         {"label": "GPT-4-turbo", "value": "gpt-4-turbo"},
     ],
     "anthropic": [
-        {"label": "Claude 3.5 Sonnet (Best)", "value": "claude-3-5-sonnet-20241022"},
-        {"label": "Claude 3 Haiku (Fast)", "value": "claude-3-haiku-20240307"},
-        {"label": "Claude 3 Opus (Powerful)", "value": "claude-3-opus-20240229"},
+        {"label": "Claude Haiku 5.5 (Fast, low cost)", "value": "claude-haiku-5-5"},
+        {"label": "Claude Sonnet 5.6 (Balanced)", "value": "claude-sonnet-5-6"},
+        {"label": "Claude Opus 5.6 (Powerful)", "value": "claude-opus-5-6"},
     ],
 }
 
 
-def _section_header(title: str, icon: str):
+def _section_header(title: str, icon_name: str):
     """Compact section header for settings cards."""
-    return html.Div([
-        html.Span(icon, className="me-2", style={"fontSize": "1.1rem"}),
-        html.Span(title, className="fw-semibold")
-    ], className="d-flex align-items-center")
+    return html.H5(icon_text(icon_name, title))
 
 
 def create_layout():
     """Create settings tab layout."""
     return dbc.Container([
-        # Page header
         dbc.Row([
             dbc.Col([
-                html.H2("Settings", className="mb-1 fw-bold"),
-                html.P("Configure pipeline, LLM, and database.", className="text-muted mb-0")
-            ], width=12)
-        ], className="mb-4"),
-
-        # ---- 1. Pipeline Configuration (top) ----
-        dbc.Row([
-            dbc.Col([
+                # ---- 1. Pipeline Configuration ----
                 dbc.Card([
                     dbc.CardHeader([
-                        _section_header("Pipeline", "⚙️"),
-                        html.P("Intervals, batch size, and pipeline phases.", className="text-muted small mb-0 mt-1")
-                    ], className="py-3"),
+                        _section_header("Pipeline", "sliders-horizontal"),
+                        html.P("Interval and pipeline phases.", className="text-muted small mb-0")
+                    ]),
                     dbc.CardBody([
-                        html.H6("Continuous Pipeline", className="fw-semibold mb-3 mt-2"),
+                        html.H6("Continuous Pipeline", className="fw-semibold mb-2"),
                         dbc.Row([
                             dbc.Col([
                                 dbc.Label("Check Interval (min)", className="small text-muted"),
@@ -83,28 +77,18 @@ def create_layout():
                                     min=1,
                                     max=60,
                                     step=1,
-                                    value=5,
+                                    value=_settings.pipeline_interval_minutes,
                                     marks={1: "1m", 5: "5m", 10: "10m", 30: "30m", 60: "1h"},
-                                    tooltip={"placement": "bottom", "always_visible": True},
                                     className="mb-2"
                                 )
                             ], md=6),
                             dbc.Col([
-                                dbc.Label("Articles per Batch", className="small text-muted"),
-                                dcc.Slider(
-                                    id="settings-batch-size",
-                                    min=5,
-                                    max=100,
-                                    step=5,
-                                    value=50,
-                                    marks={5: "5", 25: "25", 50: "50", 75: "75", 100: "100"},
-                                    tooltip={"placement": "bottom", "always_visible": True},
-                                    className="mb-2"
-                                )
+                                html.Small("Batch sizes adjust themselves to the run time.",
+                                           className="text-muted")
                             ], md=6)
                         ], className="mb-4"),
 
-                        html.Hr(className="my-4"),
+                        html.Hr(),
                         html.H6("Pipeline Phases", className="fw-semibold mb-2"),
                         html.P("Enable or disable phases to control token usage and performance.",
                                className="text-muted small mb-3"),
@@ -133,23 +117,19 @@ def create_layout():
                             ], md=6)
                         ]),
 
-                        html.Hr(className="my-4"),
+                        html.Hr(),
                         dbc.Button("Save Pipeline Settings", id="btn-save-settings",
-                                   color="success", className="w-100 rounded-2"),
+                                   color="primary", className="w-100"),
                         html.Div(id="settings-save-status", className="mt-3")
-                    ], className="pt-2")
-                ], className="rounded-3 border-0 shadow-sm mb-4")
-            ], md=8)
-        ]),
+                    ])
+                ], className="mb-3"),
 
-        # ---- 2. LLM Configuration ----
-        dbc.Row([
-            dbc.Col([
+                # ---- 2. LLM Configuration ----
                 dbc.Card([
                     dbc.CardHeader([
-                        _section_header("LLM", "🤖"),
-                        html.P("AI model for content analysis.", className="text-muted small mb-0 mt-1")
-                    ], className="py-3"),
+                        _section_header("LLM", "bot"),
+                        html.P("AI model for content analysis.", className="text-muted small mb-0")
+                    ]),
                     dbc.CardBody([
                         dbc.Row([
                             dbc.Col([
@@ -177,27 +157,25 @@ def create_layout():
                             ], md=6)
                         ]),
                         html.Div(id="llm-provider-settings"),
-                        dbc.Alert(id="llm-cost-info", color="info", className="mt-3 rounded-2"),
-                        html.Hr(className="my-4"),
+                        dbc.Alert(id="llm-cost-info", color="info", className="mt-3"),
+                        html.Hr(),
                         dbc.Button("Save LLM Settings", id="btn-save-llm-settings",
-                                   color="primary", className="w-100 rounded-2"),
+                                   color="primary", className="w-100"),
                         html.Div(id="llm-settings-save-status", className="mt-3")
-                    ], className="pt-2")
-                ], className="rounded-3 border-0 shadow-sm mb-4")
-            ], md=8)
-        ]),
+                    ])
+                ], className="mb-3")
+            ], lg=7),
 
-        # ---- 3. Database Management ----
-        dbc.Row([
+            # ---- 3. Database Management ----
             dbc.Col([
                 dbc.Card([
                     dbc.CardHeader([
-                        _section_header("Database", "🗄️"),
+                        _section_header("Database", "database"),
                         html.P("Delete data. Actions cannot be undone.",
-                               className="text-warning small mb-0 mt-1")
-                    ], className="py-3"),
+                               className="text-warning small mb-0")
+                    ]),
                     dbc.CardBody([
-                        html.H6("Clear News", className="fw-semibold mb-3 mt-2"),
+                        html.H6("Clear News", className="fw-semibold mb-2"),
                         dbc.Row([
                             dbc.Col([
                                 dbc.Label("Time Range", className="small text-muted"),
@@ -228,11 +206,11 @@ def create_layout():
                                 ], id="custom-date-container")
                             ], md=6)
                         ], className="mb-3"),
-                        dbc.Button("Clear News", id="btn-clear-news", color="danger",
-                                   className="w-100 mb-3 rounded-2"),
+                        dbc.Button("Clear News", id="btn-clear-news", color="danger", outline=True,
+                                   className="w-100 mb-2"),
                         html.Div(id="news-clear-status"),
 
-                        html.Hr(className="my-4"),
+                        html.Hr(),
                         html.H6("Clear Predictions", className="fw-semibold mb-3"),
                         dbc.Row([
                             dbc.Col([
@@ -250,20 +228,20 @@ def create_layout():
                                 )
                             ], md=6)
                         ], className="mb-3"),
-                        dbc.Button("Clear Predictions", id="btn-clear-predictions", color="danger",
-                                   className="w-100 mb-3 rounded-2"),
+                        dbc.Button("Clear Predictions", id="btn-clear-predictions", color="danger", outline=True,
+                                   className="w-100 mb-2"),
                         html.Div(id="pred-clear-status"),
 
-                        html.Hr(className="my-4"),
-                        html.H6("⚠️ Clear Entire Database", className="fw-semibold text-danger mb-2"),
+                        html.Hr(),
+                        html.H6(icon_text("triangle-alert", "Clear Entire Database"), className="fw-semibold text-danger mb-2"),
                         html.P("All data (News, Predictions, Entities, …) will be deleted.",
                                className="text-danger small mb-3"),
                         dbc.Button("Clear Entire Database", id="btn-clear-all",
-                                   color="danger", outline=True, className="w-100 rounded-2"),
+                                   color="danger", outline=True, className="w-100"),
                         html.Div(id="all-clear-status", className="mt-3")
-                    ], className="pt-2")
-                ], className="rounded-3 border-0 shadow-sm mb-4")
-            ], md=8)
+                    ])
+                ], className="mb-3")
+            ], lg=5)
         ]),
 
         # Confirmation modal
@@ -271,7 +249,7 @@ def create_layout():
             dbc.ModalHeader(dbc.ModalTitle("Confirm Action")),
             dbc.ModalBody(html.Div(id="confirm-modal-body")),
             dbc.ModalFooter([
-                dbc.Button("Cancel", id="btn-confirm-cancel", color="secondary", className="me-2 rounded-2"),
+                dbc.Button("Cancel", id="btn-confirm-cancel", color="secondary", className="me-2"),
                 dbc.Button("Confirm Delete", id="btn-confirm-delete", color="danger", className="rounded-2")
             ])
         ], id="confirm-modal", is_open=False, backdrop="static", className="rounded-3"),
@@ -290,14 +268,14 @@ _MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,100}$")
 
 def _validate_provider(provider):
     """Return provider if it is one of the known LLM providers, else raise."""
-    if provider not in LLM_MODELS:
+    if not isinstance(provider, str) or provider not in LLM_MODELS:
         raise ValueError(f"Unknown LLM provider: {provider!r}")
     return provider
 
 
 def _validate_model_name(model):
     """Return model if it is a plausible model identifier, else raise."""
-    if not isinstance(model, str) or not _MODEL_NAME_RE.match(model):
+    if not isinstance(model, str) or not _MODEL_NAME_RE.fullmatch(model):
         raise ValueError(f"Invalid model name: {model!r}")
     return model
 
@@ -307,6 +285,38 @@ def _env_bool(value) -> str:
     if isinstance(value, str):
         return "true" if value.strip().lower() in {"1", "true", "yes", "on"} else "false"
     return "true" if bool(value) else "false"
+
+
+_ENV_WRITE_LOCK = Lock()
+
+
+def _update_env_file(updates: dict[str, str]) -> None:
+    """Apply GUI settings atomically and protect credentials in the file."""
+    path = _env_local_path()
+    with _ENV_WRITE_LOCK:
+        contents = path.read_text(encoding="utf-8") if path.exists() else ""
+        remaining = updates.copy()
+        lines = []
+        for binding in parse_stream(StringIO(contents)):
+            key = (binding.key or "").upper()
+            if key in updates:
+                lines.append(f"{key}={updates[key]}\n")
+                remaining.pop(key, None)
+            else:
+                lines.append(binding.original.string)
+        contents = "".join(lines)
+        if remaining and contents and not contents.endswith("\n"):
+            contents += "\n"
+        contents += "".join(f"{key}={value}\n" for key, value in remaining.items())
+
+        with NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as file:
+            temporary = Path(file.name)
+            try:
+                file.write(contents)
+                file.close()
+                temporary.replace(path)
+            finally:
+                temporary.unlink(missing_ok=True)
 
 
 _RANGE_DAYS = {"1d": 1, "7d": 7, "30d": 30, "90d": 90}
@@ -456,33 +466,8 @@ def register_callbacks(app):
             model = _validate_model_name(model)
         except ValueError as e:
             return dbc.Alert(str(e), color="danger", dismissable=True)
-        env_path = _env_local_path()
         try:
-            lines = env_path.read_text().splitlines(keepends=True) if env_path.exists() else []
-            new_lines = []
-            updated_provider = updated_model = False
-            for line in lines:
-                if line.startswith("LLM_PROVIDER="):
-                    new_lines.append(f"LLM_PROVIDER={provider}\n")
-                    updated_provider = True
-                elif provider == "ollama" and line.startswith("OLLAMA_MODEL="):
-                    new_lines.append(f"OLLAMA_MODEL={model}\n")
-                    updated_model = True
-                elif provider == "openai" and line.startswith("OPENAI_MODEL="):
-                    new_lines.append(f"OPENAI_MODEL={model}\n")
-                    updated_model = True
-                elif provider == "anthropic" and line.startswith("ANTHROPIC_MODEL="):
-                    new_lines.append(f"ANTHROPIC_MODEL={model}\n")
-                    updated_model = True
-                else:
-                    new_lines.append(line)
-            if not updated_provider:
-                new_lines.append(f"LLM_PROVIDER={provider}\n")
-            if not updated_model:
-                key = {"ollama": "OLLAMA_MODEL", "openai": "OPENAI_MODEL", "anthropic": "ANTHROPIC_MODEL"}.get(provider)
-                if key:
-                    new_lines.append(f"{key}={model}\n")
-            env_path.write_text("".join(new_lines))
+            _update_env_file({"LLM_PROVIDER": provider, f"{provider.upper()}_MODEL": model})
             return dbc.Alert([
                 html.Strong("Settings saved!"),
                 html.Br(),
@@ -519,7 +504,6 @@ def register_callbacks(app):
         Input("btn-save-settings", "n_clicks"),
         [
             State("settings-interval", "value"),
-            State("settings-batch-size", "value"),
             State("settings-enable-fact-checking", "value"),
             State("settings-enable-calibration", "value"),
             State("settings-enable-meta-strategy", "value"),
@@ -527,38 +511,17 @@ def register_callbacks(app):
         ],
         prevent_initial_call=True,
     )
-    def _save_pipeline_settings(n_clicks, interval, batch_size, enable_fact_checking, enable_calibration, enable_meta_strategy, enable_scenarios):
+    def _save_pipeline_settings(n_clicks, interval, enable_fact_checking, enable_calibration, enable_meta_strategy, enable_scenarios):
         if not n_clicks:
             return ""
-        env_path = _env_local_path()
         try:
-            lines = env_path.read_text().splitlines(keepends=True) if env_path.exists() else []
-            new_lines = []
-            updated = {"ENABLE_FACT_CHECKING": False, "ENABLE_CALIBRATION": False, "ENABLE_META_STRATEGY": False, "ENABLE_SCENARIOS": False}
-            for line in lines:
-                if line.startswith("ENABLE_FACT_CHECKING="):
-                    new_lines.append(f"ENABLE_FACT_CHECKING={_env_bool(enable_fact_checking)}\n")
-                    updated["ENABLE_FACT_CHECKING"] = True
-                elif line.startswith("ENABLE_CALIBRATION="):
-                    new_lines.append(f"ENABLE_CALIBRATION={_env_bool(enable_calibration)}\n")
-                    updated["ENABLE_CALIBRATION"] = True
-                elif line.startswith("ENABLE_META_STRATEGY="):
-                    new_lines.append(f"ENABLE_META_STRATEGY={_env_bool(enable_meta_strategy)}\n")
-                    updated["ENABLE_META_STRATEGY"] = True
-                elif line.startswith("ENABLE_SCENARIOS="):
-                    new_lines.append(f"ENABLE_SCENARIOS={_env_bool(enable_scenarios)}\n")
-                    updated["ENABLE_SCENARIOS"] = True
-                else:
-                    new_lines.append(line)
-            if not updated["ENABLE_FACT_CHECKING"]:
-                new_lines.append(f"ENABLE_FACT_CHECKING={_env_bool(enable_fact_checking)}\n")
-            if not updated["ENABLE_CALIBRATION"]:
-                new_lines.append(f"ENABLE_CALIBRATION={_env_bool(enable_calibration)}\n")
-            if not updated["ENABLE_META_STRATEGY"]:
-                new_lines.append(f"ENABLE_META_STRATEGY={_env_bool(enable_meta_strategy)}\n")
-            if not updated["ENABLE_SCENARIOS"]:
-                new_lines.append(f"ENABLE_SCENARIOS={_env_bool(enable_scenarios)}\n")
-            env_path.write_text("".join(new_lines))
+            _update_env_file({
+                "PIPELINE_INTERVAL_MINUTES": str(max(1, int(interval or 5))),
+                "ENABLE_FACT_CHECKING": _env_bool(enable_fact_checking),
+                "ENABLE_CALIBRATION": _env_bool(enable_calibration),
+                "ENABLE_META_STRATEGY": _env_bool(enable_meta_strategy),
+                "ENABLE_SCENARIOS": _env_bool(enable_scenarios),
+            })
             return dbc.Alert([html.Strong("Settings saved!"), html.Br(), html.Small("Restart pipeline for changes.")], color="success", dismissable=True)
         except Exception as e:
             return dbc.Alert(f"Error saving settings: {str(e)}", color="danger", dismissable=True)

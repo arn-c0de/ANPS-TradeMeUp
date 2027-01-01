@@ -1,21 +1,17 @@
 """Runtime entrypoint for the TradeMeUp dashboard."""
 
-import os
 import sys
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from src.gui.access import dashboard_bind_host
 from src.gui.app import app
 from src.utils.activity_logger import activity_logger
 
 if __name__ == "__main__":
-    debug_mode = os.getenv("DASH_DEBUG", "").lower() in {"1", "true", "yes"}
-    # Loopback by default: the dashboard has no authentication and can launch
-    # pipeline processes. docker-compose sets DASH_HOST=0.0.0.0 so the container
-    # stays reachable from the host, where Docker controls the port mapping.
-    host = os.getenv("DASH_HOST", "127.0.0.1")
+    host = dashboard_bind_host()
 
     # Initialize activity logger with startup message
     activity_logger.log_activity("Dashboard starting...", "INFO")
@@ -31,12 +27,10 @@ if __name__ == "__main__":
     print("\n[INFO] Press CTRL+C to stop the server\n")
     print("=" * 80)
 
-    # Enable hot reload and asset refresh in debug mode
     app.run(
-        debug=debug_mode,
+        debug=False,
+        use_debugger=False,
         host=host,
         port=8050,
-        dev_tools_hot_reload=debug_mode,
-        dev_tools_ui=debug_mode,
         dev_tools_props_check=False  # Disable to reduce console warnings
     )

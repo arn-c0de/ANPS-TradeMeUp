@@ -12,6 +12,7 @@ VALID_MAIN_TAB_IDS = {
     "control",
     "testing",
     "system",
+    "databases",
     "settings",
 }
 

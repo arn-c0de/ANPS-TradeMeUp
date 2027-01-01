@@ -5,6 +5,7 @@ This module provides centralized functions for managing fullscreen state,
 reducing code duplication and improving maintainability.
 """
 
+from src.gui.utils.icons import icon, icon_text
 
 DEFAULT_FULLSCREEN_STATE = {'fullscreen': False}
 
@@ -64,19 +65,19 @@ def get_container_classname(is_fullscreen: bool) -> str:
     return 'chart-container-fullscreen' if is_fullscreen else 'chart-container-normal'
 
 
-def get_toggle_button_config(is_fullscreen: bool) -> tuple[str, str]:
+def get_toggle_button_config(is_fullscreen: bool) -> tuple:
     """
-    Get toggle button text and color based on state.
+    Get toggle button content and color based on state.
 
     Args:
         is_fullscreen: Boolean indicating fullscreen state
 
     Returns:
-        Tuple of (button_text, button_color)
+        Tuple of (button_content, button_color)
     """
     if is_fullscreen:
-        return "⬇ Exit", "danger"
-    return "⛶", "info"
+        return icon_text("minimize", "Exit"), "danger"
+    return icon("maximize"), "info"
 
 
 def get_exit_button_style(is_fullscreen: bool) -> dict:

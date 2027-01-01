@@ -6,13 +6,14 @@ prediction information. It can be used by multiple tabs (predictions, simulation
 """
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import dash_bootstrap_components as dbc
 from dash import html
 from sqlalchemy import and_, desc, select
 from sqlalchemy.orm import Session, defer, joinedload
 
+from src.gui.utils.icons import direction_icon, icon, icon_text
 from src.gui.utils.price_format import format_price
 from src.models.analysis import ImpactScore
 from src.models.entities import Entity
@@ -23,7 +24,12 @@ from src.models.trading_simulation import TradingSimulation
 from src.services.prediction_performance_service import prediction_performance_service
 from src.utils.json_helpers import ensure_dict as _ensure_dict
 from src.utils.json_helpers import ensure_list as _ensure_list
-from src.utils.prediction_math import get_actual_direction
+from src.utils.prediction_math import (
+    get_actual_direction,
+    get_expected_return_pct,
+    is_within_return_interval,
+)
+from src.utils.urls import public_web_link
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +46,7 @@ def _format_saved_performance(pred, entity, outcome, load_live_prices=False):
     Returns:
         dict: Performance data in same format as prediction_performance_service
     """
-    from src.services.market_data import MarketDataProvider
+    from src.services.market_data import market_data
 
     # Get direction from prediction
     probs = _ensure_dict(pred.direction_probabilities, {})
@@ -56,13 +62,11 @@ def _format_saved_performance(pred, entity, outcome, load_live_prices=False):
     return_24h = 0
     price_24h_ago = 0  # Add tracking for 24h ago price
 
-    logger.info(f"🔍 _format_saved_performance for ticker: {ticker}, load_live_prices: {load_live_prices}")
+    logger.info(f"_format_saved_performance for ticker: {ticker}, load_live_prices: {load_live_prices}")
 
     # Only load live prices if explicitly requested (slow operation)
     if ticker and load_live_prices:
         try:
-            market_data = MarketDataProvider()
-
             # Calculate days since prediction (use timezone-aware datetime)
             days_since = (datetime.now(UTC) - pred.timestamp).days if pred.timestamp else 0
             logger.info(f"   Days since prediction: {days_since}")
@@ -75,8 +79,10 @@ def _format_saved_performance(pred, entity, outcome, load_live_prices=False):
                 period = "1mo"
             elif period_days <= 90:
                 period = "3mo"
-            else:
+            elif period_days <= 365:
                 period = "1y"
+            else:
+                period = "5y"
 
             logger.info(f"   Fetching historical data: period={period}")
             hist_data = market_data.get_historical_data(ticker, period=period, interval="1d")
@@ -93,7 +99,13 @@ def _format_saved_performance(pred, entity, outcome, load_live_prices=False):
 
                 if len(hist_data_filtered) > 0:
                     logger.info(f"   Found {len(hist_data_filtered)} days since prediction")
-                    prediction_price = hist_data_filtered.iloc[0]['Close']
+                    # Entry is the last close known at prediction time, as in
+                    # the performance service. A weekend prediction otherwise
+                    # starts from Monday's close and misses Monday's move.
+                    next_day = (prediction_date + timedelta(days=1)).strftime('%Y-%m-%d')
+                    known_at_prediction = hist_data[hist_data.index < next_day]
+                    entry_bar = known_at_prediction.iloc[-1] if len(known_at_prediction) else hist_data_filtered.iloc[0]
+                    prediction_price = entry_bar['Close']
 
                     # Use the latest available close price (could be from today or yesterday)
                     current_price = hist_data_filtered.iloc[-1]['Close']
@@ -108,14 +120,11 @@ def _format_saved_performance(pred, entity, outcome, load_live_prices=False):
                     logger.info(f"   Entry: {format_price(prediction_price)}, Current: {format_price(current_price)}")
                     logger.info(f"   High: {format_price(high_since)}, Low: {format_price(low_since)}, Vol: {volatility:.2f}%")
                 else:
-                    logger.warning("   No data since prediction date, using all available")
-                    prediction_price = hist_data.iloc[0]['Close']
-                    current_price = hist_data.iloc[-1]['Close']
-                    high_since = hist_data['High'].max()
-                    low_since = hist_data['Low'].min()
-                    if len(hist_data) > 1:
-                        returns = hist_data['Close'].pct_change().dropna()
-                        volatility = returns.std() * 100 if len(returns) > 0 else 0
+                    # Not traded since the prediction, so nothing has moved yet
+                    logger.info("   No trading day since the prediction")
+                    last_close = hist_data.iloc[-1]['Close']
+                    prediction_price = current_price = last_close
+                    high_since = low_since = last_close
 
                 # Calculate 24h return - use the last 2 days of ALL historical data
                 if len(hist_data) >= 2:
@@ -150,7 +159,7 @@ def _format_saved_performance(pred, entity, outcome, load_live_prices=False):
                 logger.warning(f"   No historical data available for {ticker}")
 
         except Exception as e:
-            logger.error(f"❌ Error getting price data for {ticker}: {e}")
+            logger.error(f"Error getting price data for {ticker}: {e}")
             logger.exception(e)
     elif ticker and not load_live_prices:
         logger.info("   Skipping live price data for fast loading")
@@ -176,10 +185,12 @@ def _format_saved_performance(pred, entity, outcome, load_live_prices=False):
 
     # Recalculate if prediction is correct
     is_correct = (predicted_direction == actual_direction)
-    strategy_result = "✅ CORRECT" if is_correct else "❌ WRONG"
+    strategy_result = "Correct" if is_correct else "Wrong"
 
     return {
         'total_return_pct': actual_return_pct,
+        'expected_return_pct': get_expected_return_pct(pred),
+        'within_confidence_interval': is_within_return_interval(pred, actual_return_pct),
         'is_correct': is_correct,
         'strategy_result': strategy_result,
         'return_24h_pct': return_24h,
@@ -208,13 +219,14 @@ def _save_performance(db: Session, prediction_id, performance: dict, label: str)
         A sync trigger dict to notify the UI on success, or None on failure.
     """
     try:
-        logger.info(f"💾 Saving {label} performance to database")
-        prediction_performance_service.save_prediction_performance(
+        logger.info(f"Saving {label} performance to database")
+        if not prediction_performance_service.save_prediction_performance(
             prediction_id, performance, db
-        )
+        ):
+            return None
         db.commit()
         tr = performance.get('total_return_pct')
-        logger.info(f"✅ Saved {label} performance: {tr:.2f}%" if tr is not None else f"✅ Saved {label} performance: N/A")
+        logger.info(f"Saved {label} performance: {tr:.2f}%" if tr is not None else f"Saved {label} performance: N/A")
         # Notify UI to refresh predictions table
         return {"prediction_id": prediction_id, "ts": datetime.now(UTC).isoformat()}
     except Exception as save_error:
@@ -237,7 +249,7 @@ def _resolve_performance(db: Session, pred: Prediction, entity: Entity | None,
     # Note: pred.outcome is a list due to backref, so we take first element if exists
     saved_outcome = pred.outcome[0] if hasattr(pred, 'outcome') and pred.outcome else None
 
-    logger.info(f"🔍 Checking saved performance for {prediction_id}")
+    logger.info(f"Checking saved performance for {prediction_id}")
     logger.info(f"   Found outcome: {saved_outcome is not None}")
     if saved_outcome:
         logger.info(f"   Actual return: {saved_outcome.actual_return}")
@@ -250,7 +262,7 @@ def _resolve_performance(db: Session, pred: Prediction, entity: Entity | None,
     if saved_outcome and saved_outcome.actual_return is not None:
         # Use saved performance data; only fetch live prices if explicitly requested
         try:
-            logger.info(f"✅ Using saved performance for modal (load_live_prices={load_performance})")
+            logger.info(f"Using saved performance for modal (load_live_prices={load_performance})")
             performance = _format_saved_performance(pred, entity, saved_outcome, load_live_prices=load_performance)
             # If we loaded live prices, save them back to the database
             if load_performance and performance:
@@ -260,14 +272,14 @@ def _resolve_performance(db: Session, pred: Prediction, entity: Entity | None,
     elif load_performance:
         # Load live performance (and save it)
         try:
-            logger.info("🔄 Loading live performance (load_performance=True)")
+            logger.info("Loading live performance (load_performance=True)")
             performance = prediction_performance_service.get_prediction_performance(pred, entity)
             if performance:
                 sync_trigger = _save_performance(db, prediction_id, performance, label="new")
         except Exception as e:
             logger.warning(f"Could not load performance: {e}")
     else:
-        logger.info("ℹ️ No saved performance and load_performance=False")
+        logger.info("No saved performance and load_performance=False")
 
     return performance, sync_trigger
 
@@ -278,28 +290,28 @@ def _load_latest_simulation(db: Session, prediction_id) -> TradingSimulation | N
         TradingSimulation.prediction_id == prediction_id
     ).order_by(desc(TradingSimulation.created_at)).limit(1))
 
-    logger.info(f"🧪 Checking simulation for {prediction_id}")
+    logger.info(f"Checking simulation for {prediction_id}")
     logger.info(f"   Found simulation: {simulation is not None}")
     return simulation
 
 
 def _build_modal_title(pred: Prediction, entity: Entity | None, entity_name: str,
-                       direction: str, direction_emoji: str) -> html.Div:
+                       direction: str) -> html.Div:
     """Build the modal title with a clickable chart button for the entity."""
     # Use entity_id (ticker) in button index, show entity_name as text
     ticker_symbol = entity.entity_id if entity else pred.entity_id
     return html.Div([
-        html.Span(f"{direction_emoji} ", style={"fontSize": "1.5rem"}),
+        html.Span(direction_icon(direction), className="me-2"),
         dbc.Button(
-            ["📊 ", entity_name],
+            icon_text("chart-candlestick", entity_name),
             id={"type": "open-chart-btn", "index": ticker_symbol},
             color="link",
             className="p-0 text-decoration-none text-primary",
-            style={"fontSize": "1.5rem", "fontWeight": "bold"},
+            style={"fontSize": "inherit", "fontWeight": "600"},
             title=f"Open {entity_name} chart",
             n_clicks=0
         ),
-        html.Span(f" - {direction.upper()} Prediction", style={"fontSize": "1.5rem"})
+        html.Span(f"{direction.upper()} prediction", className="text-muted ms-2 small")
     ], className="d-flex align-items-center")
 
 
@@ -334,17 +346,19 @@ def _build_news_section(db: Session, pred: Prediction):
 
     # Unpack results
     raw_news, processed, impact = news_data if news_data else (None, None, None)
+    article_url = public_web_link(raw_news.url) if raw_news else None
 
     return dbc.Card([
-        dbc.CardHeader(html.Div("📰 News", style={"fontWeight": "bold"}), className="py-1"),
+        dbc.CardHeader(html.Div(icon_text("newspaper", "News"), style={"fontWeight": "bold"}), className="py-1"),
         dbc.CardBody([
             html.A(
                 raw_news.title if raw_news else "Unknown",
-                href=raw_news.url if raw_news and raw_news.url else "#",
+                href=article_url,
                 target="_blank",
+                rel="noopener noreferrer",
                 className="text-primary mb-1",
                 style={"fontWeight": "500", "textDecoration": "none", "display": "block", "cursor": "pointer"}
-            ) if raw_news and raw_news.url else html.Div(
+            ) if article_url else html.Div(
                 raw_news.title if raw_news else "Unknown",
                 className="text-primary mb-1",
                 style={"fontWeight": "500"}
@@ -385,7 +399,7 @@ def _build_drivers_section(pred: Prediction) -> dbc.Card:
     """Build the key drivers card (top 5 drivers with importance bars)."""
     drivers = _ensure_list(pred.key_drivers, [])
     return dbc.Card([
-        dbc.CardHeader(html.Div("🎯 Key Drivers", style={"fontWeight": "bold"}), className="py-1"),
+        dbc.CardHeader(html.Div(icon_text("target", "Key Drivers"), style={"fontWeight": "bold"}), className="py-1"),
         dbc.CardBody([
             dbc.Table([
                 html.Thead(html.Tr([
@@ -418,14 +432,14 @@ def _build_performance_section(performance: dict | None, pred: Prediction, load_
         if load_performance:
             # Performance was requested but not available
             return dbc.Alert(
-                html.Small("⚠️ Performance data not available for this entity (may not be a tradable stock)"),
+                html.Small(icon_text("triangle-alert", "Performance data not available for this entity (may not be a tradable stock)")),
                 color="info", className="mb-2 py-2"
             )
         # Performance not yet loaded
         return dbc.Alert([
             html.Small([
-                "📊 Live performance data not loaded. ",
-                html.Strong("Click the 🔄 Refresh button above to load it.")
+                icon("info", "me-1"), "Live performance data not loaded. ",
+                html.Strong("Use the refresh button above to load it.")
             ])
         ], color="light", className="mb-2 py-2")
 
@@ -435,7 +449,7 @@ def _build_performance_section(performance: dict | None, pred: Prediction, load_
     return dbc.Row([
         dbc.Col([
             dbc.Card([
-                dbc.CardHeader(html.Div("📊 Live Performance", style={"fontWeight": "bold"}), className="py-1"),
+                dbc.CardHeader(html.Div(icon_text("chart-column", "Live Performance"), style={"fontWeight": "bold"}), className="py-1"),
                 dbc.CardBody([
                     dbc.Row([
                         dbc.Col([
@@ -449,8 +463,8 @@ def _build_performance_section(performance: dict | None, pred: Prediction, load_
                         dbc.Col([
                             dbc.Card([
                                 dbc.CardBody([
-                                    html.H5(performance['strategy_result'].split()[0], className="text-center mb-0"),
-                                    html.Small(performance['strategy_result'].split()[1] if len(performance['strategy_result'].split()) > 1 else "", className="text-center d-block")
+                                    html.H5(icon("circle-check", "text-success") if performance['is_correct'] else icon("circle-x", "text-danger"), className="text-center mb-0"),
+                                    html.Small(performance['strategy_result'], className="text-center text-muted d-block")
                                 ], className="py-1 px-2")
                             ], color="light")
                         ], width=3),
@@ -478,7 +492,7 @@ def _build_performance_section(performance: dict | None, pred: Prediction, load_
                                 html.Strong("Entry: "),
                                 html.Span(format_price(performance['prediction_price'])),
                                 html.Span(f" ({pred.timestamp.strftime('%Y-%m-%d %H:%M')})" if pred.timestamp else "", className="text-muted"),
-                                " → ",
+                                icon("arrow-right", "mx-1 text-muted"),
                                 html.Strong("Now: "),
                                 html.Span(format_price(performance['current_price']), className=f"text-{return_color}"),
                                 html.Span(f" ({performance['timestamp'].strftime('%Y-%m-%d %H:%M')})" if performance.get('timestamp') else "", className="text-muted"),
@@ -544,7 +558,7 @@ def _build_exit_strategy_section(simulation: TradingSimulation | None, performan
     return dbc.Row([
         dbc.Col([
             dbc.Card([
-                dbc.CardHeader(html.Div("🎯 Exit Strategy - Stop Loss & Take Profit", style={"fontWeight": "bold"}), className="py-1"),
+                dbc.CardHeader(html.Div(icon_text("target", "Exit Strategy - Stop Loss & Take Profit"), style={"fontWeight": "bold"}), className="py-1"),
                 dbc.CardBody([
                     # Method and Risk/Reward
                     dbc.Row([
@@ -580,7 +594,7 @@ def _build_exit_strategy_section(simulation: TradingSimulation | None, performan
                             dbc.Card([
                                 dbc.CardBody([
                                     html.Div([
-                                        html.Strong("🛑 Stop Loss", className="text-danger d-block mb-2"),
+                                        html.Strong(icon_text("octagon-x", "Stop Loss"), className="text-danger d-block mb-2"),
                                         html.Div([
                                             html.Small("Price:", className="text-muted"),
                                             html.Strong(
@@ -605,7 +619,7 @@ def _build_exit_strategy_section(simulation: TradingSimulation | None, performan
                             dbc.Card([
                                 dbc.CardBody([
                                     html.Div([
-                                        html.Strong("✅ Take Profit", className="text-success d-block mb-2"),
+                                        html.Strong(icon_text("circle-check", "Take Profit"), className="text-success d-block mb-2"),
                                         html.Div([
                                             html.Small("Price:", className="text-muted"),
                                             html.Strong(
@@ -632,7 +646,7 @@ def _build_exit_strategy_section(simulation: TradingSimulation | None, performan
                         html.Div([
                             # Take Profit level
                             html.Div([
-                                html.Span("🎯 ", style={"fontSize": "0.9rem"}),
+                                icon("target", "me-1"),
                                 html.Small(
                                     f"Take Profit: {format_price(simulation.take_profit_price)}",
                                     className="text-success"
@@ -650,7 +664,7 @@ def _build_exit_strategy_section(simulation: TradingSimulation | None, performan
                             ], value=100, color="light", className="mb-1", style={"height": "25px"}),
                             # Entry level
                             html.Div([
-                                html.Span("📍 ", style={"fontSize": "0.9rem"}),
+                                icon("map-pin", "me-1"),
                                 html.Small(
                                     f"Entry: {format_price(entry_price)}",
                                     className="text-info"
@@ -658,14 +672,14 @@ def _build_exit_strategy_section(simulation: TradingSimulation | None, performan
                             ], className="mb-1"),
                             # Stop Loss level
                             html.Div([
-                                html.Span("🛑 ", style={"fontSize": "0.9rem"}),
+                                icon("octagon-x", "me-1"),
                                 html.Small(
                                     f"Stop Loss: {format_price(simulation.stop_loss_price)}",
                                     className="text-danger"
                                 )
                             ])
                         ], style={
-                            "backgroundColor": "#2a2a2a",
+                            "backgroundColor": "var(--surface-3)",
                             "padding": "10px",
                             "borderRadius": "5px"
                         })
@@ -675,7 +689,7 @@ def _build_exit_strategy_section(simulation: TradingSimulation | None, performan
                     html.Div([
                         html.Hr(className="my-2"),
                         html.Small([
-                            html.Strong("🔄 Trailing Stop: "),
+                            html.Strong(icon_text("refresh-cw", "Trailing Stop: ")),
                             html.Span(
                                 f"{format_price(simulation.trailing_stop_price)}" if simulation.trailing_stop_price else "Not activated",
                                 className="text-warning" if simulation.trailing_stop_price else "text-muted"
@@ -744,13 +758,13 @@ def _build_simulation_section(simulation: TradingSimulation | None, portfolio_ca
     return dbc.Row([
         dbc.Col([
             dbc.Card([
-                dbc.CardHeader(html.Div("🧪 Trading Simulation - Complete Analysis", style={"fontWeight": "bold"}), className="py-1"),
+                dbc.CardHeader(html.Div(icon_text("flask-conical", "Trading Simulation - Complete Analysis"), style={"fontWeight": "bold"}), className="py-1"),
                 dbc.CardBody([
                     # Timestamp and Horizon
                     dbc.Row([
                         dbc.Col([
                             html.Small([
-                                html.Span("🕒 ", style={"fontSize": "0.9rem"}),
+                                icon("clock", "me-1"),
                                 html.Strong("Simulation Time: ", className="text-muted"),
                                 html.Span(
                                     simulation.created_at.strftime("%Y-%m-%d %H:%M:%S") if simulation.created_at else "—",
@@ -760,7 +774,7 @@ def _build_simulation_section(simulation: TradingSimulation | None, portfolio_ca
                         ], width="auto"),
                         dbc.Col([
                             html.Small([
-                                html.Span("📅 ", style={"fontSize": "0.9rem"}),
+                                icon("calendar", "me-1"),
                                 html.Strong("Horizon: ", className="text-muted"),
                                 dbc.Badge(
                                     simulation.horizon if simulation.horizon else "—",
@@ -820,7 +834,7 @@ def _build_simulation_section(simulation: TradingSimulation | None, portfolio_ca
                         dbc.Col([
                             dbc.Card([
                                 dbc.CardHeader([
-                                    html.Strong("💰 Cost Breakdown "),
+                                    html.Strong(icon_text("coins", "Cost Breakdown ")),
                                     html.Small(f"(Total: {cost_bps:.1f} bps)", className="text-muted")
                                 ], className="py-1"),
                                 dbc.CardBody([
@@ -874,7 +888,7 @@ def _build_simulation_section(simulation: TradingSimulation | None, portfolio_ca
                             dbc.Alert([
                                 html.Div([
                                     html.Strong(
-                                        "⭐ Ultra-Penny Stock Handling: " if is_ultra_penny else "💎 Penny Stock Handling: ",
+                                        icon_text("gem", "Ultra-Penny Stock Handling: " if is_ultra_penny else "Penny Stock Handling: "),
                                         className="text-info"
                                     ),
                                     html.Span(f"Price ${penny_stock_info.get('price', 0):.6f} - " if is_ultra_penny else f"Price ${penny_stock_info.get('price', 0):.4f} - ", className="text-muted"),
@@ -897,7 +911,7 @@ def _build_simulation_section(simulation: TradingSimulation | None, portfolio_ca
                         dbc.Col([
                             dbc.Card([
                                 dbc.CardHeader([
-                                    html.Strong("⚠️ Risk Components "),
+                                    html.Strong(icon_text("triangle-alert", "Risk Components ")),
                                     html.Small(f"(Weighted Score: {risk_score:.2f})" if risk_score is not None else "(Weighted Score: N/A)", className=f"text-{risk_color}")
                                 ], className="py-1"),
                                 dbc.CardBody([
@@ -951,7 +965,7 @@ def _build_simulation_section(simulation: TradingSimulation | None, portfolio_ca
                         dbc.Col([
                             dbc.Card([
                                 dbc.CardHeader([
-                                    html.Strong("📍 Position & Investment Recommendation"),
+                                    html.Strong(icon_text("map-pin", "Position & Investment Recommendation")),
                                     html.Small(f" (Portfolio: {currency_symbol}{portfolio_capital:,.0f})", className="text-muted ms-2")
                                 ], className="py-1"),
                                 dbc.CardBody([
@@ -972,7 +986,7 @@ def _build_simulation_section(simulation: TradingSimulation | None, portfolio_ca
                                         ], width=3),
                                         dbc.Col([
                                             html.Small("Constraints:", className="text-muted"),
-                                            html.Strong(" ✅ Pass" if not constraints.get('blocked_by', []) else f" ⚠️ {len(constraints.get('blocked_by', []))} violations",
+                                            html.Strong(icon_text("circle-check", "Pass") if not constraints.get('blocked_by', []) else icon_text("triangle-alert", f"{len(constraints.get('blocked_by', []))} violations"),
                                                        className="text-success" if not constraints.get('blocked_by', []) else "text-warning")
                                         ], width=3)
                                     ], className="mb-2"),
@@ -982,7 +996,7 @@ def _build_simulation_section(simulation: TradingSimulation | None, portfolio_ca
                                             dbc.Alert([
                                                 html.Div([
                                                     html.H5([
-                                                        html.Span("💰 Recommended Investment: ", className="text-muted"),
+                                                        html.Span(icon_text("coins", "Recommended Investment: "), className="text-muted"),
                                                         html.Strong(f"{currency_symbol}{recommended_investment:,.0f}", className="text-success")
                                                     ], className="mb-2"),
                                                     html.Small([
@@ -1002,13 +1016,13 @@ def _build_simulation_section(simulation: TradingSimulation | None, portfolio_ca
     ], className="mb-2")
 
 
-def _build_overview_row(pred: Prediction, direction: str, direction_emoji: str, expected: dict) -> dbc.Row:
+def _build_overview_row(pred: Prediction, direction: str) -> dbc.Row:
     """Build the overview row: direction, confidence, expected return, horizon."""
     return dbc.Row([
         dbc.Col([
             dbc.Card([
                 dbc.CardBody([
-                    html.H5(f"{direction_emoji} {direction.upper()}", className="text-center mb-0"),
+                    html.H5([direction_icon(direction), f" {direction.upper()}"], className="text-center mb-0"),
                     html.Small("Direction", className="text-center text-muted d-block")
                 ], className="py-1 px-2")
             ])
@@ -1024,7 +1038,7 @@ def _build_overview_row(pred: Prediction, direction: str, direction_emoji: str, 
         dbc.Col([
             dbc.Card([
                 dbc.CardBody([
-                    html.H5(f"{expected.get('mean', 0):.2%}", className="text-center mb-0"),
+                    html.H5(f"{get_expected_return_pct(pred):.2f}%", className="text-center mb-0"),
                     html.Small("Expected Return", className="text-center text-muted d-block")
                 ], className="py-1 px-2")
             ])
@@ -1045,25 +1059,25 @@ def _build_direction_probabilities_section(probs: dict) -> dbc.Row:
     return dbc.Row([
         dbc.Col([
             dbc.Card([
-                dbc.CardHeader(html.Div("📊 Direction Probabilities", style={"fontWeight": "bold"}), className="py-1"),
+                dbc.CardHeader(html.Div(icon_text("chart-column", "Direction Probabilities"), style={"fontWeight": "bold"}), className="py-1"),
                 dbc.CardBody([
                     dbc.Row([
                         dbc.Col([
-                            html.Small("🔼 UP", className="mb-1 d-block"),
+                            html.Small([direction_icon("up"), " Up"], className="mb-1 d-block"),
                             dbc.Progress(value=probs.get('up', 0) * 100,
                                        color="success", className="mb-2",
                                        style={"height": "18px"},
                                        label=f"{probs.get('up', 0):.1%}")
                         ], width=12),
                         dbc.Col([
-                            html.Small("➡️ FLAT", className="mb-1 d-block"),
+                            html.Small([direction_icon("flat"), " Flat"], className="mb-1 d-block"),
                             dbc.Progress(value=probs.get('flat', 0) * 100,
                                        color="warning", className="mb-2",
                                        style={"height": "18px"},
                                        label=f"{probs.get('flat', 0):.1%}")
                         ], width=12),
                         dbc.Col([
-                            html.Small("🔽 DOWN", className="mb-1 d-block"),
+                            html.Small([direction_icon("down"), " Down"], className="mb-1 d-block"),
                             dbc.Progress(value=probs.get('down', 0) * 100,
                                        color="danger", className="mb-2",
                                        style={"height": "18px"},
@@ -1081,7 +1095,7 @@ def _build_model_info_section(pred: Prediction) -> dbc.Row:
     return dbc.Row([
         dbc.Col([
             dbc.Card([
-                dbc.CardHeader(html.Div("🤖 Model Info", style={"fontWeight": "bold"}), className="py-1"),
+                dbc.CardHeader(html.Div(icon_text("bot", "Model Info"), style={"fontWeight": "bold"}), className="py-1"),
                 dbc.CardBody([
                     html.Small([
                         html.Strong("Version: "),
@@ -1133,14 +1147,13 @@ def get_prediction_details(engine, prediction_id, load_performance=False, portfo
             # Get predicted direction
             probs = _ensure_dict(pred.direction_probabilities, {})
             direction = max(probs, key=probs.get) if probs else "unknown"
-            direction_emoji = {"up": "🔼", "down": "🔽", "flat": "➡️"}.get(direction, "❓")
 
             simulation = _load_latest_simulation(db, prediction_id)
             performance, sync_trigger = _resolve_performance(db, pred, entity, prediction_id, load_performance)
 
-            expected = _ensure_dict(pred.expected_return, {})
+            _ensure_dict(pred.expected_return, {})
 
-            title = _build_modal_title(pred, entity, entity_name, direction, direction_emoji)
+            title = _build_modal_title(pred, entity, entity_name, direction)
             body = dbc.Container([
                 # Live Performance Section
                 _build_performance_section(performance, pred, load_performance),
@@ -1152,7 +1165,7 @@ def get_prediction_details(engine, prediction_id, load_performance=False, portfo
                 _build_simulation_section(simulation, portfolio_capital, currency, risk_adjustment),
 
                 # Overview
-                _build_overview_row(pred, direction, direction_emoji, expected),
+                _build_overview_row(pred, direction),
 
                 # Direction Probabilities
                 _build_direction_probabilities_section(probs),
@@ -1183,10 +1196,10 @@ def create_prediction_modal():
         dbc.ModalHeader([
             dbc.ModalTitle(id="prediction-modal-title"),
             html.Div([
-                dbc.Button("🔄", id="refresh-prediction-detail",
+                dbc.Button(icon("refresh-cw"), id="refresh-prediction-detail",
                           size="sm", color="light", outline=True,
                           className="me-2", title="Refresh live data"),
-                dbc.Button("📄", id="export-prediction-a4-png",
+                dbc.Button(icon("image-down"), id="export-prediction-a4-png",
                           size="sm", color="primary", outline=True,
                           title="Export as DIN A4 PNG", n_clicks=0)
             ], className="d-flex")

@@ -9,6 +9,8 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from src.gui.utils.callbacks import safe_callback
+from src.gui.utils.icons import icon_text, strip_emoji
+from src.gui.utils.ticks import tab_tick
 from src.models.analysis import (
     FactVerification,
     ImpactScore,
@@ -50,7 +52,7 @@ def create_layout():
         dbc.Row([
             dbc.Col([
                 dbc.Card([
-                    dbc.CardHeader(html.H5("🤖 Agent Pipeline Status")),
+                    dbc.CardHeader(html.H5(icon_text("bot", "Agent Pipeline Status"))),
                     dbc.CardBody(html.Div(id="agent-status"))
                 ])
             ], width=12)
@@ -60,13 +62,13 @@ def create_layout():
         dbc.Row([
             dbc.Col([
                 dbc.Card([
-                    dbc.CardHeader(html.H5("📊 Database Statistics")),
+                    dbc.CardHeader(html.H5(icon_text("chart-column", "Database Statistics"))),
                     dbc.CardBody(html.Div(id="db-statistics"))
                 ])
             ], width=6),
             dbc.Col([
                 dbc.Card([
-                    dbc.CardHeader(html.H5("⚡ Processing Pipeline")),
+                    dbc.CardHeader(html.H5(icon_text("zap", "Processing Pipeline"))),
                     dbc.CardBody(html.Div(id="pipeline-stats"))
                 ])
             ], width=6)
@@ -78,7 +80,7 @@ def create_layout():
                 dbc.Card([
                     dbc.CardHeader([
                         dbc.Row([
-                            dbc.Col(html.H5("🖥️ Server Logs", className="mb-0"), width="auto"),
+                            dbc.Col(html.H5(icon_text("server", "Server Logs"), className="mb-0"), width="auto"),
                             dbc.Col([
                                 dbc.Switch(
                                     id="logs-live-toggle",
@@ -88,18 +90,18 @@ def create_layout():
                                 )
                             ], width="auto", className="d-flex align-items-center"),
                             dbc.Col(
-                                dbc.Button("↻ Refresh", id="logs-refresh-btn",
-                                           size="sm", color="outline-secondary"),
+                                dbc.Button(icon_text("refresh-cw", "Refresh"), id="logs-refresh-btn",
+                                           size="sm", color="secondary", outline=True),
                                 width="auto", className="ms-auto"
                             ),
                             dbc.Col(
-                                dbc.Button("⬇ Export", id="logs-export-btn",
-                                           size="sm", color="outline-info"),
+                                dbc.Button(icon_text("download", "Export"), id="logs-export-btn",
+                                           size="sm", color="info", outline=True),
                                 width="auto"
                             ),
                             dbc.Col(
-                                dbc.Button("🗑 Clear", id="logs-clear-btn",
-                                           size="sm", color="outline-danger"),
+                                dbc.Button(icon_text("trash-2", "Clear"), id="logs-clear-btn",
+                                           size="sm", color="danger", outline=True),
                                 width="auto"
                             ),
                         ], align="center", className="g-2")
@@ -219,7 +221,7 @@ def _render_log_table(rows: list) -> html.Div:
                 detail_section = html.Pre(
                     pretty,
                     className="text-muted small mt-1 mb-0 p-1",
-                    style={"background": "#111", "borderRadius": "4px",
+                    style={"background": "var(--surface-2)", "borderRadius": "4px",
                            "fontSize": "0.72rem", "whiteSpace": "pre-wrap",
                            "maxHeight": "120px", "overflowY": "auto"},
                 )
@@ -237,7 +239,7 @@ def _render_log_table(rows: list) -> html.Div:
             html.Td([
                 html.Span(f"{r['component']} · ", className="text-muted small")
                 if r["component"] else html.Span(),
-                html.Span(r["message"]),
+                html.Span(strip_emoji(r["message"])),
                 detail_section,
             ], style={"wordBreak": "break-word"}),
         ], className=f"table-{'danger' if r['level']=='ERROR' else 'warning' if r['level']=='WARNING' else ''}"))
@@ -251,32 +253,31 @@ def _render_log_table(rows: list) -> html.Div:
 
 def get_agent_status():
     agents = [
-        ("1",    "Data Ingestion",            "✅ Operational", "success"),
-        ("1.5",  "Data Quality",              "✅ Operational", "success"),
-        ("2",    "Content Understanding",     "✅ Operational", "success"),
-        ("2.5",  "Fact Verification",         "✅ Operational", "success"),
-        ("3",    "Entity Mapping",            "✅ Operational", "success"),
-        ("4",    "Impact Scoring",            "✅ Operational", "success"),
-        ("4.5",  "Surprise Quantification",   "✅ Operational", "success"),
-        ("5",    "Market Regime Detection",   "✅ Operational", "success"),
-        ("5.5",  "Signal Decay",              "✅ Operational", "success"),
-        ("5.6",  "Correlation Analysis",      "✅ Operational", "success"),
-        ("6",    "Predictions",               "✅ Operational", "success"),
-        ("6.5",  "Confidence Calibration",    "✅ Operational", "success"),
-        ("7",    "Meta-Strategy",             "✅ Operational", "success"),
-        ("7.5",  "Scenario Generation",       "✅ Operational", "success"),
-        ("12.5", "Model Performance Monitor", "✅ Operational", "success"),
-        ("13",   "A/B Testing Framework",     "✅ Operational", "success"),
+        ("1",    "Data Ingestion"),
+        ("1.5",  "Data Quality"),
+        ("2",    "Content Understanding"),
+        ("2.5",  "Fact Verification"),
+        ("3",    "Entity Mapping"),
+        ("4",    "Impact Scoring"),
+        ("4.5",  "Surprise Quantification"),
+        ("5",    "Market Regime Detection"),
+        ("5.5",  "Signal Decay"),
+        ("5.6",  "Correlation Analysis"),
+        ("6",    "Predictions"),
+        ("6.5",  "Confidence Calibration"),
+        ("7",    "Meta-Strategy"),
+        ("7.5",  "Scenario Generation"),
+        ("12.5", "Model Performance Monitor"),
+        ("13",   "A/B Testing Framework"),
     ]
-    rows = [html.Tr([
-        html.Td(f"Agent {aid}", className="text-primary"),
-        html.Td(name),
-        html.Td(status, className=f"text-{color}"),
-    ]) for aid, name, status, color in agents]
-    return dbc.Table([
-        html.Thead(html.Tr([html.Th("Agent"), html.Th("Name"), html.Th("Status")])),
-        html.Tbody(rows),
-    ], bordered=True, hover=True, className="table-dark")
+    return html.Div([
+        html.Div([
+            html.Span(className="status-dot", title="Operational"),
+            html.Span(name, className="agent-name"),
+            html.Span(aid, className="agent-id"),
+        ], className="agent-chip")
+        for aid, name in agents
+    ], className="agent-grid")
 
 
 @cached_query(key_prefix="system:table_counts", ttl=DB_STATS_TTL)
@@ -289,16 +290,16 @@ def _table_counts(engine) -> dict:
     """
     with Session(engine) as db:
         return {
-            "📰 Raw News":           db.scalar(select(func.count(RawNews.news_id))) or 0,
-            "✅ Quality Scores":     db.scalar(select(func.count(DataQualityScore.news_id))) or 0,
-            "🧠 Processed News":     db.scalar(select(func.count(ProcessedNews.news_id))) or 0,
-            "🏢 Entities":           db.scalar(select(func.count(Entity.entity_id))) or 0,
-            "⚡ Impact Scores":      db.scalar(select(func.count(ImpactScore.score_id))) or 0,
-            "🎯 Surprise Scores":    db.scalar(select(func.count(SurpriseScore.surprise_id))) or 0,
-            "🔍 Fact Verifications": db.scalar(select(func.count(FactVerification.verification_id))) or 0,
-            "🌡️ Market Regimes":     db.scalar(select(func.count(MarketRegime.regime_id))) or 0,
-            "📉 Signal Decay":       db.scalar(select(func.count(SignalDecayModel.news_id))) or 0,
-            "🔮 Predictions":        db.scalar(select(func.count(Prediction.prediction_id))) or 0,
+            "Raw News":           db.scalar(select(func.count(RawNews.news_id))) or 0,
+            "Quality Scores":     db.scalar(select(func.count(DataQualityScore.news_id))) or 0,
+            "Processed News":     db.scalar(select(func.count(ProcessedNews.news_id))) or 0,
+            "Entities":           db.scalar(select(func.count(Entity.entity_id))) or 0,
+            "Impact Scores":      db.scalar(select(func.count(ImpactScore.score_id))) or 0,
+            "Surprise Scores":    db.scalar(select(func.count(SurpriseScore.surprise_id))) or 0,
+            "Fact Verifications": db.scalar(select(func.count(FactVerification.verification_id))) or 0,
+            "Market Regimes":     db.scalar(select(func.count(MarketRegime.regime_id))) or 0,
+            "Signal Decay":       db.scalar(select(func.count(SignalDecayModel.news_id))) or 0,
+            "Predictions":        db.scalar(select(func.count(Prediction.prediction_id))) or 0,
         }
 
 
@@ -306,15 +307,12 @@ def get_db_statistics(engine):
     try:
         stats = _table_counts(engine)
         return html.Div([
-            html.Div([
-                html.Strong(f"{k}: "),
-                html.Span(f"{v:,}", className="text-primary ms-2")
-            ], className="mb-2")
+            html.Div([html.Span(k), html.Strong(f"{v:,}")], className="kv-row")
             for k, v in stats.items()
-        ])
+        ], className="kv-grid")
     except Exception:
         return html.Div([
-            html.P("⚠️ Unable to load statistics", className="text-warning mb-2"),
+            html.P(icon_text("triangle-alert", "Unable to load statistics"), className="text-warning mb-2"),
             html.Small("Run the pipeline to generate data.", className="text-muted")
         ])
 
@@ -345,7 +343,7 @@ def get_pipeline_stats(engine):
         ])
     except Exception:
         return html.Div([
-            html.P("⚠️ Unable to load pipeline stats", className="text-warning mb-2"),
+            html.P(icon_text("triangle-alert", "Unable to load pipeline stats"), className="text-warning mb-2"),
             html.Small("Database may be empty.", className="text-muted"),
         ])
 
@@ -355,18 +353,18 @@ def register_callbacks(app):
 
     # ── existing callbacks ────────────────────────────────────────────────────
     @app.callback(Output("agent-status", "children"),
-                  Input("interval-component", "n_intervals"))
+                  tab_tick("system"))
     def _agent_status(n):
         return get_agent_status()
 
     @app.callback(Output("db-statistics", "children"),
-                  Input("interval-component", "n_intervals"))
+                  tab_tick("system"))
     @safe_callback(default_return=html.Div("Unable to load statistics", className="text-warning"))
     def _db_stats(n):
         return get_db_statistics(_engine)
 
     @app.callback(Output("pipeline-stats", "children"),
-                  Input("interval-component", "n_intervals"))
+                  tab_tick("system"))
     @safe_callback(default_return=html.Div("Unable to load pipeline statistics", className="text-warning"))
     def _pipeline_stats(n):
         return get_pipeline_stats(_engine)

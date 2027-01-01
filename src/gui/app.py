@@ -4,13 +4,13 @@ Multi-tab dashboard for monitoring news, predictions, and system health
 """
 
 import logging
-import os
 
 import dash
 import dash_bootstrap_components as dbc
 from dash import dcc, html
 
 from src.config.settings import VERSION
+from src.gui.access import dashboard_bind_host, protect_dashboard
 from src.gui.callbacks import register_charts_callbacks, register_common_callbacks
 from src.gui.components import create_navbar
 from src.gui.helpers.prediction_details_popup import create_prediction_modal
@@ -27,6 +27,7 @@ from src.gui.tabs import (
     testing,
 )
 from src.gui.tabs import settings as settings_tab
+from src.gui.utils.ticks import register_tick_callback, tick_stores
 from src.utils.warning_filters import silence_third_party_warnings
 
 silence_third_party_warnings()
@@ -39,10 +40,10 @@ except Exception as e:
     # Only the type: the message of a connection error can carry the DB URL.
     logging.getLogger(__name__).warning("DB log handler not attached (%s)", type(e).__name__)
 
-# Initialize Dash app with Bootstrap dark theme
+# Plain Bootstrap in dark mode; the look comes from assets/theme_dark.css
 app = dash.Dash(
     __name__,
-    external_stylesheets=[dbc.themes.CYBORG],
+    external_stylesheets=[dbc.themes.BOOTSTRAP],
     suppress_callback_exceptions=True,
     assets_ignore="react_suppress\\.js|chart_splitters\\.js|export_a4\\.js",
     # Improve asset loading reliability
@@ -51,14 +52,16 @@ app = dash.Dash(
 )
 
 app.title = f"ANPS-TradeMeUp v{VERSION} - AI Trading Intelligence"
+protect_dashboard(app.server)
 
 # Custom dark theme CSS for dropdowns, date pickers and news cards
 app.index_string = '''
 <!DOCTYPE html>
-<html>
+<html lang="en" data-bs-theme="dark">
     <head>
         <script src="/assets/react_suppress.js"></script>
         {%metas%}
+        <meta name="color-scheme" content="dark">
         <title>{%title%}</title>
         <link rel="icon" type="image/png" href="/assets/ANPS-LOGO.png">
         <link rel="shortcut icon" type="image/png" href="/assets/ANPS-LOGO.png">
@@ -82,45 +85,62 @@ app.index_string = '''
 # MAIN LAYOUT
 # ============================================================================
 
-app.layout = html.Div([
-    dcc.Location(id="url", refresh=False),
-    dcc.Interval(id="url-tab-startup", interval=400, n_intervals=0, max_intervals=1),  # once after 400ms for hash-ready
-    dcc.Interval(id="interval-component", interval=5*1000, n_intervals=0),  # 5 seconds for live updates
-    dcc.Store(id="continuous-pipeline-state", data={"running": False, "pid": None}),
-    dcc.Store(id="delete-action-store", data={"action": None, "params": None}),
-    dcc.Store(id="rss-fetch-status-store", data=None),
-    dcc.Store(id="portfolio-capital-store", storage_type="local", data={"capital": 100000, "currency": "USD", "risk_adjustment": 0.3}),
+def _nav_tab(module, label: str, tab_id: str, icon_name: str, group: str = "") -> dbc.Tab:
+    """One page in the sidebar; ``group`` opens a new, titled section."""
+    return dbc.Tab(
+        module.create_layout(), label=label, tab_id=tab_id,
+        tab_class_name=f"nav-icon icon-{icon_name}" + (f" nav-group nav-group-{group}" if group else ""),
+    )
 
-    # Shared stores for prediction modal (used by multiple tabs)
-    dcc.Store(id="prediction-detail-cache", data={}),
-    dcc.Store(id="current-prediction-id", data=None),
-    dcc.Store(id="refresh-loading-state", data={}),
-    dcc.Store(id="simulation-sync-trigger", data={}),
 
-    html.Button(id='refresh-all-panels', style={'display': 'none'}),
+def serve_layout() -> html.Div:
+    """Build the page per request: default date ranges end today, not at server start."""
+    return html.Div([
+        dcc.Location(id="url", refresh=False),
+        dcc.Interval(id="url-tab-startup", interval=400, n_intervals=0, max_intervals=1),  # once after 400ms for hash-ready
+        dcc.Interval(id="interval-component", interval=5*1000, n_intervals=0),  # 5 seconds for live updates
+        *tick_stores(),  # per-tab refresh, so hidden tabs do not query the database
+        dcc.Store(id="continuous-pipeline-state", data={"running": False, "pid": None}),
+        dcc.Store(id="delete-action-store", data={"action": None, "params": None}),
+        dcc.Store(id="rss-fetch-status-store", data=None),
+        dcc.Store(id="portfolio-capital-store", storage_type="local", data={"capital": 100000, "currency": "USD", "risk_adjustment": 0.3}),
 
-    # Shared prediction details modal (used by dashboard, predictions, simulations tabs)
-    create_prediction_modal(),
+        # Shared stores for prediction modal (used by multiple tabs)
+        dcc.Store(id="prediction-detail-cache", data={}),
+        dcc.Store(id="current-prediction-id", data=None),
+        dcc.Store(id="refresh-loading-state", data={}),
+        dcc.Store(id="simulation-sync-trigger", data={}),
 
-    create_navbar(),
-    dbc.Container([
-        dbc.Tabs([
-            dbc.Tab(dashboard.create_layout(), label="🏠 Dashboard", tab_id="dashboard", className="text-light"),
-            dbc.Tab(news.create_layout(), label="📰 News Feed", tab_id="news", className="text-light"),
-            dbc.Tab(predictions.create_layout(), label="🎯 Predictions", tab_id="predictions", className="text-light"),
-            dbc.Tab(simulations.create_layout(), label="🧪 Simulations", tab_id="simulations", className="text-light"),
-            dbc.Tab(statistics.create_layout(), label="📊 Statistics", tab_id="statistics", className="text-light"),
-            dbc.Tab(charts.create_layout(), label="📈 Live Charts", tab_id="charts", className="text-light"),
-            dbc.Tab(control.create_layout(), label="🎮 Agent Control", tab_id="control", className="text-light"),
-            dbc.Tab(testing.create_layout(), label="🧪 Testing", tab_id="testing", className="text-light"),
-            dbc.Tab(system.create_layout(), label="🔧 System Health", tab_id="system", className="text-light"),
-            dbc.Tab(databases.create_layout(), label="🗄️ Databases", tab_id="databases", className="text-light"),
-            dbc.Tab(settings_tab.create_layout(), label="⚙️ Settings", tab_id="settings", className="text-light")
-        ], id="tabs", active_tab="dashboard", persistence=False)
-    ], fluid=True)
-], className="bg-dark text-light min-vh-100")
+        html.Button(id='refresh-all-panels', style={'display': 'none'}),
+
+        # Shared prediction details modal (used by dashboard, predictions, simulations tabs)
+        create_prediction_modal(),
+
+        create_navbar(),
+        html.Div(
+            dbc.Tabs([
+                # "nav-group" starts a group; its heading comes from theme_dark.css
+                _nav_tab(dashboard, "Dashboard", "dashboard", "layout-dashboard", group="overview"),
+                _nav_tab(news, "News Feed", "news", "newspaper"),
+                _nav_tab(predictions, "Predictions", "predictions", "target", group="analysis"),
+                _nav_tab(simulations, "Simulations", "simulations", "flask-conical"),
+                _nav_tab(statistics, "Statistics", "statistics", "chart-column"),
+                _nav_tab(charts, "Live Charts", "charts", "chart-candlestick"),
+                _nav_tab(control, "Agent Control", "control", "sliders-horizontal", group="operations"),
+                _nav_tab(testing, "Testing", "testing", "shield-check"),
+                _nav_tab(system, "System Health", "system", "activity"),
+                _nav_tab(databases, "Databases", "databases", "database"),
+                _nav_tab(settings_tab, "Settings", "settings", "settings"),
+            ], id="tabs", active_tab="dashboard", persistence=False),
+            className="app-shell",
+        ),
+    ], className="app-root")
+
+
+app.layout = serve_layout
 
 register_common_callbacks(app)
+register_tick_callback(app)
 register_charts_callbacks(app)
 dashboard.register_callbacks(app)
 news.register_callbacks(app)
@@ -134,12 +154,8 @@ settings_tab.register_callbacks(app)
 databases.register_callbacks(app)
 
 if __name__ == "__main__":
-    # Defaults match scripts/runtime/run_dashboard.py: loopback only and debug
-    # off, so a direct `python src/gui/app.py` never exposes the dashboard (which
-    # has no authentication) or the debug console to the network by accident.
-    debug_mode = os.getenv("DASH_DEBUG", "").lower() in {"1", "true", "yes"}
-    host = os.getenv("DASH_HOST", "127.0.0.1")
+    host = dashboard_bind_host()
 
-    print(f"🚀 Starting ANPS-TradeMeUp Dashboard v{VERSION}...")
-    print(f"📊 Dashboard will be available at: http://{host}:8050")
-    app.run(debug=debug_mode, host=host, port=8050)
+    print(f"Starting ANPS-TradeMeUp Dashboard v{VERSION}...")
+    print(f"Dashboard will be available at: http://{host}:8050")
+    app.run(debug=False, use_debugger=False, host=host, port=8050)

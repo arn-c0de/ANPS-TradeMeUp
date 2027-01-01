@@ -32,6 +32,30 @@ def _parse_date_range(date_range):
     return _coerce_datetime(date_range[0], is_end=False), _coerce_datetime(date_range[1], is_end=True)
 
 
+_QUICK_FILTER_DAYS = {"7d": 7, "30d": 30, "90d": 90, "1y": 365}
+
+
+def _filter_after_date_change(start_date, end_date, active_filter):
+    """Quick filter that still applies to the picked dates, or None.
+
+    The quick buttons set the date picker themselves. Any other dates were
+    chosen by hand and must not be overruled by the last button.
+    """
+    if not active_filter:
+        return None
+    now = datetime.now()
+    if active_filter == "all":
+        expected = (None, None)
+    else:
+        if active_filter in _QUICK_FILTER_DAYS:
+            span = timedelta(days=_QUICK_FILTER_DAYS[active_filter])
+        else:
+            span = timedelta(hours=int(active_filter.removeprefix("custom-").rstrip("h")))
+        expected = ((now - span).date().isoformat(), now.date().isoformat())
+    picked = tuple(str(value)[:10] if value else None for value in (start_date, end_date))
+    return active_filter if picked == expected else None
+
+
 def _resolve_stats_date_range(start_date, end_date, active_filter):
     """Resolve (start, end) from quick-select active_filter or explicit start/end dates."""
     if active_filter and active_filter != "all":

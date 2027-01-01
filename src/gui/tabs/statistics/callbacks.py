@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from src.gui.utils.callbacks import safe_callback
+from src.gui.utils.ticks import tab_tick
 from src.gui.utils.triggers import parse_component_id
 from src.models.database import engine as _engine
 from src.models.predictions import Prediction
@@ -34,7 +35,7 @@ from .data import (
     get_top_negative_entities,
     get_top_positive_entities,
 )
-from .utils import _resolve_stats_date_range
+from .utils import _filter_after_date_change, _resolve_stats_date_range
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +73,7 @@ def register_callbacks(app):
 
     @app.callback(
         Output("statistics-metrics", "children"),
-        [Input("interval-component", "n_intervals"),
+        [tab_tick("statistics"),
          Input("stats-date-range", "start_date"),
          Input("stats-date-range", "end_date"),
          Input("stats-granularity", "value"),
@@ -132,6 +133,17 @@ def register_callbacks(app):
         raise PreventUpdate
 
     @app.callback(
+        Output("active-filter-store", "data", allow_duplicate=True),
+        [Input("stats-date-range", "start_date"),
+         Input("stats-date-range", "end_date")],
+        State("active-filter-store", "data"),
+        prevent_initial_call=True
+    )
+    def clear_quick_filter_on_manual_dates(start_date, end_date, active_filter):
+        kept = _filter_after_date_change(start_date, end_date, active_filter)
+        return dash.no_update if kept == active_filter else kept
+
+    @app.callback(
         [Output("quick-1h", "outline"),
          Output("quick-12h", "outline"),
          Output("quick-24h", "outline"),
@@ -165,7 +177,7 @@ def register_callbacks(app):
     @app.callback(
         [Output("event-distribution-chart", "figure"),
          Output("quality-distribution-chart", "figure")],
-        [Input("interval-component", "n_intervals"),
+        [tab_tick("statistics"),
          Input("stats-date-range", "start_date"),
          Input("stats-date-range", "end_date"),
          Input("active-filter-store", "data")]
@@ -180,7 +192,7 @@ def register_callbacks(app):
 
     @app.callback(
         Output("sentiment-distribution-chart", "figure"),
-        [Input("interval-component", "n_intervals"),
+        [tab_tick("statistics"),
          Input("stats-date-range", "start_date"),
          Input("stats-date-range", "end_date"),
          Input("active-filter-store", "data")]
@@ -191,7 +203,7 @@ def register_callbacks(app):
 
     @app.callback(
         Output("impact-distribution-chart", "figure"),
-        [Input("interval-component", "n_intervals"),
+        [tab_tick("statistics"),
          Input("stats-date-range", "start_date"),
          Input("stats-date-range", "end_date"),
          Input("active-filter-store", "data")]
@@ -202,7 +214,7 @@ def register_callbacks(app):
 
     @app.callback(
         Output("top-entities-list", "children"),
-        [Input("interval-component", "n_intervals"),
+        [tab_tick("statistics"),
          Input("stats-date-range", "start_date"),
          Input("stats-date-range", "end_date"),
          Input("active-filter-store", "data")]
@@ -213,7 +225,7 @@ def register_callbacks(app):
 
     @app.callback(
         Output("news-volume-chart", "figure"),
-        [Input("interval-component", "n_intervals"),
+        [tab_tick("statistics"),
          Input("stats-date-range", "start_date"),
          Input("stats-date-range", "end_date"),
          Input("active-filter-store", "data")]
@@ -224,7 +236,7 @@ def register_callbacks(app):
 
     @app.callback(
         Output("entity-sentiment-chart", "figure"),
-        [Input("interval-component", "n_intervals"),
+        [tab_tick("statistics"),
          Input("stats-date-range", "start_date"),
          Input("stats-date-range", "end_date"),
          Input("active-filter-store", "data"),
@@ -237,7 +249,7 @@ def register_callbacks(app):
     @app.callback(
         [Output("top-positive-entities", "children"),
          Output("positive-entities-limit", "data")],
-        [Input("interval-component", "n_intervals"),
+        [tab_tick("statistics"),
          Input("stats-date-range", "start_date"),
          Input("stats-date-range", "end_date"),
          Input("active-filter-store", "data"),
@@ -254,7 +266,7 @@ def register_callbacks(app):
     @app.callback(
         [Output("top-negative-entities", "children"),
          Output("negative-entities-limit", "data")],
-        [Input("interval-component", "n_intervals"),
+        [tab_tick("statistics"),
          Input("stats-date-range", "start_date"),
          Input("stats-date-range", "end_date"),
          Input("active-filter-store", "data"),
@@ -271,7 +283,7 @@ def register_callbacks(app):
     @app.callback(
         [Output("entity-details-table", "children"),
          Output("entity-table-sort-store", "data")],
-        [Input("interval-component", "n_intervals"),
+        [tab_tick("statistics"),
          Input("stats-date-range", "start_date"),
          Input("stats-date-range", "end_date"),
          Input("active-filter-store", "data"),
@@ -328,9 +340,9 @@ def register_callbacks(app):
         if "close-entity-modal" in trigger_id:
             return False, None
         if "entity-detail-btn" in trigger_id and detail_clicks and any(c for c in detail_clicks if c):
-            for i, click_count in enumerate(detail_clicks):
-                if click_count and click_count > 0:
-                    return True, {"entity_name": button_ids[i]["index"]}
+            # Earlier clicks stay counted, so only the trigger names the button
+            if callback_context.triggered[0]["value"]:
+                return True, {"entity_name": parse_component_id(trigger_id)["index"]}
         return dash.no_update, dash.no_update
 
     @app.callback(
@@ -348,7 +360,7 @@ def register_callbacks(app):
 
     @app.callback(
         Output("index-trends-display", "children"),
-        Input("interval-component", "n_intervals")
+        tab_tick("statistics")
     )
     def update_index_trends(n_intervals):
         return get_index_trends(_engine)
@@ -397,18 +409,13 @@ def register_callbacks(app):
         news_id = parse_component_id(ctx.triggered[0]["prop_id"])["index"]
         try:
             with Session(_engine) as db:
-                predictions = db.scalars(select(Prediction)).all()
-                matching_prediction = None
-                for pred in predictions:
-                    if hasattr(pred, "related_news_ids") and pred.related_news_ids:
-                        try:
-                            news_ids = pred.related_news_ids if isinstance(pred.related_news_ids, list) else []
-                            news_ids_str = [str(nid) for nid in news_ids]
-                            if str(news_id) in news_ids_str:
-                                matching_prediction = pred
-                                break
-                        except (TypeError, ValueError):
-                            continue
+                # JSONB containment, served by idx_predictions_related_news_gin
+                matching_prediction = db.scalar(
+                    select(Prediction)
+                    .where(Prediction.related_news_ids.contains([str(news_id)]))
+                    .order_by(Prediction.created_at)
+                    .limit(1)
+                )
                 if not matching_prediction:
                     return dash.no_update, dash.no_update, dash.no_update, dash.no_update, True
                 prediction_id = str(matching_prediction.prediction_id)

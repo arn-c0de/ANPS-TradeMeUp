@@ -238,26 +238,19 @@ def register_charts_core(app):
         State("chart-overlays-store", "data"),
     )
     def sync_chart_overlays(tabs_data, overlays_data):
-        if not overlays_data or not overlays_data.get("tabs"):
-            logger.info("Loading overlays from database...")
-            overlays = load_overlays_from_db()
-            if overlays and overlays.get("tabs"):
-                logger.info("Loaded %d overlay groups from DB", len(overlays["tabs"]))
-                tabs = tabs_data.get("tabs", []) if isinstance(tabs_data, dict) else []
-                mapped = {"tabs": {}}
-                for tab in tabs:
-                    tid, sym, tf = tab.get("id"), tab.get("symbol"), tab.get("timeframe")
-                    k = f"{sym}_{tf}"
-                    if k in overlays["tabs"]:
-                        mapped["tabs"][tid] = overlays["tabs"][k]
-                overlays = mapped
-            else:
-                overlays = {"tabs": {}}
-        else:
-            overlays = normalize_overlay_store(copy.deepcopy(overlays_data))
+        overlays = normalize_overlay_store(copy.deepcopy(overlays_data))
         tabs = tabs_data.get("tabs", []) if isinstance(tabs_data, dict) else []
         tab_ids = {t.get("id") for t in tabs if t.get("id")}
         changed = False
+
+        # A tab opened later needs its saved lines too, not only the first one
+        missing = [t for t in tabs if t.get("id") and t["id"] not in overlays["tabs"]]
+        saved = load_overlays_from_db()["tabs"] if missing else {}
+        for tab in missing:
+            lines = saved.get(f"{tab.get('symbol')}_{tab.get('timeframe')}")
+            if lines:
+                overlays["tabs"][tab["id"]] = lines
+                changed = True
         for tid in tab_ids:
             if tid not in overlays["tabs"]:
                 overlays["tabs"][tid] = {"brackets": [], "breaks": []}

@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from src.agents import build_agent
 from src.config.settings import settings
+from src.gui.utils.icons import icon, icon_text
 
 # Agent test configurations - EASY TO EXPAND
 AGENT_TESTS = {
@@ -182,10 +183,10 @@ def create_layout():
         agent_cards = []
         for agent_key, agent_info in agents:
             card = create_agent_test_card(agent_key, agent_info)
-            agent_cards.append(dbc.Col(card, width=6, className="mb-3"))
+            agent_cards.append(dbc.Col(card, md=6, xl=4, className="mb-3"))
 
         tier_section = html.Div([
-            html.H5(tier_name, className="text-primary mb-3 mt-3"),
+            html.H5(tier_name.replace("TIER", "Tier"), className="mb-2 mt-2"),
             dbc.Row(agent_cards)
         ])
         tier_sections.append(tier_section)
@@ -198,12 +199,12 @@ def create_layout():
                     dbc.CardBody([
                         dbc.Row([
                             dbc.Col([
-                                html.H5("🧪 Agent Testing Suite", className="mb-0"),
+                                html.H5(icon_text("flask-conical", "Agent Testing Suite"), className="mb-0"),
                                 html.P("Test individual agents for functionality and health", className="text-muted small mb-0")
                             ], width=6),
                             dbc.Col([
-                                dbc.Button("🚀 Test All Agents", id="btn-test-all", color="primary", className="me-2"),
-                                dbc.Button("🔄 Reset Results", id="btn-reset-tests", color="secondary", outline=True),
+                                dbc.Button(icon_text("rocket", "Test All Agents"), id="btn-test-all", color="primary", className="me-2"),
+                                dbc.Button(icon_text("refresh-cw", "Reset Results"), id="btn-reset-tests", color="secondary", outline=True),
                             ], width=6, className="text-end")
                         ])
                     ])
@@ -244,13 +245,13 @@ def create_agent_test_card(agent_key, agent_info):
     return dbc.Card([
         dbc.CardHeader([
             html.Div([
-                html.Span(f"Agent {agent_info['id']}: ", className="text-primary fw-bold"),
+                html.Span(f"Agent {agent_info['id']}: ", className="text-muted"),
                 html.Span(agent_info['name']),
                 dbc.Badge("", id=f"badge-{agent_key}", className="ms-2")
             ])
         ]),
         dbc.CardBody([
-            html.P(agent_info['description'], className="text-muted small mb-3"),
+            html.P(agent_info['description'], className="text-muted small mb-2"),
             dbc.Row([
                 dbc.Col([
                     html.Div([
@@ -266,7 +267,7 @@ def create_agent_test_card(agent_key, agent_info):
             dbc.Row([
                 dbc.Col([
                     dbc.Button(
-                        "🧪 Test Agent",
+                        icon_text("flask-conical", "Test Agent"),
                         id=f"btn-test-{agent_key}",
                         color="primary",
                         size="sm",
@@ -276,7 +277,7 @@ def create_agent_test_card(agent_key, agent_info):
                 ], width=6),
                 dbc.Col([
                     dbc.Button(
-                        "📋 View Details",
+                        icon_text("scroll-text", "View Details"),
                         id=f"btn-details-{agent_key}",
                         color="info",
                         size="sm",
@@ -336,9 +337,9 @@ def test_agent(agent_key):
         duration = (datetime.now() - start_time).total_seconds()
 
         if test_result["success"]:
-            return True, f"✅ Test passed in {duration:.2f}s", test_result
+            return True, f"Test passed in {duration:.2f}s", test_result
         else:
-            return False, f"❌ {test_result.get('message', 'Test failed')}", test_result
+            return False, f"{test_result.get('message', 'Test failed')}", test_result
 
     except ImportError as e:
         return False, f"Import Error: {str(e)}", {"error": str(e), "traceback": traceback.format_exc()}
@@ -357,7 +358,7 @@ def run_agent_specific_test(agent, agent_key):
         required = AGENT_TESTS.get(agent_key, {}).get("requires")
         if required:
             if hasattr(agent, required):
-                return {"success": True, "message": f"✅ {required}() available"}
+                return {"success": True, "message": f"{required}() available"}
             return {"success": False, "message": f"Missing {required} method"}
 
         return {"success": True, "message": "Basic initialization successful"}
@@ -516,7 +517,7 @@ def get_test_summary(test_results):
                 ], width=3),
                 dbc.Col([
                     html.Div([
-                        html.H2("✅" if failed == 0 else "⚠️", className="mb-0"),
+                        html.H2(icon("circle-check", "text-success") if failed == 0 else icon("triangle-alert", "text-warning"), className="mb-0"),
                         html.P("Overall Status", className="text-muted small mb-0")
                     ], className="text-center")
                 ], width=3)
@@ -529,14 +530,14 @@ def format_test_result(success, message, details):
     """Format test result for display"""
     if success:
         return dbc.Alert([
-            html.Strong("✅ Success: "),
+            html.Strong(icon_text("circle-check", "Success: ")),
             html.Span(message),
             html.Br(),
             html.Small(details.get("message", ""), className="text-muted")
         ], color="success", className="mb-0 mt-2")
     else:
         return dbc.Alert([
-            html.Strong("❌ Failed: "),
+            html.Strong(icon_text("circle-x", "Failed: ")),
             html.Span(message),
             html.Br(),
             html.Small("Click 'View Details' for full error", className="text-muted") if details.get("traceback") else None
@@ -571,7 +572,7 @@ def register_callbacks(app):
                 "timestamp": datetime.now().isoformat(),
             }
             result_display = format_test_result(success, message, details)
-            badge_text = "✅ Pass" if success else "❌ Fail"
+            badge_text = "Pass" if success else "Fail"
             badge_color = "success" if success else "danger"
             details_disabled = not bool(details.get("traceback"))
             return result_display, badge_text, badge_color, details_disabled, test_results
@@ -634,7 +635,7 @@ def register_callbacks(app):
             success = r.get("success", False)
             message = r.get("message", "")
             details = r.get("details", {})
-            badge_text = "✅ Pass" if success else "❌ Fail"
+            badge_text = "Pass" if success else "Fail"
             badge_color = "success" if success else "danger"
             result_display = format_test_result(success, message, details)
             details_disabled = not bool(details.get("traceback"))

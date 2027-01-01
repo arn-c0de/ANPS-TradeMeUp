@@ -4,6 +4,7 @@ import dash
 import dash_bootstrap_components as dbc
 from dash import ALL, Input, Output, State, callback_context, html
 
+from src.gui.utils.icons import icon_text
 from src.gui.utils.triggers import parse_component_id
 
 # The shared provider singleton, not a per-module instance.
@@ -114,7 +115,7 @@ def register_config_modal_callbacks(app):
         """Search for stock symbols as user types (live search)."""
         if not query or len(query) < 1:
             return html.Div([
-                html.Small("💡 Start typing to search symbols by ticker or company name",
+                html.Small(icon_text("lightbulb", "Start typing to search symbols by ticker or company name"),
                           className="text-muted")
             ]), []
 
@@ -235,14 +236,14 @@ def register_config_modal_callbacks(app):
                     favorites.append(
                         dbc.ListGroupItem([
                             html.Div([
-                                html.Strong(f"⭐ {config['symbol']}", className="me-3"),
+                                html.Strong(icon_text("star", f"{config['symbol']}"), className="me-3"),
                                 html.Span(f"{config['timeframe']} | {config['chart_type']}", className="text-muted")
                             ])
                         ])
                     )
 
             if not favorites:
-                favorites = [dbc.Alert("No favorite symbols yet. Mark symbols as favorites using the ⭐ button on chart panels.", color="info")]
+                favorites = [dbc.Alert("No favorite symbols yet. Mark symbols as favorites using the star button on chart panels.", color="info")]
 
             return True, favorites
 

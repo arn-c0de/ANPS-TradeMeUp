@@ -4,14 +4,17 @@ News Feed Tab - Browse and Filter News Articles
 
 import dash_bootstrap_components as dbc
 from dash import Input, Output, dcc, html
-from sqlalchemy import desc, distinct, select
-from sqlalchemy.orm import Session
+from sqlalchemy import desc, distinct, func, select
+from sqlalchemy.orm import Session, load_only
 
 from src.gui.utils.callbacks import safe_callback
+from src.gui.utils.icons import icon_text
+from src.gui.utils.ticks import tab_tick
 from src.models.analysis import ImpactScore
 from src.models.database import SessionLocal, engine
-from src.models.processed_news import ProcessedNews
+from src.models.processed_news import ProcessedNews, sentiment_overall_sql
 from src.models.raw_news import RawNews
+from src.utils.urls import public_web_link
 
 
 def create_layout():
@@ -21,10 +24,9 @@ def create_layout():
             dbc.Col([
                 dbc.Card([
                     dbc.CardBody([
-                        html.H6("Filter News", className="mb-3"),
                         dbc.Row([
                             dbc.Col([
-                                dbc.Label("Source:"),
+                                dbc.Label("Source"),
                                 dcc.Dropdown(
                                     id="news-source-filter",
                                     multi=True,
@@ -32,7 +34,7 @@ def create_layout():
                                 )
                             ], width=3),
                             dbc.Col([
-                                dbc.Label("Event Type:"),
+                                dbc.Label("Event Type"),
                                 dcc.Dropdown(
                                     id="news-event-filter",
                                     options=[
@@ -47,7 +49,7 @@ def create_layout():
                                 )
                             ], width=3),
                             dbc.Col([
-                                dbc.Label("Sentiment:"),
+                                dbc.Label("Sentiment"),
                                 dcc.Dropdown(
                                     id="news-sentiment-filter",
                                     options=[
@@ -59,7 +61,7 @@ def create_layout():
                                 )
                             ], width=3),
                             dbc.Col([
-                                dbc.Label("Search:"),
+                                dbc.Label("Search"),
                                 dbc.Input(
                                     id="news-search-input",
                                     type="text",
@@ -84,11 +86,14 @@ def create_layout():
 
 def get_news_feed(engine, sources=None, events=None, sentiment=None, search=None):
     """Get news feed with filters"""
-    from sqlalchemy.orm import defer
     with Session(engine) as db:
         stmt = select(RawNews, ProcessedNews).outerjoin(
             ProcessedNews, RawNews.news_id == ProcessedNews.news_id
-        ).options(defer(ProcessedNews.embedding))
+        ).options(
+            # Only what a card shows; the article text alone is most of the row
+            load_only(RawNews.title, RawNews.url, RawNews.source, RawNews.fetched_at),
+            load_only(ProcessedNews.sentiment, ProcessedNews.event_type),
+        )
 
         # Apply filters
         if sources:
@@ -97,7 +102,17 @@ def get_news_feed(engine, sources=None, events=None, sentiment=None, search=None
         if events:
             stmt = stmt.where(ProcessedNews.event_type.in_(events))
 
-        # Note: Sentiment filtering done in Python (post-query) due to SQLite JSON limitations
+        if sentiment:
+            # An analysed article without a score counts as neutral, as on its badge
+            score = func.coalesce(sentiment_overall_sql(), 0)
+            stmt = stmt.where(
+                func.jsonb_typeof(ProcessedNews.sentiment) != "null",
+                {
+                    "positive": score > 0.3,
+                    "negative": score < -0.3,
+                    "neutral": score.between(-0.3, 0.3),
+                }[sentiment],
+            )
 
         if search and len(search) > 0:
             search_term = f"%{search.lower()}%"
@@ -106,25 +121,7 @@ def get_news_feed(engine, sources=None, events=None, sentiment=None, search=None
                 (RawNews.full_text.ilike(search_term))
             )
 
-        stmt = stmt.order_by(desc(RawNews.fetched_at)).limit(500)
-        results = db.execute(stmt).all()
-
-        # Apply sentiment filter in Python
-        if sentiment and results:
-            filtered_results = []
-            for raw_news, processed in results:
-                if processed and processed.sentiment:
-                    sent_val = processed.sentiment.get('overall', 0) if isinstance(processed.sentiment, dict) else 0
-                    if sentiment == "positive" and sent_val > 0.3:
-                        filtered_results.append((raw_news, processed))
-                    elif sentiment == "negative" and sent_val < -0.3:
-                        filtered_results.append((raw_news, processed))
-                    elif sentiment == "neutral" and -0.3 <= sent_val <= 0.3:
-                        filtered_results.append((raw_news, processed))
-            results = filtered_results
-
-        # Limit results after filtering
-        results = results[:100]
+        results = db.execute(stmt.order_by(desc(RawNews.fetched_at)).limit(100)).all()
 
         if not results:
             return dbc.Alert("No news articles match your filters.", color="info")
@@ -136,20 +133,14 @@ def get_news_feed(engine, sources=None, events=None, sentiment=None, search=None
         impact_scores_dict = {}
         if news_ids:
             try:
-                impact_scores_list = db.scalars(select(ImpactScore).where(
-                    ImpactScore.news_id.in_(news_ids)
-                )).all()
-
-                # Group by news_id and get max impact score per news
-                # Convert UUIDs to strings for reliable comparison (SQLite stores as strings)
-                for impact in impact_scores_list:
-                    # Convert UUID to string for dictionary key (handles both UUID objects and strings)
-                    news_id_key = str(impact.news_id) if impact.news_id else None
-                    if news_id_key:
-                        if news_id_key not in impact_scores_dict:
-                            impact_scores_dict[news_id_key] = impact.impact_score
-                        else:
-                            impact_scores_dict[news_id_key] = max(impact_scores_dict[news_id_key], impact.impact_score)
+                impact_scores_dict = {
+                    str(news_id): max_impact
+                    for news_id, max_impact in db.execute(select(
+                        ImpactScore.news_id, func.max(ImpactScore.impact_score)
+                    ).where(
+                        ImpactScore.news_id.in_(news_ids)
+                    ).group_by(ImpactScore.news_id))
+                }
             except Exception as e:
                 # Log error but continue - impact scores are optional
                 import logging
@@ -168,11 +159,11 @@ def get_news_feed(engine, sources=None, events=None, sentiment=None, search=None
             if processed and processed.sentiment:
                 sent_val = processed.sentiment.get('overall', 0) if isinstance(processed.sentiment, dict) else 0
                 if sent_val > 0.3:
-                    sentiment_badge = dbc.Badge("😊 Positive", color="success", className="ms-2")
+                    sentiment_badge = dbc.Badge(icon_text("smile", "Positive"), color="success", className="ms-2")
                 elif sent_val < -0.3:
-                    sentiment_badge = dbc.Badge("😟 Negative", color="danger", className="ms-2")
+                    sentiment_badge = dbc.Badge(icon_text("frown", "Negative"), color="danger", className="ms-2")
                 else:
-                    sentiment_badge = dbc.Badge("😐 Neutral", color="secondary", className="ms-2")
+                    sentiment_badge = dbc.Badge(icon_text("meh", "Neutral"), color="secondary", className="ms-2")
 
             # Event badge
             event_badge = None
@@ -210,8 +201,9 @@ def get_news_feed(engine, sources=None, events=None, sentiment=None, search=None
                         html.Div([
                             html.A(
                                 raw_news.title,
-                                href=raw_news.url,
+                                href=public_web_link(raw_news.url),
                                 target="_blank",
+                                rel="noopener noreferrer",
                                 className="text-light text-decoration-none news-title"
                             ),
                             html.Span([sentiment_badge, event_badge, impact_badge], className="ms-2")
@@ -237,7 +229,7 @@ def register_callbacks(app):
 
     @app.callback(
         Output("news-source-filter", "options"),
-        Input("interval-component", "n_intervals"),
+        tab_tick("news"),
     )
     def update_news_source_options(n):
         try:
@@ -250,13 +242,13 @@ def register_callbacks(app):
     @app.callback(
         Output("news-feed", "children"),
         [
-            Input("interval-component", "n_intervals"),
+            tab_tick("news"),
             Input("news-source-filter", "value"),
             Input("news-event-filter", "value"),
             Input("news-sentiment-filter", "value"),
             Input("news-search-input", "value"),
         ],
     )
-    @safe_callback(default_return=html.Div("⚠️ Unable to load news feed", className="text-warning p-3"))
+    @safe_callback(default_return=html.Div(icon_text("triangle-alert", "Unable to load news feed"), className="text-warning p-3"))
     def update_news_feed(n, sources, events, sentiment, search):
         return get_news_feed(engine, sources, events, sentiment, search)

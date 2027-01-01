@@ -13,10 +13,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from src.gui.tabs.charts.overlay_utils import (
-    ensure_overlay_tab,
     normalize_overlay_store,
+    open_overlay_tab,
     save_overlays_to_db,
 )
+from src.gui.utils.icons import icon
 from src.gui.utils.triggers import component_id_of, parse_component_id
 from src.models.database import engine as _engine
 
@@ -76,7 +77,7 @@ def _overlay_item_row(group: str, tab_id: str, item: dict, default_color: str) -
         ),
         dbc.Col(
             dbc.Button(
-                "↗",
+                icon("external-link"),
                 id={"type": "overlay-jump-btn", "group": group, "tab": tab_id, "index": item_id},
                 color="secondary",
                 size="sm",
@@ -88,7 +89,7 @@ def _overlay_item_row(group: str, tab_id: str, item: dict, default_color: str) -
         ),
         dbc.Col(
             dbc.Button(
-                "✕",
+                icon("x"),
                 id={"type": "overlay-item-delete", "group": group, "tab": tab_id, "index": item_id},
                 color="secondary",
                 size="sm",
@@ -229,7 +230,7 @@ def _apply_overlay_item_update(group, price_values, name_values, color_values, v
         return dash.no_update
 
     overlays = normalize_overlay_store(copy.deepcopy(overlays_data))
-    tab_overlays = ensure_overlay_tab(overlays, tab_id)
+    tab_overlays = open_overlay_tab(overlays, tab_id)
     items = tab_overlays.get(group, [])
 
     if action_type == "overlay-item-delete":
@@ -339,6 +340,8 @@ def register_overlay_modal_callbacks(app):
                 "breaks": tab_overlays.get("breaks", []) or []
             }
 
+        open_charts = set(all_charts)
+
         # 2. Add DB-only overlays (symbols WITHOUT active tabs)
         try:
             with Session(_engine) as db:
@@ -349,15 +352,15 @@ def register_overlay_modal_callbacks(app):
                     key = f"{overlay.symbol}_{overlay.timeframe}"
 
                     # ONLY add if this symbol_timeframe is NOT in active tabs (to avoid duplicates)
-                    if key not in all_charts:
-                        # Create new entry for DB-only symbol
-                        all_charts[key] = {
+                    if key not in open_charts:
+                        # Use symbol_timeframe as tab_id for DB-only charts
+                        all_charts.setdefault(key, {
                             "symbol": overlay.symbol,
                             "timeframe": overlay.timeframe,
-                            "tab_id": key,  # Use symbol_timeframe as tab_id for DB-only
+                            "tab_id": key,
                             "brackets": [],
                             "breaks": []
-                        }
+                        })
                         # Add overlay to the appropriate group
                         all_charts[key][overlay.group].append(overlay.to_dict())
                         logger.info(f"[Overlay List] Added DB-only: {overlay.symbol} {overlay.timeframe} {overlay.group}")
@@ -433,7 +436,7 @@ def register_overlay_modal_callbacks(app):
             return dash.no_update
 
         overlays = normalize_overlay_store(copy.deepcopy(overlays_data))
-        tab_overlays = ensure_overlay_tab(overlays, tab_id)
+        tab_overlays = open_overlay_tab(overlays, tab_id)
         item_prefix = "br" if group == "brackets" else "bk"
         default_color = "#00ff88" if group == "brackets" else "#ff4444"
 

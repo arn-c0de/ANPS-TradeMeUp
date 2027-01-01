@@ -58,7 +58,5 @@ def register_common_callbacks(app):
     )
     def update_live_status(n):
         now = datetime.now().strftime("%H:%M:%S")
-        return html.Div([
-            html.Span("● ", className="text-success"),
-            html.Small(f"Live • Updated {now}"),
-        ])
+        return html.Div([html.Span(className="status-dot"), f"Live {now}"],
+                        className="status-pill", title="Last update")

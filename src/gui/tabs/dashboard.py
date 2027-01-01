@@ -9,25 +9,28 @@ from pathlib import Path
 
 import dash
 import dash_bootstrap_components as dbc
-import pandas as pd
 import plotly.graph_objects as go
 from dash import Input, Output, State, dcc, html
-from sqlalchemy import desc, func, select
+from sqlalchemy import and_, desc, func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
+from src.gui.components import metric_card
 from src.gui.utils.callbacks import safe_callback
+from src.gui.utils.icons import icon, icon_text, strip_emoji
 from src.gui.utils.plot_theme import apply_dark_theme
+from src.gui.utils.ticks import tab_tick
 from src.gui.utils.time_format import format_time_ago, format_time_left
 from src.gui.utils.triggers import parse_component_id
 from src.models.analysis import FactVerification, MarketRegime, SurpriseScore
-from src.models.data_quality import DataQualityScore
 from src.models.database import engine
-from src.models.predictions import Prediction
+from src.models.predictions import Prediction, PredictionOutcome
 from src.models.processed_news import ProcessedNews
 from src.models.raw_news import RawNews
 from src.models.trading_simulation import TradingSimulation
+from src.utils.file_tail import iter_lines_reversed, tail_lines
 from src.utils.json_helpers import ensure_dict as _ensure_dict
 from src.utils.log_retention import LOG_RETENTION_HOURS
+from src.utils.urls import public_web_link
 
 logger = logging.getLogger(__name__)
 
@@ -48,33 +51,11 @@ def _as_naive_datetime(value):
     return value.replace(tzinfo=None) if getattr(value, "tzinfo", None) else value
 
 
-def _build_log_viewer(content_id: str, end_marker_id: str, height: str) -> html.Div:
-    return html.Div(
-        [
-            html.Pre(
-                id=content_id,
-                className="mb-0",
-                style={
-                    "margin": "0",
-                    "whiteSpace": "pre-wrap",
-                    "wordBreak": "break-word",
-                    "color": "#7CFFB2",
-                    "fontFamily": "monospace",
-                    "fontSize": "12px",
-                    "lineHeight": "1.45",
-                },
-            ),
-            html.Div(id=end_marker_id, style={"height": "1px"}),
-        ],
-        style={
-            "height": height,
-            "overflowY": "auto",
-            "backgroundColor": "#11161c",
-            "border": "1px solid #26313d",
-            "borderRadius": "8px",
-            "padding": "12px",
-        },
-    )
+def _build_log_viewer(content_id: str, end_marker_id: str) -> html.Div:
+    return html.Div([
+        html.Pre(id=content_id, style={"whiteSpace": "pre-wrap", "wordBreak": "break-word", "font": "inherit"}),
+        html.Div(id=end_marker_id, style={"height": "1px"}),
+    ])
 
 
 _CLIENTSCRIPT_SERVER_LOGS_SCROLL = """
@@ -143,12 +124,12 @@ def create_layout():
         dbc.Row([
             dbc.Col([
                 dbc.Card([
-                    dbc.CardHeader(html.H5("📰 Recent News (Last 24h)")),
+                    dbc.CardHeader(html.H5(icon_text("newspaper", "Recent News (Last 24h)"))),
                     dbc.CardBody([
                         html.Div(
                             id="recent-news-table",
                             style={
-                                'maxHeight': '420px',
+                                'maxHeight': '448px',
                                 'overflowY': 'auto',
                                 'overflowX': 'hidden'
                             }
@@ -158,15 +139,14 @@ def create_layout():
             ], width=8),
             dbc.Col([
                 dbc.Card([
-                    dbc.CardHeader(html.Small("🌡️ Current Market Regime", className="fw-bold", style={"fontSize": "0.85rem"}), className="py-1"),
+                    dbc.CardHeader(html.H5(icon_text("thermometer", "Market Regime"))),
                     dbc.CardBody([
                         html.Div(id="market-regime-display")
                     ], className="py-2")
-                ], className="mb-2"),
+                ], className="mb-3"),
                 dbc.Card([
                     dbc.CardHeader([
-                        html.Div([
-                            html.Small("🏆 Top Performers", className="fw-bold mb-1 d-block", style={"fontSize": "0.85rem"}),
+                        html.H5(icon_text("trophy", "Top Performers")),
                             dcc.Dropdown(
                                 id="top-performers-timeframe",
                                 options=[
@@ -180,27 +160,26 @@ def create_layout():
                                 ],
                                 value='24h',
                                 clearable=False,
-                                style={"fontSize": "0.7rem", "height": "24px", "minHeight": "24px"}
+                                style={"width": "84px", "flex": "none"}
                             )
-                        ])
-                    ], className="py-1"),
+                    ]),
                     dbc.CardBody([
                         html.Div(
                             id="top-performers-list",
                             style={
-                                'maxHeight': '180px',
+                                'maxHeight': '232px',
                                 'overflowY': 'auto',
                                 'overflowX': 'hidden'
                             }
                         )
-                    ], className="py-1 px-2")
+                    ], className="py-1")
                 ])
             ], width=4)
         ], className="mb-3"),
         dbc.Row([
             dbc.Col([
                 dbc.Card([
-                    dbc.CardHeader(html.H5("� Live Agent Activity")),
+                    dbc.CardHeader(html.H5(icon_text("activity", "Live Agent Activity"))),
                     dbc.CardBody([
                         html.Div(id="live-agent-activity")
                     ])
@@ -211,7 +190,7 @@ def create_layout():
                     dbc.CardHeader(
                         dbc.Row(
                             [
-                                dbc.Col(html.H5("📋 Server Logs", className="mb-0"), width="auto"),
+                                dbc.Col(html.H5(icon_text("scroll-text", "Server Logs"), className="mb-0"), width="auto"),
                                 dbc.Col(
                                     dbc.Switch(
                                         id="server-logs-live-toggle",
@@ -224,9 +203,9 @@ def create_layout():
                                 ),
                                 dbc.Col(
                                     dbc.Button(
-                                        "⛶ Fullscreen",
+                                        icon_text("maximize", "Fullscreen"),
                                         id="open-server-logs-modal",
-                                        color="outline-info",
+                                        color="info", outline=True,
                                         size="sm",
                                     ),
                                     width="auto",
@@ -243,11 +222,9 @@ def create_layout():
                         ),
                         html.Div(
                             id="server-logs-scroll-container",
-                            children=_build_log_viewer(
-                                "server-logs-display",
-                                "server-logs-end-marker",
-                                "300px",
-                            ),
+                            className="log-view",
+                            style={"height": "300px", "overflowY": "auto"},
+                            children=_build_log_viewer("server-logs-display", "server-logs-end-marker"),
                         ),
                         html.Div(id="server-logs-scroll-trigger", style={"display": "none"}),
                     ])
@@ -257,9 +234,9 @@ def create_layout():
         dbc.Row([
             dbc.Col([
                 dbc.Card([
-                    dbc.CardHeader(html.H5("�📊 Model Performance (30d)")),
+                    dbc.CardHeader(html.H5(icon_text("chart-line", "Model Performance (30d)"))),
                     dbc.CardBody([
-                        dcc.Graph(id="performance-chart")
+                        dcc.Graph(id="performance-chart", style={"height": "280px"})
                     ])
                 ])
             ], width=12)
@@ -267,7 +244,7 @@ def create_layout():
         dbc.Modal(
             [
                 dbc.ModalHeader(
-                    dbc.ModalTitle("📋 Server Logs Fullscreen"),
+                    dbc.ModalTitle(icon_text("scroll-text", "Server Logs Fullscreen")),
                     close_button=False,
                 ),
                 dbc.ModalBody(
@@ -278,11 +255,9 @@ def create_layout():
                         ),
                         html.Div(
                             id="server-logs-modal-scroll-container",
-                            children=_build_log_viewer(
-                                "server-logs-modal-display",
-                                "server-logs-modal-end-marker",
-                                "70vh",
-                            ),
+                            className="log-view",
+                            style={"height": "68vh", "overflowY": "auto"},
+                            children=_build_log_viewer("server-logs-modal-display", "server-logs-modal-end-marker"),
                         ),
                     ]
                 ),
@@ -309,105 +284,61 @@ def get_metrics(engine):
             hour_ago = now - timedelta(hours=1)
             day_ago = now - timedelta(hours=24)
 
-            # Debug: Log the time windows being used
-            logger.debug(f"Dashboard time windows - Now: {now}, Hour ago: {hour_ago}, Day ago: {day_ago}")
+            def counts(timestamp_column):
+                """(total, last hour, last 24h) in a single scan."""
+                return db.execute(select(
+                    func.count(),
+                    func.count().filter(timestamp_column >= hour_ago),
+                    func.count().filter(timestamp_column >= day_ago),
+                )).one()
 
-            # Total counts
-            total_news = db.scalar(select(func.count(RawNews.news_id))) or 0
-            total_processed = db.scalar(select(func.count(ProcessedNews.news_id))) or 0
-            total_predictions = db.scalar(select(func.count(Prediction.prediction_id))) or 0
-            total_surprises = db.scalar(select(func.count(SurpriseScore.surprise_id))) or 0
-            total_fact_checks = db.scalar(select(func.count(FactVerification.verification_id))) or 0
-            try:
-                total_simulations = db.scalar(select(func.count(TradingSimulation.simulation_id))) or 0
-            except Exception:
-                total_simulations = 0
-
-            # Debug: Check latest timestamps
-            latest_news = db.execute(select(RawNews.fetched_at).order_by(RawNews.fetched_at.desc()).limit(1)).first()
-            if latest_news:
-                logger.debug(f"Latest news timestamp: {latest_news[0]}, Type: {type(latest_news[0])}, TZ: {latest_news[0].tzinfo if latest_news[0] else None}")
-
-            # Hourly increments
-            news_1h = db.scalar(select(func.count(RawNews.news_id)).where(RawNews.fetched_at >= hour_ago)) or 0
-            processed_1h = db.scalar(select(func.count(ProcessedNews.news_id)).where(ProcessedNews.processing_timestamp >= hour_ago)) or 0
-            predictions_1h = db.scalar(select(func.count(Prediction.prediction_id)).where(Prediction.created_at >= hour_ago)) or 0
-
-            logger.debug(f"Dashboard counts - News 1h: {news_1h}, Processed 1h: {processed_1h}, Predictions 1h: {predictions_1h}")
-            surprises_1h = db.scalar(select(func.count(SurpriseScore.surprise_id)).where(SurpriseScore.created_at >= hour_ago)) or 0
-            fact_checks_1h = db.scalar(select(func.count(FactVerification.verification_id)).where(FactVerification.verified_at >= hour_ago)) or 0
-            try:
-                simulations_1h = db.scalar(select(func.count(TradingSimulation.simulation_id)).where(
-                    TradingSimulation.created_at >= hour_ago
-                )) or 0
-            except Exception:
-                simulations_1h = 0
-
-            # Daily increments
-            news_24h = db.scalar(select(func.count(RawNews.news_id)).where(RawNews.fetched_at >= day_ago)) or 0
-            processed_24h = db.scalar(select(func.count(ProcessedNews.news_id)).where(ProcessedNews.processing_timestamp >= day_ago)) or 0
-            predictions_24h = db.scalar(select(func.count(Prediction.prediction_id)).where(Prediction.created_at >= day_ago)) or 0
-            surprises_24h = db.scalar(select(func.count(SurpriseScore.surprise_id)).where(SurpriseScore.created_at >= day_ago)) or 0
-            fact_checks_24h = db.scalar(select(func.count(FactVerification.verification_id)).where(FactVerification.verified_at >= day_ago)) or 0
-            try:
-                simulations_24h = db.scalar(select(func.count(TradingSimulation.simulation_id)).where(
-                    TradingSimulation.created_at >= day_ago
-                )) or 0
-            except Exception:
-                simulations_24h = 0
-
-            avg_quality = db.scalar(select(func.avg(DataQualityScore.quality_score)))
-            avg_quality = round(avg_quality, 2) if avg_quality else 0
+            total_news, news_1h, news_24h = counts(RawNews.fetched_at)
+            total_processed, processed_1h, processed_24h = counts(ProcessedNews.processing_timestamp)
+            total_predictions, predictions_1h, predictions_24h = counts(Prediction.created_at)
+            total_surprises, surprises_1h, surprises_24h = counts(SurpriseScore.created_at)
+            total_fact_checks, fact_checks_1h, fact_checks_24h = counts(FactVerification.verified_at)
+            total_simulations, simulations_1h, simulations_24h = counts(TradingSimulation.created_at)
 
         # Show different layout depending on whether data exists
         if total_news == 0:
             return dbc.Row([
                 dbc.Col([
                     dbc.Alert([
-                        html.H4("🚀 Welcome to ANPS-TradeMeUp!", className="alert-heading"),
+                        html.H4(icon_text("rocket", "Welcome to ANPS-TradeMeUp!"), className="alert-heading"),
                         html.Hr(),
                         html.P("The database is empty. Start the pipeline to collect data:", className="mb-3"),
                         html.Ul([
-                            html.Li([html.Strong("Option 1:"), " Go to the 🎮 Agent Control tab and click 'Run Full Pipeline'"]),
+                            html.Li([html.Strong("Option 1:"), " Go to the Agent Control tab and click 'Run Full Pipeline'"]),
                             html.Li([html.Strong("Option 2:"), " Run: ", html.Code("python scripts/run_mvp_pipeline.py")]),
                             html.Li([html.Strong("Option 3:"), " Quick test: ", html.Code("python scripts/run_ingestion.py")])
                         ]),
-                        html.P(["📖 More info: ", html.Code("docs/setup/QUICKSTART.md")], className="mb-0")
+                        html.P([icon("book-open", "me-1"), "More info: ", html.Code("docs/setup/QUICKSTART.md")], className="mb-0")
                     ], color="info", className="shadow")
                 ], width=12)
             ])
 
-        def metric_card(icon, label, value, value_class, inc_1h, inc_24h):
-            return dbc.Card(
-                dbc.CardBody([
-                    html.Div([
-                        html.Span(icon, className="me-1", style={"fontSize": "20px"}),
-                        html.Small(label, className="text-muted", style={"fontSize": "0.85rem"})
-                    ], className="d-flex align-items-center"),
-                    html.Div(f"{value:,}", className=f"{value_class} fw-bold", style={"fontSize": "1.5rem"}),
-                    html.Div([
-                        html.Small(f"+{inc_1h} 1h", className="text-success me-2"),
-                        html.Small(f"+{inc_24h} 24h", className="text-info")
-                    ], className="d-flex flex-wrap", style={"fontSize": "0.75rem"})
-                ], className="py-2 px-2"),
-                className="h-100"
+        def count_card(icon_name, label, value, inc_1h, inc_24h):
+            return dbc.Col(
+                metric_card(icon_name, label, f"{value:,}",
+                            meta_left=f"+{inc_1h} 1h", meta_right=f"+{inc_24h} 24h"),
+                xs=6, sm=4, lg=2,
             )
 
         return html.Div([
             dbc.Row([
-                dbc.Col(metric_card("📰", "Articles", total_news, "text-primary", news_1h, news_24h), xs=6, sm=4, md=2),
-                dbc.Col(metric_card("🧠", "LLM", total_processed, "text-success", processed_1h, processed_24h), xs=6, sm=4, md=2),
-                dbc.Col(metric_card("🔮", "Predictions", total_predictions, "text-info", predictions_1h, predictions_24h), xs=6, sm=4, md=2),
-                dbc.Col(metric_card("🎯", "Surprises", total_surprises, "text-warning", surprises_1h, surprises_24h), xs=6, sm=4, md=2),
-                dbc.Col(metric_card("✅", "Fact Checks", total_fact_checks, "text-success", fact_checks_1h, fact_checks_24h), xs=6, sm=4, md=2),
-                dbc.Col(metric_card("🧪", "Simulations", total_simulations, "text-primary", simulations_1h, simulations_24h), xs=6, sm=4, md=2),
-            ], className="g-2 mb-2")
+                count_card("newspaper", "Articles", total_news, news_1h, news_24h),
+                count_card("brain", "LLM", total_processed, processed_1h, processed_24h),
+                count_card("sparkles", "Predictions", total_predictions, predictions_1h, predictions_24h),
+                count_card("target", "Surprises", total_surprises, surprises_1h, surprises_24h),
+                count_card("shield-check", "Fact Checks", total_fact_checks, fact_checks_1h, fact_checks_24h),
+                count_card("flask-conical", "Simulations", total_simulations, simulations_1h, simulations_24h),
+            ], className="g-2 mb-3")
         ])
     except Exception:
         return dbc.Row([
             dbc.Col([
                 dbc.Alert(
-                    "⚠️ Unable to load metrics. Database may be empty. Run the pipeline to generate data.",
+                    icon_text("triangle-alert", "Unable to load metrics. Database may be empty. Run the pipeline to generate data."),
                     color="warning"
                 )
             ], width=12)
@@ -418,7 +349,9 @@ def get_recent_news(engine, limit=50):
     """Get recent news table with configurable limit"""
     try:
         with Session(engine) as db:
-            recent = db.scalars(select(RawNews).order_by(desc(RawNews.fetched_at)).limit(limit)).all()
+            recent = db.execute(select(
+                RawNews.fetched_at, RawNews.source, RawNews.title, RawNews.url
+            ).order_by(desc(RawNews.fetched_at)).limit(limit)).all()
 
             if not recent:
                 return html.P("No news available. Run Agent 1 (Ingestion) to fetch news.", className="text-muted")
@@ -431,8 +364,9 @@ def get_recent_news(engine, limit=50):
                 html.Td([
                     html.A(
                         f"{news.title[:80]}..." if len(news.title) > 80 else news.title,
-                        href=news.url,
+                        href=public_web_link(news.url),
                         target="_blank",
+                        rel="noopener noreferrer",
                         className="text-decoration-none"
                     )
                 ])
@@ -447,7 +381,7 @@ def get_recent_news(engine, limit=50):
             html.Tbody(rows)
         ], bordered=True, hover=True, size="sm", className="table-dark")
     except Exception:
-        return html.P("⚠️ Unable to load recent news. Database may be empty.", className="text-warning")
+        return html.P(icon_text("triangle-alert", "Unable to load recent news. Database may be empty."), className="text-warning")
 
 
 def get_market_regime(engine):
@@ -460,7 +394,7 @@ def get_market_regime(engine):
 
             if not regime:
                 return html.Div([
-                    html.Small("🌡️ No market regime data yet", className="text-muted mb-1", style={"fontSize": "0.75rem"}),
+                    html.Small(icon_text("thermometer", "No market regime data yet"), className="text-muted mb-1", style={"fontSize": "0.75rem"}),
                     html.Small("Run Agent 5 (Regime Detection)", className="text-muted", style={"fontSize": "0.65rem"})
                 ])
 
@@ -477,38 +411,19 @@ def get_market_regime(engine):
             trend_colors = {"bull": "success", "bear": "danger", "sideways": "secondary"}
 
             return html.Div([
-                html.Div([
-                    html.Small("Volatility: ", className="text-muted", style={"fontSize": "0.75rem"}),
-                    dbc.Badge(
-                        vol_regime.upper(),
-                        color=vol_colors.get(vol_regime, "secondary"),
-                        text_color="dark",
-                        className="ms-1",
-                        style={"fontSize": "0.65rem"}
+                *(
+                    html.Div([html.Span(label), dbc.Badge(value.replace("_", " ").upper(), color=color)],
+                             className="kv-row")
+                    for label, value, color in (
+                        ("Volatility", vol_regime, vol_colors.get(vol_regime, "secondary")),
+                        ("Trend", trend_regime, trend_colors.get(trend_regime, "secondary")),
+                        ("Risk Appetite", risk_appetite, "info"),
+                        ("Liquidity", liquidity, "primary"),
                     )
-                ], className="mb-1"),
-                html.Div([
-                    html.Small("Trend: ", className="text-muted", style={"fontSize": "0.75rem"}),
-                    dbc.Badge(
-                        trend_regime.upper(),
-                        color=trend_colors.get(trend_regime, "secondary"),
-                        text_color="dark",
-                        className="ms-1",
-                        style={"fontSize": "0.65rem"}
-                    )
-                ], className="mb-1"),
-                html.Div([
-                    html.Small("Risk Appetite: ", className="text-muted", style={"fontSize": "0.75rem"}),
-                    dbc.Badge(risk_appetite.upper(), color="info", text_color="dark", className="ms-1", style={"fontSize": "0.65rem"})
-                ], className="mb-1"),
-                html.Div([
-                    html.Small("Liquidity: ", className="text-muted", style={"fontSize": "0.75rem"}),
-                    dbc.Badge(liquidity.upper(), color="primary", text_color="dark", className="ms-1", style={"fontSize": "0.65rem"})
-                ], className="mb-2"),
+                ),
                 html.Small(
-                    f"Detected: {created_str}",
-                    className="text-muted",
-                    style={"fontSize": "0.65rem"}
+                    f"Detected {created_str}",
+                    className="text-muted d-block mt-2"
                 )
             ])
     except Exception as e:
@@ -516,7 +431,7 @@ def get_market_regime(engine):
         error_detail = str(e)
         traceback.print_exc()
         return html.Div([
-            html.P("⚠️ Error loading regime data", className="text-warning mb-2"),
+            html.P(icon_text("triangle-alert", "Error loading regime data"), className="text-warning mb-2"),
             html.Small(f"Error: {error_detail}", className="text-muted")
         ])
 
@@ -530,20 +445,20 @@ def get_live_agent_activity():
         # Show friendly startup message instead of "No logs available"
         return html.Div([
             html.Div([
-                html.Span("● ", className="text-success", style={"font-size": "20px"}),
+                html.Span(className="status-dot me-2"),
                 html.Strong("Dashboard Active", className="text-success")
             ], className="mb-3"),
             html.Hr(),
             html.P([
-                "✨ System ready for pipeline execution",
+                "System ready for pipeline execution",
             ], className="text-muted mb-2"),
             html.P([
-                "🎮 Go to the ",
+                "Go to the ",
                 html.Strong("Agent Control", className="text-info"),
                 " tab to start the pipeline"
             ], className="text-muted mb-2"),
             html.P([
-                "⚡ Or run: ",
+                "Or run: ",
                 html.Code("python scripts/run_mvp_pipeline.py", style={
                     "backgroundColor": "#1a1a1a",
                     "padding": "2px 6px",
@@ -554,15 +469,12 @@ def get_live_agent_activity():
         ])
 
     try:
-        # Read last few lines from activity log
-        with open(log_file, encoding='utf-8') as f:
-            lines = f.readlines()
-            recent_lines = lines[-10:] if len(lines) > 10 else lines
+        recent_lines = tail_lines(log_file, 10)
 
         if not recent_lines:
             return html.Div([
                 html.Div([
-                    html.Span("● ", className="text-secondary"),
+                    html.Span(className="status-dot idle me-2"),
                     html.Strong("System Idle", className="text-muted")
                 ], className="mb-2")
             ])
@@ -571,43 +483,44 @@ def get_live_agent_activity():
         activities = []
         for line in recent_lines:
             line = line.strip()
-            if not line:
+            # Skip blank messages and "-----" separators
+            if not re.search(r"\w", line.split(": ", 1)[-1].rpartition("]")[2]) or line.endswith(":"):
                 continue
 
             # Determine status color based on keywords
             if "ERROR" in line or "FAILED" in line:
                 color = "danger"
-                icon = "❌"
+                icon_name = "circle-x"
             elif "SUCCESS" in line or "COMPLETED" in line:
                 color = "success"
-                icon = "✅"
+                icon_name = "circle-check"
             elif "PROCESSING" in line or "RUNNING" in line:
                 color = "primary"
-                icon = "🔄"
+                icon_name = "loader-circle"
             elif "STARTING" in line:
                 color = "info"
-                icon = "▶️"
+                icon_name = "play"
             else:
                 color = "secondary"
-                icon = "●"
+                icon_name = "circle-dot"
 
             activities.append(
                 html.Div([
-                    html.Span(f"{icon} ", className=f"text-{color}"),
-                    html.Small(line[:100], className="text-light")
-                ], className="mb-1")
+                    icon(icon_name, f"text-{color}"),
+                    html.Small(strip_emoji(line)[:100])
+                ], className="activity-row")
             )
 
         return html.Div(activities if activities else [
             html.Div([
-                html.Span("● ", className="text-secondary"),
+                html.Span(className="status-dot idle me-2"),
                 html.Strong("System Idle", className="text-muted")
             ])
         ])
 
     except Exception as e:
         return html.Div([
-            html.Span("⚠️ ", className="text-warning"),
+            icon("triangle-alert", "text-warning me-1"),
             html.Small(f"Error reading activity log: {str(e)}", className="text-muted")
         ])
 
@@ -638,80 +551,61 @@ def get_top_performers(engine, timeframe='24h', limit=10):
                 '20d': timedelta(days=20)
             }
 
-            # Query simulations with eager loading (including prediction outcomes)
-            stmt = select(TradingSimulation).options(
-                joinedload(TradingSimulation.entity),
-                joinedload(TradingSimulation.prediction).joinedload(Prediction.outcome)
+            # Everything below used to run in Python over every simulation in
+            # the timeframe. The database now picks the rows to display.
+            has_market_data = or_(
+                func.abs(TradingSimulation.actual_return_pct) > 0.001,
+                select(PredictionOutcome.outcome_id).where(
+                    PredictionOutcome.prediction_id == TradingSimulation.prediction_id,
+                    func.abs(PredictionOutcome.actual_return) > 0.001,
+                ).exists(),
+            )
+            # Valid until prediction date + horizon; unknown horizons never expire
+            still_valid = or_(
+                TradingSimulation.horizon.not_in(horizon_validity),
+                *(
+                    and_(TradingSimulation.horizon == horizon,
+                         Prediction.created_at >= now - validity)
+                    for horizon, validity in horizon_validity.items()
+                ),
+            )
+            # Higher return first, lower risk second (no risk score ranks last)
+            risk_rank = func.coalesce(func.nullif(TradingSimulation.risk_score, 0), 1.0)
+            best_per_entity = select(
+                TradingSimulation.simulation_id,
+                TradingSimulation.expected_return_pct.label("expected"),
+                risk_rank.label("risk"),
+            ).join(
+                Prediction, TradingSimulation.prediction_id == Prediction.prediction_id
             ).where(
                 TradingSimulation.created_at >= cutoff,
                 TradingSimulation.decision != 'hold',  # Only active positions
-                TradingSimulation.expected_return_pct.isnot(None)
-            )
+                TradingSimulation.expected_return_pct.isnot(None),
+                has_market_data,
+                still_valid,
+            ).distinct(TradingSimulation.entity_id).order_by(
+                TradingSimulation.entity_id,
+                TradingSimulation.expected_return_pct.desc(),
+                risk_rank,
+            ).subquery()
 
-            simulations = db.scalars(stmt).unique().all()
+            top_sims = db.scalars(
+                select(TradingSimulation)
+                .join(best_per_entity,
+                      TradingSimulation.simulation_id == best_per_entity.c.simulation_id)
+                .options(
+                    joinedload(TradingSimulation.entity),
+                    joinedload(TradingSimulation.prediction).selectinload(Prediction.outcome),
+                )
+                .order_by(best_per_entity.c.expected.desc(), best_per_entity.c.risk)
+                .limit(min(limit, 10))
+            ).all()
 
-            # Filter for validity based on prediction date + horizon
-            valid_sims = []
-            for sim in simulations:
-                # Skip simulations without real market data
-                # Check if simulation has valid outcome data with non-zero returns
-                has_valid_data = False
-
-                # Check actual_return_pct from simulation (may be outdated)
-                if sim.actual_return_pct is not None and abs(sim.actual_return_pct) > 0.001:
-                    has_valid_data = True
-
-                # Check outcome data (more reliable, from performance calculation)
-                if sim.prediction and sim.prediction.outcome:
-                    outcome = sim.prediction.outcome[0] if isinstance(sim.prediction.outcome, list) and len(sim.prediction.outcome) > 0 else None
-                    if outcome and outcome.actual_return is not None and abs(outcome.actual_return) > 0.001:
-                        has_valid_data = True
-
-                # Skip if no valid market data (excludes $0.0000 cases)
-                if not has_valid_data:
-                    continue
-
-                if sim.prediction:
-                    pred_created = sim.prediction.created_at
-                    horizon = sim.horizon
-
-                    # Check if prediction is still valid
-                    if horizon in horizon_validity:
-                        validity_end = pred_created + horizon_validity[horizon]
-                        if now <= validity_end:
-                            valid_sims.append(sim)
-                    else:
-                        # Unknown horizon, include it
-                        valid_sims.append(sim)
-                else:
-                    # No prediction link, include it
-                    valid_sims.append(sim)
-
-            if not valid_sims:
+            if not top_sims:
                 return html.Div([
                     html.Small("No valid simulations in this timeframe", className="text-muted text-center d-block my-2", style={"fontSize": "0.75rem"}),
                     html.Small("Run simulations to see top performers", className="text-muted", style={"fontSize": "0.65rem"})
                 ], className="text-center")
-
-            # Sort by expected return (descending), then by risk (ascending)
-            valid_sims.sort(
-                key=lambda s: (
-                    -(s.expected_return_pct or 0),  # Higher return first
-                    s.risk_score or 1.0              # Lower risk second
-                ),
-            )
-
-            # Deduplicate by entity - keep only the best simulation per firm
-            seen_entities = {}
-            deduplicated_sims = []
-            for sim in valid_sims:
-                entity_id = sim.entity_id
-                if entity_id not in seen_entities:
-                    seen_entities[entity_id] = True
-                    deduplicated_sims.append(sim)
-
-            # Take top performers (max 10 for display)
-            top_sims = deduplicated_sims[:min(limit, 10)]
 
             items = []
             for i, sim in enumerate(top_sims, 1):
@@ -754,61 +648,39 @@ def get_top_performers(engine, timeframe='24h', limit=10):
                 return_color = "text-success" if sim.expected_return_pct and sim.expected_return_pct > 0 else "text-danger"
                 actual_color = "text-success" if actual_performance and actual_performance > 0 else "text-danger" if actual_performance and actual_performance < 0 else "text-muted"
 
-                items.append(
+                items.append(html.Div([
+                    html.Span(i, className="text-muted"),
                     html.Div([
-                        html.Div([
-                            html.Div([
-                                html.Span(f"#{i}", className="text-muted me-1", style={"fontSize": "0.65rem", "fontWeight": "bold"}),
-                                dbc.Button(
-                                    entity.entity_name if entity else sim.entity_id,
-                                    id={"type": "top-perf-detail-btn", "index": str(sim.prediction_id)},
-                                    color="link",
-                                    className="p-0 text-primary fw-bold text-decoration-none",
-                                    style={"fontSize": "0.75rem", "border": "none", "background": "none"},
-                                    title="View prediction details"
-                                ),
-                                dbc.Badge(sim.decision.upper(), color=decision_color, text_color="dark", className="ms-1", style={"fontSize": "0.6rem", "padding": "2px 4px"})
-                            ], className="d-flex align-items-center mb-1"),
-                            html.Div([
-                                html.Div([
-                                    html.Span("Exp: ", className="text-muted", style={"fontSize": "0.65rem"}),
-                                    html.Span(
-                                        f"{sim.expected_return_pct:+.2f}%" if sim.expected_return_pct else "N/A",
-                                        className=f"{return_color} fw-bold",
-                                        style={"fontSize": "0.7rem"}
-                                    )
-                                ], className="me-2"),
-                                html.Div([
-                                    html.Span("Risk: ", className="text-muted", style={"fontSize": "0.65rem"}),
-                                    html.Span(
-                                        f"{sim.risk_score:.2f}" if sim.risk_score else "N/A",
-                                        className=f"text-{risk_color} fw-bold",
-                                        style={"fontSize": "0.7rem"}
-                                    )
-                                ], className="me-2")
-                            ], className="d-flex flex-wrap mb-1"),
-                            # Actual Performance Row
-                            html.Div([
-                                html.Span("📊 ", style={"fontSize": "0.65rem"}),
-                                html.Span(
-                                    f"{actual_performance:+.2f}%" if actual_performance is not None else "—",
-                                    className=f"{actual_color} fw-bold",
-                                    style={"fontSize": "0.7rem"}
-                                ),
-                                html.Span(f" ({time_ago_str})" if time_ago_str else "", className="text-muted", style={"fontSize": "0.6rem", "marginLeft": "3px"})
-                            ], className="mb-1"),
-                            html.Div([
-                                html.Span(sim.horizon or "N/A", className="text-info me-2", style={"fontSize": "0.65rem"}),
-                                html.Span(
-                                    f"⏱️ {time_left_str}",
-                                    className="text-muted",
-                                    style={"fontSize": "0.6rem"}
-                                )
-                            ], className="d-flex")
-                        ], className="py-1 px-1"),
-                        html.Hr(className="my-0", style={"opacity": "0.3"}) if i < len(top_sims) else None
-                    ])
-                )
+                        dbc.Button(
+                            entity.entity_name if entity else sim.entity_id,
+                            id={"type": "top-perf-detail-btn", "index": str(sim.prediction_id)},
+                            color="link",
+                            title="View prediction details"
+                        ),
+                        dbc.Badge(sim.decision.upper(), color=decision_color, className="ms-2")
+                    ]),
+                    html.Strong(
+                        f"{sim.expected_return_pct:+.2f}%" if sim.expected_return_pct else "N/A",
+                        className=return_color,
+                        title="Expected return"
+                    ),
+                    html.Div([
+                        html.Span([
+                            "Actual ",
+                            html.Span(
+                                f"{actual_performance:+.2f}%" if actual_performance is not None else "—",
+                                className=actual_color
+                            ),
+                            f" ({time_ago_str})" if time_ago_str else "",
+                        ]),
+                        html.Span([
+                            "Risk ",
+                            html.Span(f"{sim.risk_score:.2f}" if sim.risk_score else "N/A",
+                                      className=f"text-{risk_color}"),
+                        ]),
+                        html.Span(icon_text("clock", f"{sim.horizon or 'N/A'}, {time_left_str}")),
+                    ], className="rank-meta"),
+                ], className="rank-item"))
 
             return html.Div(items)
 
@@ -816,7 +688,7 @@ def get_top_performers(engine, timeframe='24h', limit=10):
         import traceback
         traceback.print_exc()
         return html.Div([
-            html.Small("⚠️ Error loading top performers", className="text-warning mb-1 d-block", style={"fontSize": "0.75rem"}),
+            html.Small(icon_text("triangle-alert", "Error loading top performers"), className="text-warning mb-1 d-block", style={"fontSize": "0.75rem"}),
             html.Small(f"Error: {str(e)}", className="text-muted", style={"fontSize": "0.65rem"})
         ])
 
@@ -857,33 +729,36 @@ def _get_server_log_lines(limit: int):
         seen.add(key)
         entries.append((_as_naive_datetime(row.timestamp), line))
 
+    # File entries only fill up what the database could not provide: they are all
+    # older than the oldest row above. Read backwards, so a long history in the
+    # file costs nothing.
+    missing = limit - len(entries)
     for log_file in _FLAT_LOG_FILES:
-        if not log_file.exists():
+        if missing <= 0 or not log_file.exists():
             continue
+        file_entries = []
         try:
-            with open(log_file, encoding="utf-8", errors="ignore") as handle:
-                for raw_line in handle:
-                    line = raw_line.strip()
-                    if not line:
-                        continue
-                    match = _FLAT_LOG_PATTERN.match(line)
-                    if not match:
-                        continue
-                    try:
-                        parsed_ts = datetime.strptime(
-                            match.group("timestamp"), "%Y-%m-%d %H:%M:%S"
-                        )
-                    except ValueError:
-                        continue
-                    if earliest_db_timestamp and parsed_ts >= _as_naive_datetime(earliest_db_timestamp):
-                        continue
-                    key = ("file", parsed_ts.isoformat(), match.group("level"), match.group("message"))
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    entries.append((parsed_ts, line))
+            for raw_line in iter_lines_reversed(log_file):
+                line = raw_line.strip()
+                match = _FLAT_LOG_PATTERN.match(line)
+                if not match:
+                    continue
+                try:
+                    parsed_ts = datetime.strptime(match.group("timestamp"), "%Y-%m-%d %H:%M:%S")
+                except ValueError:
+                    continue
+                if earliest_db_timestamp and parsed_ts >= _as_naive_datetime(earliest_db_timestamp):
+                    continue
+                key = ("file", parsed_ts.isoformat(), match.group("level"), match.group("message"))
+                if key in seen:
+                    continue
+                seen.add(key)
+                file_entries.append((parsed_ts, line))
+                if len(file_entries) >= missing:
+                    break
         except OSError:
             continue
+        entries.extend(reversed(file_entries))
 
     if not entries:
         return []
@@ -893,12 +768,35 @@ def _get_server_log_lines(limit: int):
     return lines
 
 
-def get_server_logs(limit: int):
-    """Get recent server logs as a formatted string."""
-    lines = _get_server_log_lines(limit)
+def _format_server_logs(lines: list) -> str:
     if not lines:
         return "No logs yet. Start the pipeline or wait for activity...\n"
-    return "\n".join(lines) + "\n"
+    return strip_emoji("\n".join(lines)) + "\n"
+
+
+def get_daily_accuracy(db_engine, days: int = 30) -> tuple[list, list[float]]:
+    """Share of correct directions per evaluation day, oldest first."""
+    day = func.date(PredictionOutcome.evaluation_timestamp)
+    stmt = select(
+        day,
+        func.count().filter(PredictionOutcome.direction_correct.is_(True)),
+        func.count(),
+    ).where(
+        PredictionOutcome.direction_correct.is_not(None),
+        PredictionOutcome.evaluation_timestamp >= datetime.now(UTC) - timedelta(days=days),
+    ).group_by(day).order_by(day)
+    try:
+        with Session(db_engine) as db:
+            rows = db.execute(stmt).all()
+    except Exception as e:
+        logger.error(f"Error loading prediction accuracy: {e}", exc_info=True)
+        return [], []
+    return [row[0] for row in rows], [row[1] / row[2] for row in rows]
+
+
+def get_server_logs(limit: int):
+    """Get recent server logs as a formatted string."""
+    return _format_server_logs(_get_server_log_lines(limit))
 
 
 def register_callbacks(app):
@@ -916,33 +814,33 @@ def register_callbacks(app):
 
     @app.callback(
         Output("dashboard-metrics", "children"),
-        Input("interval-component", "n_intervals"),
+        tab_tick("dashboard"),
     )
-    @safe_callback(default_return=html.Div("⚠️ Unable to load metrics", className="text-warning"))
+    @safe_callback(default_return=html.Div(icon_text("triangle-alert", "Unable to load metrics"), className="text-warning"))
     def update_dashboard_metrics(n):
         return get_metrics(engine)
 
     @app.callback(
         Output("recent-news-table", "children"),
-        Input("interval-component", "n_intervals"),
+        tab_tick("dashboard"),
     )
-    @safe_callback(default_return=html.Div("⚠️ Unable to load news", className="text-warning"))
+    @safe_callback(default_return=html.Div(icon_text("triangle-alert", "Unable to load news"), className="text-warning"))
     def update_recent_news(n):
         return get_recent_news(engine, limit=50)
 
     @app.callback(
         Output("market-regime-display", "children"),
-        Input("interval-component", "n_intervals"),
+        tab_tick("dashboard"),
     )
-    @safe_callback(default_return=html.Div("⚠️ Unable to load market regime", className="text-warning"))
+    @safe_callback(default_return=html.Div(icon_text("triangle-alert", "Unable to load market regime"), className="text-warning"))
     def update_market_regime(n):
         return get_market_regime(engine)
 
     @app.callback(
         Output("live-agent-activity", "children"),
-        Input("interval-component", "n_intervals"),
+        tab_tick("dashboard"),
     )
-    @safe_callback(default_return=html.Div("⚠️ Unable to load activity", className="text-warning"))
+    @safe_callback(default_return=html.Div(icon_text("triangle-alert", "Unable to load activity"), className="text-warning"))
     def update_live_agent_activity(n):
         return get_live_agent_activity()
 
@@ -951,13 +849,15 @@ def register_callbacks(app):
             Output("server-logs-display", "children"),
             Output("server-logs-modal-display", "children"),
         ],
-        Input("interval-component", "n_intervals"),
+        tab_tick("dashboard"),
     )
     @safe_callback(default_return=["", ""])
     def update_server_logs(n):
+        # The card shows the tail of what the fullscreen view shows
+        lines = _get_server_log_lines(_SERVER_LOG_MODAL_LIMIT)
         return (
-            get_server_logs(_SERVER_LOG_CARD_LIMIT),
-            get_server_logs(_SERVER_LOG_MODAL_LIMIT),
+            _format_server_logs(lines[-_SERVER_LOG_CARD_LIMIT:]),
+            _format_server_logs(lines),
         )
 
     @app.callback(
@@ -984,19 +884,21 @@ def register_callbacks(app):
 
     @app.callback(
         Output("performance-chart", "figure"),
-        Input("interval-component", "n_intervals"),
+        tab_tick("dashboard"),
     )
     def update_performance_chart(n):
-        dates = pd.date_range(end=datetime.now(UTC), periods=30, freq="D")
-        accuracy = [0.65 + (i % 10) * 0.03 for i in range(30)]
+        dates, accuracy = get_daily_accuracy(engine)
         fig = go.Figure()
+        if not dates:
+            fig.add_annotation(text="No evaluated predictions yet", showarrow=False,
+                               xref="paper", yref="paper", x=0.5, y=0.5)
         fig.add_trace(
             go.Scatter(
                 x=dates,
                 y=accuracy,
                 mode="lines+markers",
                 name="Accuracy",
-                line=dict(color="#00d9ff", width=3),
+                line=dict(color="#5b9bff", width=3),
             )
         )
         apply_dark_theme(
@@ -1010,10 +912,10 @@ def register_callbacks(app):
 
     @app.callback(
         Output("top-performers-list", "children"),
-        [Input("interval-component", "n_intervals"),
+        [tab_tick("dashboard"),
          Input("top-performers-timeframe", "value")]
     )
-    @safe_callback(default_return=html.Div("⚠️ Unable to load top performers", className="text-warning"))
+    @safe_callback(default_return=html.Div(icon_text("triangle-alert", "Unable to load top performers"), className="text-warning"))
     def update_top_performers(n, timeframe):
         return get_top_performers(engine, timeframe=timeframe or '24h', limit=10)
 

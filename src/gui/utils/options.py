@@ -12,8 +12,8 @@ CHART_TIMEFRAME_OPTIONS = [
 ]
 
 CHART_TYPE_OPTIONS = [
-    {"label": "📊 Candlestick", "value": "candlestick"},
-    {"label": "📈 Line Chart", "value": "line"},
+    {"label": "Candlestick", "value": "candlestick"},
+    {"label": "Line Chart", "value": "line"},
 ]
 
 HORIZON_FILTER_OPTIONS = [

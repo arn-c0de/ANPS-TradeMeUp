@@ -6,6 +6,7 @@ value would let a caller append arbitrary variables (DATABASE_URL, API keys).
 
 import pytest
 
+from src.gui.tabs import settings
 from src.gui.tabs.settings import (
     LLM_MODELS,
     _env_bool,
@@ -26,7 +27,7 @@ def test_known_providers_accepted(provider):
     assert _validate_provider(provider) == provider
 
 
-@pytest.mark.parametrize("bad", ENV_INJECTIONS + ["", None, "bogus", "OLLAMA"])
+@pytest.mark.parametrize("bad", ENV_INJECTIONS + ["", None, "bogus", "OLLAMA", []])
 def test_unknown_providers_rejected(bad):
     with pytest.raises(ValueError):
         _validate_provider(bad)
@@ -40,7 +41,7 @@ def test_shipped_model_names_accepted(model):
     assert _validate_model_name(model) == model
 
 
-@pytest.mark.parametrize("bad", ENV_INJECTIONS + ["", None, 42, "a" * 101, "has space"])
+@pytest.mark.parametrize("bad", ENV_INJECTIONS + ["", None, 42, "a" * 101, "has space", "model\n"])
 def test_model_names_with_newlines_or_junk_rejected(bad):
     with pytest.raises(ValueError):
         _validate_model_name(bad)
@@ -65,3 +66,15 @@ def test_env_bool_always_yields_a_bare_literal(raw, expected):
     assert result == expected
     assert result in {"true", "false"}
     assert "\n" not in result and "\r" not in result
+
+
+def test_settings_update_preserves_other_values(tmp_path, monkeypatch):
+    path = tmp_path / ".env.local"
+    path.write_text("# Existing settings\nOPENAI_MODEL='old\nvalue'\nSECRET_KEY=fixture only")
+    monkeypatch.setattr(settings, "_env_local_path", lambda: path)
+
+    settings._update_env_file({"OPENAI_MODEL": "gpt-4o-mini", "LLM_PROVIDER": "openai"})
+
+    assert path.read_text() == (
+        "# Existing settings\nOPENAI_MODEL=gpt-4o-mini\nSECRET_KEY=fixture only\nLLM_PROVIDER=openai\n"
+    )

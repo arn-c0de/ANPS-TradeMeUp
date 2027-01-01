@@ -2,11 +2,13 @@
 Agent Control Tab - Start, Stop and Monitor Agents
 """
 
+import json
 import logging
 import os
 import platform
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -17,10 +19,12 @@ import dash_bootstrap_components as dbc
 from dash import Input, Output, State, dcc, html
 from sqlalchemy import select
 
+from src.gui.utils.icons import icon_text
+from src.gui.utils.ticks import tab_tick
 from src.models.database import SessionLocal
 from src.models.system_logs import SystemLog
 from src.utils.activity_logger import activity_logger
-from src.utils.process_utils import check_process_running, stop_process
+from src.utils.file_tail import tail_lines
 
 # Get project root
 PROJECT_ROOT = Path(__file__).parent.parent.parent.parent
@@ -38,23 +42,35 @@ _PIPELINE_LOG_FILES = (
 )
 
 
-def _find_continuous_pipeline_pid():
-    """Find a locally visible continuous pipeline process by command line."""
+def _find_continuous_pipeline():
+    """Find the worker running this checkout's continuous pipeline script."""
     try:
         import psutil
     except ImportError:
         return None
 
-    for proc in psutil.process_iter(["pid", "cmdline"]):
+    script = (PROJECT_ROOT / _CONTINUOUS_PIPELINE_SCRIPT).resolve()
+    for proc in psutil.process_iter():
         try:
-            cmdline = proc.info.get("cmdline") or []
-            if not cmdline:
+            argv = proc.cmdline()
+            if not argv or not Path(argv[0]).name.lower().startswith("python"):
                 continue
-            if _CONTINUOUS_PIPELINE_SCRIPT in " ".join(cmdline) and proc.pid != os.getpid():
-                return proc.pid
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            args = argv[1:]
+            if args[:1] == ["-u"]:
+                args = args[1:]
+            if not args or Path(args[0]).name != script.name:
+                continue
+            candidate = Path(args[0])
+            if not candidate.is_absolute():
+                candidate = Path(proc.cwd()) / candidate
+            if candidate.resolve() == script:
+                return proc
+        except (psutil.Error, OSError, RuntimeError):
             continue
     return None
+
+
+_LOG_TIMESTAMP_RE = re.compile(r"\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\]")
 
 
 def _has_recent_pipeline_activity(window_seconds: int = _PIPELINE_ACTIVITY_WINDOW_SECONDS) -> bool:
@@ -65,9 +81,6 @@ def _has_recent_pipeline_activity(window_seconds: int = _PIPELINE_ACTIVITY_WINDO
         "Starting Pipeline Iteration #",
         "All articles fully processed, waiting",
         "Pipeline console started",
-        "Pipeline process started",
-        "Full MVP Pipeline console opened",
-        "Quick Test console opened",
     )
     stop_signals = (
         "Continuous Pipeline STOPPED",
@@ -99,14 +112,19 @@ def _has_recent_pipeline_activity(window_seconds: int = _PIPELINE_ACTIVITY_WINDO
         if not log_path.exists():
             continue
         try:
-            with open(log_path, encoding="utf-8", errors="ignore") as f:
-                lines = f.readlines()[-120:]
+            lines = tail_lines(log_path, 120)
         except OSError:
             continue
 
         for line in reversed(lines):
             if not line.strip():
                 continue
+            # Without an age limit a killed pipeline counted as running forever
+            stamp = _LOG_TIMESTAMP_RE.match(line)
+            if stamp is None:
+                continue
+            if datetime.fromisoformat(stamp.group(1)).astimezone(UTC) < cutoff:
+                break
             if any(signal in line for signal in stop_signals):
                 return False
             if any(signal in line for signal in activity_signals):
@@ -114,17 +132,11 @@ def _has_recent_pipeline_activity(window_seconds: int = _PIPELINE_ACTIVITY_WINDO
     return False
 
 
-def _resolve_continuous_pipeline_state(current_state):
-    """Reconstruct pipeline state from runtime signals instead of only the Dash store."""
-    state = current_state or {}
-    pid = state.get("pid")
-
-    if pid and check_process_running(pid):
-        return {"running": True, "pid": pid}
-
-    local_pid = _find_continuous_pipeline_pid()
-    if local_pid:
-        return {"running": True, "pid": local_pid}
+def _resolve_continuous_pipeline_state():
+    """Reconstruct pipeline state from server-side runtime signals."""
+    process = _find_continuous_pipeline()
+    if process is not None:
+        return {"running": True, "pid": process.pid}
 
     if _has_recent_pipeline_activity():
         return {"running": True, "pid": None}
@@ -134,13 +146,13 @@ def _resolve_continuous_pipeline_state(current_state):
 
 def _request_continuous_pipeline_stop():
     """Send a cross-process stop request through the shared log table."""
-    activity_logger.log_activity(
-        "STOP_REQUEST",
-        "WARNING",
-        source="control",
-        component="continuous_pipeline",
-        details={"requested_at": datetime.now(UTC).isoformat()},
-    )
+    with SessionLocal.begin() as db:
+        db.add(SystemLog(
+            message="STOP_REQUEST",
+            level="WARNING",
+            source="control",
+            component="continuous_pipeline",
+        ))
 
 # Wrapper arguments are built from GUI state, and GUI state is attacker-controlled:
 # Dash callbacks are plain HTTP endpoints, so a client can put anything in a
@@ -153,7 +165,7 @@ def _coerce_batch_size(value, default: int = 50, minimum: int = 1, maximum: int 
     """Clamp a GUI-supplied batch size to a sane integer, falling back to a default."""
     try:
         parsed = int(value)
-    except (TypeError, ValueError):
+    except (OverflowError, TypeError, ValueError):
         return default
     return max(minimum, min(parsed, maximum))
 
@@ -163,7 +175,7 @@ def _validate_args(args):
     validated = []
     for arg in args or []:
         arg = str(arg)
-        if not _SAFE_ARG_RE.match(arg):
+        if not _SAFE_ARG_RE.fullmatch(arg):
             raise ValueError(f"Refusing to pass unsafe command argument: {arg!r}")
         validated.append(arg)
     return validated
@@ -175,35 +187,33 @@ def open_terminal_with_command(script_path, args=None, title="TradeMeUp"):
     ``args`` is a list of argument strings. It is validated against an allowlist
     and quoted for the target shell; never interpolate raw user input here.
     """
-    script_path = Path(script_path).absolute()
+    script_path = Path(script_path).resolve()
     args = _validate_args(args)
 
     if IS_WINDOWS:
-        # cmd.exe 'start' takes a command line, not an argv list. Arguments are
-        # allowlisted above, so no cmd metacharacters can survive to this point.
-        joined = subprocess.list2cmdline(args)
-        cmd = f'start "{title}" /D "{Path.cwd()}" "{script_path}" {joined}'
-        proc = subprocess.Popen(cmd, shell=True, cwd=str(Path.cwd()))
-        return proc
+        # Batch files require cmd.exe. Keep checkout path characters out of
+        # its command string by using a validated path relative to the cwd.
+        relative = script_path.relative_to(PROJECT_ROOT.resolve())
+        _validate_args(relative.parts)
+        return subprocess.Popen(
+            ["cmd.exe", "/d", "/c", str(relative), *args],
+            cwd=PROJECT_ROOT,
+            creationflags=subprocess.CREATE_NEW_CONSOLE,
+        )
 
     elif IS_LINUX:
         # Linux: try different terminal emulators
         terminals = [
-            ['gnome-terminal', '--', 'bash', '-c'],
+            ['gnome-terminal', '--'],
             ['xterm', '-hold', '-e'],
             ['konsole', '--hold', '-e'],
-            ['xfce4-terminal', '--hold', '-e'],
+            ['xfce4-terminal', '--hold', '--execute'],
         ]
-
-        # shlex.quote every component; the emulators below need a shell string.
-        command = " ".join(shlex.quote(part) for part in [str(script_path), *args])
-        command = f"{command}; exec bash"
 
         for term in terminals:
             try:
-                if subprocess.run(['which', term[0]], capture_output=True).returncode == 0:
-                    proc = subprocess.Popen(term + [command], cwd=str(Path.cwd()))
-                    return proc
+                if shutil.which(term[0]):
+                    return subprocess.Popen([*term, str(script_path), *args], cwd=PROJECT_ROOT)
             except (FileNotFoundError, subprocess.SubprocessError):
                 continue
 
@@ -217,7 +227,7 @@ def open_terminal_with_command(script_path, args=None, title="TradeMeUp"):
         # an AppleScript string literal, so quote for both layers.
         inner = " ".join(shlex.quote(part) for part in [str(script_path), *args])
         command = f"cd {shlex.quote(str(Path.cwd()))} && {inner}"
-        script = f'tell application "Terminal" to do script "{command}"'
+        script = f'tell application "Terminal" to do script {json.dumps(command, ensure_ascii=False)}'
         proc = subprocess.Popen(['osascript', '-e', script], cwd=str(Path.cwd()))
         return proc
 
@@ -225,258 +235,173 @@ def open_terminal_with_command(script_path, args=None, title="TradeMeUp"):
         raise OSError(f"Unsupported platform: {platform.system()}")
 
 
+_AGENT_OPTIONS = [
+    {"label": "Agent 1: Ingestion", "value": "ingestion"},
+    {"label": "Agent 1.5: Data Quality", "value": "quality"},
+    {"label": "Agent 2: Content Understanding", "value": "content"},
+    {"label": "Agent 3: Entity Mapping", "value": "entity"},
+    {"label": "Agent 4: Impact Scoring", "value": "impact"},
+    {"label": "Agent 4.5: Surprise Quantification", "value": "surprise"},
+    {"label": "Agent 5: Regime Detection", "value": "regime"},
+    {"label": "Agent 6: Predictions", "value": "predictions"},
+    {"label": "Agent 7: Fact Verification", "value": "fact_verification"},
+    {"label": "Agent 8: Correlation Analysis", "value": "correlation"},
+    {"label": "Agent 9: Signal Decay", "value": "signal_decay"},
+    {"label": "Agent 10: Scenario Generation", "value": "scenarios"},
+    {"label": "Agent 11: Confidence Calibration", "value": "calibration"},
+    {"label": "Agent 12: Meta Strategy", "value": "meta_strategy"},
+    {"label": "Agent 13: Model Performance", "value": "performance"},
+    {"label": "Agent 14: A/B Testing", "value": "ab_testing"},
+]
+
+
+def _run_block(icon_name: str, title: str, text: str, *children, **col_props) -> dbc.Col:
+    """One action inside a card: heading, one line of explanation, controls."""
+    return dbc.Col([
+        html.H6(icon_text(icon_name, title)),
+        html.P(text, className="text-muted small mb-2"),
+        *children,
+    ], className="run-block", **col_props)
+
+
 def create_layout():
     """Create agent control tab layout"""
     return dbc.Container([
-        # Control Panel
         dbc.Row([
+            # Left: everything that starts a run
             dbc.Col([
                 dbc.Card([
-                    dbc.CardHeader(html.H5("🎮 Pipeline Control Panel")),
+                    dbc.CardHeader(html.H5(icon_text("play", "Run Pipeline"))),
                     dbc.CardBody([
                         dbc.Row([
-                            # Full Pipeline
-                            dbc.Col([
-                                dbc.Card([
-                                    dbc.CardBody([
-                                        html.H6("🚀 Full MVP Pipeline", className="text-primary"),
-                                        html.P("Run all 8 agents sequentially", className="text-muted small"),
-                                        dbc.Button(
-                                            "Run Full Pipeline",
-                                            id="btn-run-full-pipeline",
-                                            color="primary",
-                                            className="w-100 mb-2"
-                                        ),
-                                        html.Small("~15 minutes", className="text-muted")
-                                    ])
-                                ], className="h-100")
-                            ], width=4),
-
-                            # Quick Test
-                            dbc.Col([
-                                dbc.Card([
-                                    dbc.CardBody([
-                                        html.H6("⚡ Quick Test", className="text-success"),
-                                        html.P("Process 3 articles (fast test)", className="text-muted small"),
-                                        dbc.Button(
-                                            "Run Quick Test",
-                                            id="btn-run-quick-test",
-                                            color="success",
-                                            className="w-100 mb-2"
-                                        ),
-                                        html.Small("~2 minutes", className="text-muted")
-                                    ])
-                                ], className="h-100")
-                            ], width=4),
-
-                            # Single Agent
-                            dbc.Col([
-                                dbc.Card([
-                                    dbc.CardBody([
-                                        html.H6("🎯 Single Agent", className="text-info"),
-                                        html.P("Run individual agent", className="text-muted small"),
-                                        dcc.Dropdown(
-                                            id="agent-selector",
-                                            options=[
-                                                {"label": "Agent 1: Ingestion", "value": "ingestion"},
-                                                {"label": "Agent 1.5: Data Quality", "value": "quality"},
-                                                {"label": "Agent 2: Content Understanding", "value": "content"},
-                                                {"label": "Agent 3: Entity Mapping", "value": "entity"},
-                                                {"label": "Agent 4: Impact Scoring", "value": "impact"},
-                                                {"label": "Agent 4.5: Surprise Quantification", "value": "surprise"},
-                                                {"label": "Agent 5: Regime Detection", "value": "regime"},
-                                                {"label": "Agent 6: Predictions", "value": "predictions"},
-                                                {"label": "Agent 7: Fact Verification", "value": "fact_verification"},
-                                                {"label": "Agent 8: Correlation Analysis", "value": "correlation"},
-                                                {"label": "Agent 9: Signal Decay", "value": "signal_decay"},
-                                                {"label": "Agent 10: Scenario Generation", "value": "scenarios"},
-                                                {"label": "Agent 11: Confidence Calibration", "value": "calibration"},
-                                                {"label": "Agent 12: Meta Strategy", "value": "meta_strategy"},
-                                                {"label": "Agent 13: Model Performance", "value": "performance"},
-                                                {"label": "Agent 14: A/B Testing", "value": "ab_testing"}
-                                            ],
-                                            placeholder="Select agent...",
-                                            className="mb-2"
-                                        ),
-                                        dbc.Button(
-                                            "Run Selected Agent",
-                                            id="btn-run-single-agent",
-                                            color="info",
-                                            className="w-100",
-                                            disabled=True
-                                        )
-                                    ])
-                                ], className="h-100")
-                            ], width=4)
-                        ])
-                    ])
-                ])
-            ], width=12)
-        ], className="mb-3"),
-
-        # Backfill Operations Section
-        dbc.Row([
-            dbc.Col([
-                dbc.Card([
-                    dbc.CardHeader(html.H5("🔄 Backfill Operations")),
-                    dbc.CardBody([
-                        html.P("Process existing articles for missing analyses", className="text-muted mb-3"),
-                        dbc.Row([
-                            # Full Backfill
-                            dbc.Col([
-                                dbc.Card([
-                                    dbc.CardBody([
-                                        html.H6("🔄 Full Backfill", className="text-warning"),
-                                        html.P("Complete all missing analyses", className="text-muted small"),
-                                        dbc.Button(
-                                            "Run Full Backfill",
-                                            id="btn-run-full-backfill",
-                                            color="warning",
-                                            className="w-100 mb-2"
-                                        ),
-                                        html.Small("All phases", className="text-muted")
-                                    ])
-                                ], className="h-100")
-                            ], width=3),
-
-                            # Selective Backfill
-                            dbc.Col([
-                                dbc.Card([
-                                    dbc.CardBody([
-                                        html.H6("🎯 Selective Backfill", className="text-info"),
-                                        html.P("Choose specific analyses", className="text-muted small"),
-                                        dbc.Checklist(
-                                            id="check-backfill-phases",
-                                            options=[
-                                                {"label": " Quality Assessment", "value": "quality"},
-                                                {"label": " Content Understanding", "value": "content"},
-                                                {"label": " Entity Mapping", "value": "entities"},
-                                                {"label": " Fact Verification", "value": "facts"},
-                                                {"label": " Surprise Scoring", "value": "surprises"},
-                                                {"label": " Impact Scoring", "value": "impact"},
-                                                {"label": " Predictions", "value": "predictions"}
-                                            ],
-                                            value=["facts", "surprises", "predictions"],
-                                            className="small"
-                                        ),
-                                        dbc.Button(
-                                            "Run Selected Phases",
-                                            id="btn-run-selective-backfill",
-                                            color="info",
-                                            className="w-100 mt-2",
-                                            size="sm"
-                                        )
-                                    ])
-                                ], className="h-100")
-                            ], width=5),
-
-                            # Backfill Options
-                            dbc.Col([
-                                dbc.Card([
-                                    dbc.CardBody([
-                                        html.H6("⚙️ Backfill Settings", className="text-secondary"),
-                                        dbc.Label("Batch Size:", className="small"),
-                                        dcc.Slider(
-                                            id="slider-backfill-batch",
-                                            min=10,
-                                            max=100,
-                                            step=10,
-                                            value=50,
-                                            marks={10: "10", 50: "50", 100: "100"},
-                                            tooltip={"placement": "bottom", "always_visible": True}
-                                        ),
-                                        html.Small("Articles per batch", className="text-muted d-block mb-2"),
-                                        dbc.Checklist(
-                                            id="check-backfill-openai",
-                                            options=[{"label": " Use OpenAI (faster)", "value": "openai"}],
-                                            value=["openai"],
-                                            className="small"
-                                        )
-                                    ])
-                                ], className="h-100")
-                            ], width=4)
-                        ])
-                    ])
-                ])
-            ], width=12)
-        ], className="mb-3"),
-
-        # Pipeline Options
-        dbc.Row([
-            dbc.Col([
-                dbc.Card([
-                    dbc.CardHeader(html.H6("⚙️ Pipeline Options")),
-                    dbc.CardBody([
+                            _run_block(
+                                "rocket", "Full Pipeline", "All agents in sequence, ~15 minutes",
+                                dbc.Button("Run Full Pipeline", id="btn-run-full-pipeline",
+                                           color="primary", size="sm", className="w-100"),
+                                md=4,
+                            ),
+                            _run_block(
+                                "zap", "Quick Test", "Process 3 articles, ~2 minutes",
+                                dbc.Button("Run Quick Test", id="btn-run-quick-test",
+                                           color="primary", outline=True, size="sm", className="w-100"),
+                                md=4,
+                            ),
+                            _run_block(
+                                "bot", "Single Agent", "Run one agent on its own",
+                                dcc.Dropdown(id="agent-selector", options=_AGENT_OPTIONS,
+                                             placeholder="Select agent...", className="mb-2"),
+                                dbc.Button("Run Selected Agent", id="btn-run-single-agent",
+                                           color="primary", outline=True, size="sm",
+                                           className="w-100", disabled=True),
+                                md=4,
+                            ),
+                        ], className="run-blocks"),
+                        html.Hr(),
                         dbc.Row([
                             dbc.Col([
-                                dbc.Label("Articles to Process:"),
+                                dbc.Label("Articles to process"),
                                 dcc.Slider(
                                     id="slider-article-limit",
-                                    min=1,
-                                    max=50,
-                                    step=1,
-                                    value=10,
+                                    min=1, max=50, step=1, value=10,
                                     marks={1: "1", 10: "10", 25: "25", 50: "50"},
-                                    tooltip={"placement": "bottom", "always_visible": True}
-                                )
-                            ], width=4),
-                            dbc.Col([
-                                dbc.Checklist(
-                                    id="check-force-refresh",
-                                    options=[{"label": " Force Refresh (ignore cache)", "value": "force"}],
-                                    value=[],
-                                    className="mt-4"
-                                )
-                            ], width=4),
-                            dbc.Col([
+                                ),
+                            ], md=8),
+                            dbc.Col(
                                 dbc.Checklist(
                                     id="check-verbose",
-                                    options=[{"label": " Verbose Logging", "value": "verbose"}],
+                                    options=[{"label": "Verbose logging", "value": "verbose"}],
                                     value=["verbose"],
-                                    className="mt-4"
-                                )
-                            ], width=4)
-                        ])
-                    ])
-                ])
-            ], width=12)
-        ], className="mb-3"),
+                                    switch=True,
+                                ),
+                                md=4,
+                            ),
+                        ], align="center"),
+                    ]),
+                ], className="mb-3"),
 
-        # Status Display
-        dbc.Row([
+                dbc.Card([
+                    dbc.CardHeader([
+                        html.H5(icon_text("history", "Backfill")),
+                        html.Span("Process existing articles for missing analyses",
+                                  className="text-muted small"),
+                    ]),
+                    dbc.CardBody(dbc.Row([
+                        _run_block(
+                            "layers", "Full Backfill", "Complete all missing analyses",
+                            dbc.Button("Run Full Backfill", id="btn-run-full-backfill",
+                                       color="warning", outline=True, size="sm", className="w-100"),
+                            md=4,
+                        ),
+                        _run_block(
+                            "target", "Selective Backfill", "Choose specific analyses",
+                            dbc.Checklist(
+                                id="check-backfill-phases",
+                                options=[
+                                    {"label": "Quality Assessment", "value": "quality"},
+                                    {"label": "Content Understanding", "value": "content"},
+                                    {"label": "Entity Mapping", "value": "entities"},
+                                    {"label": "Fact Verification", "value": "facts"},
+                                    {"label": "Surprise Scoring", "value": "surprises"},
+                                    {"label": "Impact Scoring", "value": "impact"},
+                                    {"label": "Predictions", "value": "predictions"},
+                                ],
+                                value=["facts", "surprises", "predictions"],
+                                className="small",
+                            ),
+                            dbc.Button("Run Selected Phases", id="btn-run-selective-backfill",
+                                       color="primary", outline=True, size="sm", className="w-100 mt-2"),
+                            md=4,
+                        ),
+                        _run_block(
+                            "sliders-horizontal", "Backfill Settings", "Articles per batch",
+                            dcc.Slider(
+                                id="slider-backfill-batch",
+                                min=10, max=100, step=10, value=50,
+                                marks={10: "10", 50: "50", 100: "100"},
+                            ),
+                            dbc.Checklist(
+                                id="check-backfill-openai",
+                                options=[{"label": "Use OpenAI (faster)", "value": "openai"}],
+                                value=["openai"],
+                                switch=True,
+                                className="small mt-2",
+                            ),
+                            md=4,
+                        ),
+                    ], className="run-blocks")),
+                ], className="mb-3"),
+            ], lg=7),
+
+            # Right: what is running and what it prints
             dbc.Col([
                 dbc.Card([
                     dbc.CardHeader([
-                        html.H6("📊 Execution Status", className="d-inline"),
-                        dbc.Badge("Idle", id="badge-pipeline-status", color="secondary", className="ms-2")
+                        html.H5(icon_text("activity", "Execution Status")),
+                        dbc.Badge("Idle", id="badge-pipeline-status", color="secondary"),
                     ]),
-                    dbc.CardBody([
-                        html.Div(id="pipeline-status-display", children=[
-                            html.P("No pipeline running. Select an option above to start.", className="text-muted")
-                        ])
-                    ])
-                ])
-            ], width=6),
-            dbc.Col([
+                    dbc.CardBody(html.Div(id="pipeline-status-display", children=[
+                        html.P("No pipeline running. Select an option to start.",
+                               className="text-muted mb-0")
+                    ])),
+                ], className="mb-3"),
                 dbc.Card([
-                    dbc.CardHeader(html.H6("📝 Execution Log")),
-                    dbc.CardBody([
-                        dcc.Textarea(
-                            id="pipeline-log",
-                            value="Waiting for pipeline execution...\n",
-                            style={"width": "100%", "height": "300px", "fontFamily": "monospace", "fontSize": "12px"},
-                            readOnly=True
-                        )
-                    ])
-                ])
-            ], width=6)
-        ], className="mb-3"),
+                    dbc.CardHeader(html.H5(icon_text("terminal", "Execution Log"))),
+                    dbc.CardBody(dcc.Textarea(
+                        id="pipeline-log",
+                        value="Waiting for pipeline execution...\n",
+                        className="log-view",
+                        style={"width": "100%", "height": "340px"},
+                        readOnly=True,
+                    )),
+                ], className="mb-3"),
+            ], lg=5),
+        ]),
 
         # Recent Executions
         dbc.Row([
             dbc.Col([
                 dbc.Card([
-                    dbc.CardHeader(html.H6("📜 Recent Executions")),
+                    dbc.CardHeader(html.H6(icon_text("history", "Recent Executions"))),
                     dbc.CardBody([
                         html.Div(id="recent-executions")
                     ])
@@ -679,10 +604,9 @@ def register_callbacks(app):
             Output("btn-stop-continuous", "disabled"),
         ],
         [Input("btn-start-continuous", "n_clicks"), Input("btn-stop-continuous", "n_clicks")],
-        State("continuous-pipeline-state", "data"),
         prevent_initial_call=True,
     )
-    def control_continuous_pipeline(start_clicks, stop_clicks, current_state):
+    def control_continuous_pipeline(start_clicks, stop_clicks):
         ctx = dash.callback_context
         if not ctx.triggered:
             return dash.no_update
@@ -702,7 +626,7 @@ def register_callbacks(app):
                 logger.error(error_msg)
                 return dash.no_update
             try:
-                process = open_terminal_with_command(wrapper_script, ["--interval", "300"], "ANPS-TradeMeUp Pipeline")
+                process = open_terminal_with_command(wrapper_script, [], "ANPS-TradeMeUp Pipeline")
                 logger.info("Started pipeline with PID: %s", process.pid)
                 activity_logger.log_activity(
                     "Continuous Pipeline console opened - Check the new terminal window",
@@ -715,23 +639,15 @@ def register_callbacks(app):
                 logger.error("Failed to start: %s", e, exc_info=True)
                 return dash.no_update
         if button_id == "btn-stop-continuous":
-            resolved_state = _resolve_continuous_pipeline_state(current_state)
-            stop_pid = resolved_state.get("pid")
-            stop_message = None
-
-            if stop_pid:
-                success, message = stop_process(stop_pid)
-                if success:
-                    stop_message = message
-                    activity_logger.log_activity(f"Continuous Pipeline STOPPED: {message}", "INFO")
-                else:
-                    activity_logger.log_activity(f"Warning stopping pipeline: {message}", "WARNING")
-            _request_continuous_pipeline_stop()
-            if stop_message is None:
-                activity_logger.log_activity(
-                    "Continuous Pipeline stop requested via shared control signal",
-                    "INFO",
-                )
+            try:
+                _request_continuous_pipeline_stop()
+            except Exception as exc:
+                logger.error("Could not request pipeline stop (%s)", type(exc).__name__)
+                return dash.no_update
+            activity_logger.log_activity(
+                "Continuous Pipeline stop requested via shared control signal",
+                "INFO",
+            )
             return ({"running": False, "pid": None}, False, True)
         return dash.no_update
 
@@ -741,12 +657,11 @@ def register_callbacks(app):
             Output("btn-start-continuous", "disabled", allow_duplicate=True),
             Output("btn-stop-continuous", "disabled", allow_duplicate=True),
         ],
-        Input("interval-component", "n_intervals"),
-        State("continuous-pipeline-state", "data"),
+        tab_tick("control"),
         prevent_initial_call=True,
     )
-    def sync_continuous_pipeline_state(n, current_state):
-        state = _resolve_continuous_pipeline_state(current_state)
+    def sync_continuous_pipeline_state(n):
+        state = _resolve_continuous_pipeline_state()
         return state, state["running"], False
 
     @app.callback(
@@ -784,20 +699,13 @@ def register_callbacks(app):
 
     @app.callback(
         Output("continuous-status", "children"),
-        Input("interval-component", "n_intervals"),
-        State("continuous-pipeline-state", "data"),
+        tab_tick("control"),
     )
-    def update_continuous_status(n, state):
-        resolved_state = _resolve_continuous_pipeline_state(state)
+    def update_continuous_status(n):
+        resolved_state = _resolve_continuous_pipeline_state()
         if resolved_state.get("running"):
-            return html.Div([
-                html.Span("🔄 ", className="text-success"),
-                html.Small("Auto Mode", className="text-success fw-bold"),
-            ])
-        return html.Div([
-            html.Span("⏸️ ", className="text-muted"),
-            html.Small("Manual Mode", className="text-muted"),
-        ])
+            return html.Div(icon_text("refresh-cw", "Auto mode"), className="status-pill text-success")
+        return html.Div(icon_text("pause", "Manual mode"), className="status-pill")
 
     @app.callback(
         Output("btn-run-single-agent", "disabled"),
@@ -812,7 +720,7 @@ def register_callbacks(app):
             Output("badge-pipeline-status", "children", allow_duplicate=True),
             Output("badge-pipeline-status", "color", allow_duplicate=True),
         ],
-        Input("interval-component", "n_intervals"),
+        tab_tick("control"),
         State("store-pipeline-state", "data"),
         prevent_initial_call=True,
     )
@@ -822,9 +730,7 @@ def register_callbacks(app):
         try:
             output_file = Path("logs") / "pipeline_output.log"
             if output_file.exists():
-                with open(output_file, encoding="utf-8", errors="ignore") as f:
-                    lines = f.readlines()
-                    recent = "".join(lines[-100:])
+                recent = "\n".join(tail_lines(output_file, 100))
                 if "PIPELINE COMPLETE" in recent or "COMPLETED SUCCESSFULLY" in recent:
                     return recent, "COMPLETED", "success"
                 if "ERROR" in recent and "Traceback" in recent:
@@ -832,8 +738,7 @@ def register_callbacks(app):
                 return recent, "RUNNING", "warning"
             log_file = Path("logs") / "pipeline_activity.log"
             if log_file.exists():
-                with open(log_file, encoding="utf-8", errors="ignore") as f:
-                    recent = "".join(f.readlines()[-50:])
+                recent = "\n".join(tail_lines(log_file, 50))
                 return recent, "RUNNING", "warning"
         except Exception:
             pass
@@ -842,16 +747,20 @@ def register_callbacks(app):
     @app.callback(
         _PIPELINE_OUTPUTS,
         Input("btn-run-full-pipeline", "n_clicks"),
-        [State("slider-article-limit", "value"), State("check-force-refresh", "value"), State("check-verbose", "value")],
+        [State("slider-article-limit", "value"), State("check-verbose", "value")],
         prevent_initial_call=True,
     )
-    def run_full_pipeline(n_clicks, limit, force, verbose):
+    def run_full_pipeline(n_clicks, limit, verbose):
         if not n_clicks:
             return dash.no_update
         activity_logger.log_activity("User initiated Full MVP Pipeline from GUI", "INFO")
         activity_logger.log_pipeline_start("ANPS-TradeMeUp MVP Pipeline (GUI)")
+        limit = _coerce_batch_size(limit, default=10, maximum=50)
+        args = ["--limit", str(limit)]
+        if "verbose" in (verbose or []):
+            args.append("--verbose")
         return _launch_wrapper(
-            "run_mvp_pipeline_wrapper", [],
+            "run_mvp_pipeline_wrapper", args,
             title="ANPS-TradeMeUp MVP Pipeline", agent="Full Pipeline (GUI)", run_type="full_pipeline",
             heading="Full MVP Pipeline console opened", details=f"Articles: {limit}\n" + _LOG_RULE + _WATCH_TERMINAL, started="Pipeline process started",
         )
@@ -900,7 +809,7 @@ def register_callbacks(app):
         activity_logger.log_activity("User initiated Selective Backfill from GUI", "INFO")
         args = ["--batch-size", str(_coerce_batch_size(batch_size))]
         args += [f"--skip-{phase}" for phase in _BACKFILL_PHASES if phase not in selected_phases]
-        phases = "".join(f"  ✓ {_BACKFILL_PHASES.get(phase, phase)}\n" for phase in selected_phases)
+        phases = "".join(f"  - {_BACKFILL_PHASES.get(phase, phase)}\n" for phase in selected_phases)
         return _launch_wrapper(
             "run_backfill_wrapper", args,
             title="ANPS-TradeMeUp Backfill", agent="Backfill (GUI)", run_type="selective_backfill",
@@ -909,7 +818,7 @@ def register_callbacks(app):
 
     @app.callback(
         Output("recent-executions", "children"),
-        Input("interval-component", "n_intervals"),
+        tab_tick("control"),
     )
     def update_recent_executions_cb(n):
         return get_recent_executions()

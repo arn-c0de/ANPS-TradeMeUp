@@ -9,6 +9,7 @@ import dash
 import dash_bootstrap_components as dbc
 from dash import Input, Output, State, html
 
+from src.gui.utils.icons import icon, icon_text
 from src.gui.utils.triggers import parse_component_id
 
 
@@ -17,11 +18,11 @@ def page_controls(page: int, total: int, page_size: int,
     """Prev/next buttons around a "Page 1 / 3 (45 records)" label."""
     total_pages = max(1, (total + page_size - 1) // page_size)
     return html.Div([
-        dbc.Button("← Prev", id=prev_id, size="sm", color="secondary",
+        dbc.Button(icon_text("chevron-left", "Prev"), id=prev_id, size="sm", color="secondary",
                    disabled=page == 0, className="me-2"),
         html.Span(f"Page {page + 1} / {total_pages}  ({total} records)",
                   id=info_id, className="text-muted small align-middle"),
-        dbc.Button("Next →", id=next_id, size="sm", color="secondary",
+        dbc.Button(["Next ", icon("chevron-right")], id=next_id, size="sm", color="secondary",
                    disabled=page >= total_pages - 1, className="ms-2"),
     ], className="d-flex align-items-center mt-3")
 
@@ -34,9 +35,9 @@ def delete_modal(kind: str, title: str, extra_body: list | None = None) -> dbc.M
         dbc.ModalBody([body, *extra_body] if extra_body else body),
         dbc.ModalFooter([
             dbc.Button("Cancel", id=f"db-{kind}-delete-cancel", color="secondary",
-                       className="me-2 rounded-2"),
+                       className="me-2"),
             dbc.Button("Delete", id=f"db-{kind}-delete-confirm", color="danger",
-                       className="rounded-2"),
+                       className=""),
         ])
     ], id=f"db-{kind}-delete-modal", is_open=False, backdrop="static")
 
@@ -90,8 +91,8 @@ def register_record_browser(
                     html.Tr([
                         *row_cells(row),
                         html.Td(
-                            dbc.Button("🗑", id={"type": f"db-{kind}-del-btn", "index": row[id_field]},
-                                       size="sm", color="outline-danger", className="py-0 px-2"),
+                            dbc.Button(icon("trash-2"), id={"type": f"db-{kind}-del-btn", "index": row[id_field]},
+                                       size="sm", color="danger", outline=True, title="Delete"),
                         ),
                     ]) for row in rows
                 ]),
@@ -111,8 +112,12 @@ def register_record_browser(
         prevent_initial_call=True,
     )
     def _paginate(_prev, _next, page):
+        # Re-rendering the buttons also fires this callback, without a click
+        trigger = dash.callback_context.triggered[0]
+        if not trigger["value"]:
+            return dash.no_update
         page = page or 0
-        if "prev" in dash.callback_context.triggered[0]["prop_id"]:
+        if "prev" in trigger["prop_id"]:
             return max(0, page - 1)
         return page + 1
 

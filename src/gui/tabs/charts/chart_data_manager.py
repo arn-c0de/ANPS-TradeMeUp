@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 
 import pandas as pd
 
-from src.services.market_data import market_data
+from src.services.market_data import market_data, period_covering
 
 logger = logging.getLogger(__name__)
 
@@ -34,15 +34,6 @@ LOAD_AMOUNTS = {
 
 # Bar size of the intraday timeframes; all others use daily bars
 INTRADAY_INTERVALS = {'1d_1m': '1m', '5d_5m': '5m'}
-
-# Periods yfinance accepts, with the number of days each one covers
-_PERIODS_BY_DAYS = ((7, '7d'), (30, '1mo'), (90, '3mo'), (180, '6mo'), (365, '1y'), (730, '2y'))
-_LONGEST_PERIOD = '5y'
-
-
-def _period_covering(days: int) -> str:
-    """Shortest yfinance period reaching ``days`` back from now."""
-    return next((period for limit, period in _PERIODS_BY_DAYS if days <= limit), _LONGEST_PERIOD)
 
 
 def _as_utc_aware(timestamp: datetime) -> datetime:
@@ -147,7 +138,7 @@ class ChartDataManager:
 
             # For future data, we typically want recent data up to now
             # Calculate period from current_latest_date to now
-            period = _period_covering((now_utc - current_latest_date).days)
+            period = period_covering((now_utc - current_latest_date).days)
 
             # Fetch data
             df = self.market_data.get_historical_data(symbol, period=period, interval=INTRADAY_INTERVALS.get(timeframe, '1d'))
@@ -194,7 +185,7 @@ class ChartDataManager:
             now_utc = pd.Timestamp.now(tz='UTC')
 
             # Calculate period string for yfinance
-            period = _period_covering((now_utc - target_start_date).days)
+            period = period_covering((now_utc - target_start_date).days)
 
             # Fetch data
             df = self.market_data.get_historical_data(symbol, period=period, interval=INTRADAY_INTERVALS.get(timeframe, '1d'))

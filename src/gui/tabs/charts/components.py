@@ -13,6 +13,7 @@ from src.gui.tabs.charts.live_charts import (
     create_multi_line_chart,
     create_price_indicator_card,
 )
+from src.gui.utils.icons import icon, icon_text
 from src.services.market_data import market_data
 
 from .data import _calculate_stats, _fetch_chart_data
@@ -268,7 +269,7 @@ def create_overlay_list(panel_id: str, symbol: str, overlays_data: dict = None, 
                 style={
                     'padding': '2px 4px',
                     'fontSize': '0.65rem',
-                    'color': '#888',
+                    'color': 'var(--muted)',
                     'fontStyle': 'italic'
                 }
             ),
@@ -281,8 +282,8 @@ def create_overlay_list(panel_id: str, symbol: str, overlays_data: dict = None, 
                 'flex': '1 1 auto',
                 'minWidth': '80px',  # Minimum width so it's visible
                 'minHeight': '20px',  # Minimum height so empty state is visible
-                'backgroundColor': '#111',
-                'border': '1px solid #333',
+                'backgroundColor': 'var(--surface-2)',
+                'border': '1px solid var(--border-strong)',
                 'borderRadius': '3px',
                 'padding': '2px 0',
                 'display': 'flex'  # Always visible
@@ -347,14 +348,14 @@ def create_overlay_list(panel_id: str, symbol: str, overlays_data: dict = None, 
             html.Button(
                 [
                     html.Span(name_str, style={'fontSize': '0.65rem', 'color': item['color'], 'fontWeight': 'bold'}),
-                    html.Span(price_str, style={'fontSize': '0.65rem', 'color': '#e8e8e8', 'marginLeft': '4px'})
+                    html.Span(price_str, style={'fontSize': '0.65rem', 'color': 'var(--text)', 'marginLeft': '4px'})
                 ],
                 id={"type": "overlay-list-item", "index": panel_id, "overlay_id": item['id']},
                 className="overlay-list-item",
                 style={
                     'padding': '2px 4px',
                     'cursor': 'pointer',
-                    'borderBottom': '1px solid #333',
+                    'borderBottom': '1px solid var(--border-strong)',
                     'display': 'flex',
                     'justifyContent': 'space-between',
                     'alignItems': 'center',
@@ -367,7 +368,7 @@ def create_overlay_list(panel_id: str, symbol: str, overlays_data: dict = None, 
                     'borderLeft': 'none',
                     'borderRight': 'none',
                     'textAlign': 'left',
-                    'color': '#e8e8e8'
+                    'color': 'var(--text)'
                 },
                 title=f"Click to center line at {price_str}"
             )
@@ -380,7 +381,7 @@ def create_overlay_list(panel_id: str, symbol: str, overlays_data: dict = None, 
                 style={
                     'padding': '2px 4px',
                     'fontSize': '0.65rem',
-                    'color': '#888',
+                    'color': 'var(--muted)',
                     'fontStyle': 'italic'
                 }
             )
@@ -397,8 +398,8 @@ def create_overlay_list(panel_id: str, symbol: str, overlays_data: dict = None, 
             'flex': '1 1 auto',  # Take remaining space
             'minWidth': '80px',  # Minimum width so it's visible
             'minHeight': '20px',  # Minimum height so empty state is visible
-            'backgroundColor': '#111',
-            'border': '1px solid #333',
+            'backgroundColor': 'var(--surface-2)',
+            'border': '1px solid var(--border-strong)',
             'borderRadius': '3px',
             'padding': '2px 0',
             'display': 'flex',  # Always visible
@@ -416,7 +417,7 @@ def create_trading_overlay(stats_data: dict = None, show_stats: bool = True, pan
     if show_stats and stats_data:
         stats_block = html.Div([
             html.Div([
-                html.Span([stats_data['arrow'], f" {stats_data['symbol']}"], className="fw-bold"),
+                html.Span([icon(stats_data['arrow']), f" {stats_data['symbol']}"], className="fw-bold"),
                 html.Span(f"${stats_data['current_price']:.2f}", className=f"text-{stats_data['color']} fw-bold")
             ], style={
                 'display': 'flex',
@@ -436,7 +437,7 @@ def create_trading_overlay(stats_data: dict = None, show_stats: bool = True, pan
     settings_button = None
     if panel_id:
         settings_button = dbc.Button(
-            html.I(className="fas fa-cog"),
+            icon("settings"),
             id={"type": "panel-settings-btn", "index": panel_id},
             color="dark",
             size="sm",
@@ -449,8 +450,8 @@ def create_trading_overlay(stats_data: dict = None, show_stats: bool = True, pan
                 'display': 'flex',
                 'alignItems': 'center',
                 'justifyContent': 'center',
-                'backgroundColor': '#111',
-                'border': '1px solid #333'
+                'backgroundColor': 'var(--surface-2)',
+                'border': '1px solid var(--border-strong)'
             },
             title="Chart Settings"
         )
@@ -472,18 +473,14 @@ def create_trading_overlay(stats_data: dict = None, show_stats: bool = True, pan
     overlay_list = None
     if panel_id:
         manage_button = dbc.Button(
-            [html.I(className="fas fa-layer-group"), " B/B"],
+            icon_text("layers", "B/B"),
             id={"type": "overlay-manage-btn", "index": panel_id},
             color="info",
             size="sm",
             outline=True,
             className="overlay-manage-btn",
-            style={
-                'width': '8.33%',  # Half of 16.67% (quarter of original 33%)
-                'minWidth': '25px',  # Minimum readable size
-                'fontSize': '0.55rem',  # Even smaller font
-                'padding': '1px 2px'  # Even tighter padding
-            }
+            title="Manage brackets and breaks",
+            style={'width': 'auto', 'flex': 'none'}
         )
 
         # Always create overlay list when panel_id exists (create_overlay_list handles None overlays_data)
@@ -518,14 +515,14 @@ def create_trading_overlay(stats_data: dict = None, show_stats: bool = True, pan
         'top': '10px',
         'left': '10px',
         'zIndex': '1500',
-        'backgroundColor': '#000',
+        'backgroundColor': 'var(--surface)',
         'opacity': '1',
-        'border': '1px solid #333',
+        'border': '1px solid var(--border-strong)',
         'padding': '6px',
         'borderRadius': '5px',
         'width': '175px',
         'minHeight': '0',
-        'color': '#e8e8e8',
+        'color': 'var(--text)',
         'display': 'flex',
         'flexDirection': 'column',
         'gap': '4px'
@@ -554,7 +551,7 @@ def create_chart_panel(panel_id: str, config: dict, show_controls: bool = True, 
         dbc.Row([
             dbc.Col([
                 html.Span(
-                    f"{'⭐ ' if is_favorite else ''}{symbol}",
+                    icon_text("star", symbol, "is-favorite") if is_favorite else symbol,
                     id={"type": "symbol-label", "index": panel_id},
                     className="fw-bold symbol-clickable",
                     style={'cursor': 'pointer', 'textDecoration': 'underline dotted', 'textUnderlineOffset': '3px'}
@@ -562,9 +559,9 @@ def create_chart_panel(panel_id: str, config: dict, show_controls: bool = True, 
             ], width=8),
             dbc.Col([
                 dbc.ButtonGroup([
-                    dbc.Button("⚙️", id={"type": "config-btn", "index": panel_id}, color="link", size="sm", className="text-light p-0"),
-                    dbc.Button("🔄", id={"type": "refresh-btn", "index": panel_id}, color="link", size="sm", className="text-light p-0"),
-                    dbc.Button("⭐" if not is_favorite else "★", id={"type": "favorite-btn", "index": panel_id}, color="link", size="sm", className="text-warning p-0")
+                    dbc.Button(icon("settings"), id={"type": "config-btn", "index": panel_id}, color="link", size="sm", className="text-light p-0"),
+                    dbc.Button(icon("refresh-cw"), id={"type": "refresh-btn", "index": panel_id}, color="link", size="sm", className="text-light p-0"),
+                    dbc.Button(icon("star"), id={"type": "favorite-btn", "index": panel_id}, color="link", size="sm", className="text-warning p-0" if is_favorite else "text-muted p-0", title="Favorite")
                 ], size="sm")
             ], width=4, className="text-end")
         ])
@@ -701,17 +698,17 @@ def render_multi_panel_layout(layout: str, panels_config: dict, fullscreen: bool
             dbc.CardBody([
                 dbc.Row([
                     dbc.Col([
-                        dbc.Label("📐 Layout Mode:", className="fw-bold me-2"),
+                        dbc.Label(icon_text("layout-dashboard", "Layout Mode:"), className="fw-bold me-2"),
                         dbc.ButtonGroup([
                             dbc.Button("Single", id="layout-single", color="primary", size="sm", outline=True),
-                            dbc.Button("Split ↔", id="layout-split-h", color="primary", size="sm", outline=True),
-                            dbc.Button("Split ↕", id="layout-split-v", color="primary", size="sm", outline=True),
-                            dbc.Button("Quad ⊞", id="layout-quad", color="primary", size="sm", outline=True)
+                            dbc.Button(icon_text("columns-2", "Split"), id="layout-split-h", color="primary", size="sm", outline=True),
+                            dbc.Button(icon_text("rows-2", "Split"), id="layout-split-v", color="primary", size="sm", outline=True),
+                            dbc.Button(icon_text("grid-2x2", "Quad"), id="layout-quad", color="primary", size="sm", outline=True)
                         ], className="me-3")
                     ], md=6),
                     dbc.Col([
-                        dbc.Button("🔄 Refresh All", id="refresh-all-panels-btn", color="success", size="sm", className="me-2"),
-                        dbc.Button("⭐ Manage Favorites", id="show-favorites-modal", color="warning", size="sm", className="me-2")
+                        dbc.Button(icon_text("refresh-cw", "Refresh All"), id="refresh-all-panels-btn", color="success", size="sm", className="me-2"),
+                        dbc.Button(icon_text("star", "Manage Favorites"), id="show-favorites-modal", color="warning", size="sm", className="me-2")
                         # Exit button is now in main layout, controlled by visibility callback
                     ], md=6, className="text-end")
                 ])
@@ -735,7 +732,7 @@ def render_multi_panel_layout(layout: str, panels_config: dict, fullscreen: bool
 
     if layout == 'single':
         if not (panels_config.get('panel-1') or {}).get('symbol'):
-            layout_content = dbc.Alert("No chart configured. Click ⚙️ to configure a chart.", color="info", className="mt-3")
+            layout_content = dbc.Alert("No chart configured. Use the settings button to configure a chart.", color="info", className="mt-3")
         else:
             layout_content = dbc.Row([panel_col('panel-1', width=12)])
 

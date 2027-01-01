@@ -1,16 +1,24 @@
 """Shared look of the dashboard's Plotly figures."""
 import plotly.graph_objects as go
 
+# Same values as the tokens in assets/theme_dark.css
+ACCENT = "#5b9bff"
+
 DARK_THEME = {
     "template": "plotly_dark",
     "paper_bgcolor": "rgba(0,0,0,0)",
     "plot_bgcolor": "rgba(0,0,0,0)",
+    "font": {"color": "#8f9bb0", "size": 11},
+    "margin": {"l": 48, "r": 20, "t": 16, "b": 40},
+    "colorway": [ACCENT, "#35c48a", "#e5b04a", "#f26d78", "#4fb9da", "#a78bfa"],
 }
 
 
 def apply_dark_theme(fig: go.Figure, **layout) -> go.Figure:
     """Give a figure the transparent dark look plus any extra layout options."""
-    return fig.update_layout(**DARK_THEME, **layout)
+    fig.update_layout(**{**DARK_THEME, **layout})
+    return fig.update_xaxes(gridcolor="#232c3b", zerolinecolor="#344055").update_yaxes(
+        gridcolor="#232c3b", zerolinecolor="#344055")
 
 
 def message_figure(text: str, *, color: str = "gray", size: int = 14,

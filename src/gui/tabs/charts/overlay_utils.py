@@ -32,6 +32,20 @@ def ensure_overlay_tab(overlays_data, tab_id):
     return tab_entry
 
 
+def open_overlay_tab(overlays_data, tab_id):
+    """Like ensure_overlay_tab, but start from the saved lines if the store has none.
+
+    The overlay modal also lists charts without an open tab. Those are addressed
+    as "SYMBOL_timeframe" and exist only in the database until they are edited.
+    """
+    tabs = overlays_data.setdefault("tabs", {})
+    if tab_id not in tabs:
+        saved = load_overlays_from_db()["tabs"].get(tab_id)
+        if saved:
+            tabs[tab_id] = saved
+    return ensure_overlay_tab(overlays_data, tab_id)
+
+
 def flatten_overlay_items(tab_overlays: dict):
     """Return list of (group, item) in stable order for shapes."""
     items = []
@@ -78,7 +92,11 @@ def load_overlays_from_db():
 
 
 def save_overlays_to_db(overlays_data, tabs_data):
-    """Save chart overlays to database."""
+    """Save the overlays of the charts in the store.
+
+    The store holds only open charts, so the saved lines of every other chart
+    must stay untouched.
+    """
     from sqlalchemy import delete
     from sqlalchemy.orm import Session
 
@@ -99,16 +117,15 @@ def save_overlays_to_db(overlays_data, tabs_data):
         )
 
         with Session(engine) as db:
-            deleted_count = db.execute(delete(ChartOverlay)).rowcount
-            logger.info("[DB Save] Deleted %d existing overlays", deleted_count)
-
             overlays = overlays_data.get("tabs", {})
             saved_count = 0
+            cleared = set()
+            used_ids = set()
             for tab_id, tab_data in overlays.items():
                 if tab_id in tab_map:
                     symbol, timeframe = tab_map[tab_id]
                 elif "_" in tab_id:
-                    parts = tab_id.split("_", 1)
+                    parts = tab_id.rsplit("_", 1)
                     if len(parts) == 2:
                         symbol, timeframe = parts
                     else:
@@ -129,6 +146,13 @@ def save_overlays_to_db(overlays_data, tabs_data):
                     tab_id,
                 )
 
+                if (symbol, timeframe) not in cleared:
+                    cleared.add((symbol, timeframe))
+                    db.execute(delete(ChartOverlay).where(
+                        ChartOverlay.symbol == symbol,
+                        ChartOverlay.timeframe == timeframe,
+                    ))
+
                 for group in ["brackets", "breaks"]:
                     items = tab_data.get(group, [])
                     logger.info("[DB Save]   %s: %d items", group, len(items))
@@ -137,6 +161,10 @@ def save_overlays_to_db(overlays_data, tabs_data):
                             overlay_id = uuid.UUID(item.get("id", ""))
                         except (ValueError, AttributeError):
                             overlay_id = uuid.uuid4()
+                        # Two tabs of the same chart hold the same saved lines
+                        if overlay_id in used_ids:
+                            continue
+                        used_ids.add(overlay_id)
 
                         overlay = ChartOverlay(
                             overlay_id=overlay_id,

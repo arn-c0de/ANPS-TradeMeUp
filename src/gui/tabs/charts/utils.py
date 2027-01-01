@@ -9,6 +9,7 @@ import plotly.graph_objects as go
 from dash import html
 
 from src.gui.tabs.charts.live_charts import create_candlestick_chart, create_line_chart
+from src.gui.utils.icons import icon
 
 
 def _build_stats_card(stats_data: dict):
@@ -20,7 +21,7 @@ def _build_stats_card(stats_data: dict):
         dbc.CardBody([
             dbc.Row([
                 dbc.Col([
-                    html.Span([stats_data['arrow'], f" {stats_data['symbol']} "], className="fw-bold me-2", style={"fontSize": "0.9rem"}),
+                    html.Span([icon(stats_data['arrow']), f" {stats_data['symbol']} "], className="fw-bold me-2", style={"fontSize": "0.9rem"}),
                     html.Span(f"${stats_data['current_price']:.2f}", className=f"text-{stats_data['color']} fw-bold me-2", style={"fontSize": "0.9rem"}),
                     html.Span(
                         f"{stats_data['price_change']:+.2f} ({stats_data['price_change_pct']:+.2f}%)",
