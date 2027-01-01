@@ -38,7 +38,7 @@ ANPS-TradeMeUp is a multi-agent news-to-market prediction system. It ingests fin
 
 ```bash
 ./run.sh install   # venv, .env with generated secrets, images
-./run.sh start     # start the stack and wait until it is healthy
+./run.sh start     # update, start and migrate the stack, then train the model in the background
 ./run.sh smoke     # verify connectivity and run the test suite
 ```
 

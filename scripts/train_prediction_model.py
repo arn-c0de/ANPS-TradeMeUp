@@ -168,6 +168,12 @@ def train(df, feature_names, min_samples: int):
     return model, metrics
 
 
+def is_useful(metrics: dict, min_samples: int) -> bool:
+    """Whether the model learned more than the most frequent direction."""
+    samples = metrics['train_samples'] + metrics['test_samples']
+    return samples >= min_samples and metrics.get('accuracy', 0) > metrics.get('majority_baseline', 1)
+
+
 def save_model(model, model_version: str) -> Path:
     """Write the fitted model where PredictionAgent looks for it."""
     model_dir = Path(settings.model_path)
@@ -197,15 +203,28 @@ def main():
                         help=f'Warn below this many samples (default: {DEFAULT_MIN_SAMPLES})')
     parser.add_argument('--dry-run', action='store_true',
                         help='Train and report, but do not write the model')
+    parser.add_argument('--only-if-useful', action='store_true',
+                        help='Keep the current state unless there are enough samples and '
+                             'the model beats the majority baseline')
     args = parser.parse_args()
 
     logger.info("Building dataset (%d days, %dd horizon)", args.days, args.horizon)
     df, feature_names = build_dataset(args.days, args.horizon)
 
-    model, metrics = train(df, feature_names, args.min_samples)
+    try:
+        model, metrics = train(df, feature_names, args.min_samples)
+    except SystemExit as reason:
+        if not args.only_if_useful:
+            raise
+        logger.info("No model trained: %s", reason)
+        return
 
     if args.dry_run:
         logger.info("Dry run - model not saved. Metrics: %s", metrics)
+        return
+
+    if args.only_if_useful and not is_useful(metrics, args.min_samples):
+        logger.info("Model not saved, it is not useful yet. Metrics: %s", metrics)
         return
 
     save_model(model, args.model_version)

@@ -6,6 +6,15 @@ All notable changes to this project will be documented in this file.
 
 ## [1.0.6] - 2027-01-01
 
+### Changed (run.sh)
+- `start` and `restart` update the images first, so new code and migrations are
+  always applied. Without a network they continue with the existing images
+- After every start, the prediction model is trained if it is missing or older than
+  30 days, and finished predictions are scored. This runs in the background and
+  logs to `logs/maintenance.log`; `./run.sh maintain` runs it in the foreground
+- Automatic training only saves a model that has enough samples and beats always
+  naming the most frequent direction
+
 ### Changed (accuracy per horizon)
 - Calibration, model weights, performance monitoring, A/B tests and the accuracy
   chart score each prediction by the return over its own horizon. Before, 1-day,

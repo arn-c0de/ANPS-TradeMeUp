@@ -3,10 +3,13 @@
 # TradeMeUp - control script
 # ============================================================================
 #   ./run.sh install    create venv, prepare .env, build the images
-#   ./run.sh start      bring the stack up and wait until it is healthy
+#   ./run.sh start      update the images, bring the stack up, migrate the
+#                       database and run the maintenance in the background
 #   ./run.sh stop       shut the stack down
-#   ./run.sh restart    stop, then start
+#   ./run.sh restart    update the images, stop, then start
 #   ./run.sh rebuild    rebuild the images from scratch and restart
+#   ./run.sh maintain   retrain the prediction model and score finished
+#                       predictions now, in the foreground
 #   ./run.sh status     containers, published ports, venv
 #   ./run.sh smoke      connectivity checks + the full test suite, per test
 #                       (--quick skips the suite)
@@ -206,8 +209,34 @@ cmd_install() {
 # ---------------------------------------------------------------------------
 # lifecycle
 # ---------------------------------------------------------------------------
+# The worker belongs to a Compose profile, which Compose ignores by default. Include
+# it if it runs, or it would survive a stop and keep running old code.
+include_running_worker() {
+    if [ -n "$(docker compose --profile worker ps --status running --quiet worker 2>/dev/null)" ]; then
+        export COMPOSE_PROFILES=worker
+    fi
+}
+
+# Code and migrations are part of the image, so an old image runs old code.
+# Unchanged layers come from the cache.
+update_images() {
+    info "updating images"
+    if compose_build; then
+        ok "images up to date"
+    else
+        warn "build failed (offline?) - continuing with the existing images"
+    fi
+}
+
 cmd_start() {
     require_docker
+    include_running_worker
+    update_images
+    start_stack
+}
+
+# The api container applies the database migrations before it reports healthy.
+start_stack() {
     check_port_conflicts
     info "starting stack"
     if ! docker compose up -d --wait --wait-timeout "$COMPOSE_TIMEOUT"; then
@@ -217,30 +246,52 @@ cmd_start() {
         docker compose logs --tail 25
         return 1
     fi
-    ok "all services healthy"
+    ok "all services healthy, database migrated"
+    start_maintenance
     cmd_status
     printf '\nrun %s./run.sh smoke%s to verify connectivity\n' "$C_BOLD" "$C_RESET"
 }
 
+# Price downloads can take minutes, so start does not wait for this.
+start_maintenance() {
+    if docker compose exec -d gui \
+        sh -c 'exec /app/scripts/docker/maintain.sh >/app/logs/maintenance.log 2>&1'; then
+        ok "model training and scoring run in the background (logs/maintenance.log)"
+    else
+        warn "could not start the maintenance - run ./run.sh maintain"
+    fi
+}
+
+cmd_maintain() {
+    require_docker
+    stack_running || die "the stack is not running - start it first with ./run.sh start"
+    docker compose exec -T gui /app/scripts/docker/maintain.sh --force
+}
+
 cmd_stop() {
     require_docker
+    include_running_worker
     info "stopping stack"
     docker compose down
     ok "stopped (the postgres volume is kept - use 'docker compose down -v' to wipe it)"
 }
 
 cmd_restart() {
+    require_docker
+    include_running_worker
+    update_images  # before stopping, to keep the downtime short
     cmd_stop
-    cmd_start
+    start_stack
 }
 
 cmd_rebuild() {
     require_docker
+    include_running_worker
     info "rebuilding images without cache"
     docker compose down
     compose_build --no-cache
     ok "images rebuilt"
-    cmd_start
+    start_stack
 }
 
 cmd_status() {
@@ -547,6 +598,7 @@ main() {
         stop)    cmd_stop ;;
         restart) cmd_restart ;;
         rebuild) cmd_rebuild ;;
+        maintain) cmd_maintain ;;
         status)  cmd_status ;;
         smoke)   cmd_smoke "$@" ;;
         test)    cmd_test ;;

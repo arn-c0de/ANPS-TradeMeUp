@@ -56,3 +56,97 @@ def test_watch_mode_notices_a_second_edit(tmp_path):
     third = signature()
     (tmp_path / "new.py").write_text("2")
     assert len({second, third, signature()}) == 3
+
+
+needs_run_sh = pytest.mark.skipif(
+    not (ROOT / "run.sh").exists(), reason="run.sh is not part of the image"
+)
+
+
+def run_control_script(tmp_path, command, **extra_env):
+    """Run run.sh with a docker stub and return its result and the docker calls."""
+    docker = tmp_path / "docker"
+    calls = tmp_path / "calls"
+    calls.write_text("")
+    docker.write_text(
+        f'#!/bin/sh\necho "$* [$COMPOSE_PROFILES]" >> "{calls}"\n'
+        'case "$*" in\n'
+        '  "compose build"*) exit "${BUILD_STATUS:-0}" ;;\n'
+        '  "compose ps --status"*) echo id ;;\n'
+        '  "compose --profile worker ps"*) echo "${WORKER:-}" ;;\n'
+        'esac\n'
+    )
+    docker.chmod(0o755)
+    env = {**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", **extra_env}
+    result = subprocess.run(["bash", ROOT / "run.sh", command], env=env,
+                            capture_output=True, text=True, timeout=30)
+    steps = [step for line in calls.read_text().splitlines()
+             for step in ("build", "down", "up", "exec")
+             if line.startswith(f"compose {step}")]
+    return result, steps, calls.read_text()
+
+
+@needs_run_sh
+@pytest.mark.parametrize(("command", "expected"), [
+    ("start", ["build", "up", "exec"]),
+    ("restart", ["build", "down", "up", "exec"]),
+    ("rebuild", ["down", "build", "up", "exec"]),
+    ("stop", ["down"]),
+    ("maintain", ["exec"]),
+])
+def test_control_script_updates_and_maintains(tmp_path, command, expected):
+    result, steps, calls = run_control_script(tmp_path, command)
+    assert result.returncode == 0, result.stderr
+    assert steps == expected
+    assert ("maintain.sh" in calls) == ("exec" in expected)
+
+
+@needs_run_sh
+@pytest.mark.parametrize("command", ["start", "restart", "rebuild", "stop"])
+def test_a_running_worker_is_included(tmp_path, command):
+    for worker, profile in (("id", "[worker]"), ("", "[]")):
+        _, _, calls = run_control_script(tmp_path, command, WORKER=worker, COMPOSE_PROFILES="")
+        lines = [line for line in calls.splitlines()
+                 if line.startswith(("compose build", "compose up", "compose down"))]
+        assert lines
+        assert all(line.endswith(profile) for line in lines)
+
+
+@needs_run_sh
+def test_start_works_without_a_new_build(tmp_path):
+    result, steps, _ = run_control_script(tmp_path, "start", BUILD_STATUS="1")
+    assert result.returncode == 0, result.stderr
+    assert steps == ["build", "up", "exec"]
+    assert "existing images" in result.stdout
+
+
+@pytest.mark.skipif(not shutil.which("flock"), reason="needs flock")
+def test_maintenance_trains_only_when_needed(tmp_path):
+    python = tmp_path / "python"
+    calls = tmp_path / "calls"
+    python.write_text(f'#!/bin/sh\necho "$*" >> "{calls}"\n')
+    python.chmod(0o755)
+    env = {**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+           "MODEL_PATH": str(tmp_path)}
+
+    def scripts(*args):
+        calls.write_text("")
+        subprocess.run(["sh", ROOT / "scripts/docker/maintain.sh", *args], env=env, check=True,
+                       capture_output=True)
+        return [Path(line.split()[0]).stem for line in calls.read_text().splitlines()]
+
+    both = ["train_prediction_model", "backfill_prediction_performance"]
+    assert scripts() == both
+    (tmp_path / "xgboost_v1.0.ubj").write_text("model")
+    assert scripts() == both[1:]
+    assert scripts("--force") == both
+
+
+def test_only_useful_models_replace_the_heuristic():
+    from scripts.train_prediction_model import is_useful
+
+    metrics = {"train_samples": 160, "test_samples": 40, "accuracy": 0.5, "majority_baseline": 0.4}
+    assert is_useful(metrics, 200)
+    assert not is_useful(metrics, 201)
+    assert not is_useful({**metrics, "accuracy": 0.4}, 200)
+    assert not is_useful({"train_samples": 300, "test_samples": 0}, 200)
