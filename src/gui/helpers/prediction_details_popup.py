@@ -1183,7 +1183,8 @@ def get_prediction_details(engine, prediction_id, load_performance=False, portfo
             return title, body, sync_trigger
 
     except Exception as e:
-        return "Error", dbc.Alert(f"Error loading prediction details: {str(e)}", color="danger"), None
+        logger.error(f"Error loading prediction details: {e}", exc_info=True)
+        return "Error", dbc.Alert("The prediction details could not be loaded. See the server logs.", color="danger"), None
 
 
 def create_prediction_modal():

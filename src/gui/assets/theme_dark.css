@@ -397,3 +397,21 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { transition: none !important; animation: none !important; }
 }
+
+/* Details popup while live prices load, which can take seconds */
+#prediction-modal-body[data-dash-is-loading] { min-height: 9rem; position: relative; }
+#prediction-modal-body[data-dash-is-loading] > * { opacity: 0.25; pointer-events: none; }
+#prediction-modal-body[data-dash-is-loading]::before {
+    content: "";
+    position: absolute;
+    top: 3.5rem;
+    left: calc(50% - 1rem);
+    z-index: 1;
+    width: 2rem;
+    height: 2rem;
+    border: 3px solid var(--border-strong);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: popup-loading 0.8s linear infinite;
+}
+@keyframes popup-loading { to { transform: rotate(360deg); } }
