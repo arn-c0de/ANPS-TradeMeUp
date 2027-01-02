@@ -3,6 +3,7 @@ from base64 import b64encode
 from hashlib import sha256
 
 import pytest
+from bs4 import BeautifulSoup
 from flask import Flask
 
 from src.gui import access
@@ -118,8 +119,11 @@ def test_dashboard_csp_allows_registered_scripts_and_disallows_inline_handlers()
     response = client.get("/")
     directives = dict(item.strip().split(" ", 1) for item in response.headers["Content-Security-Policy"].split(";"))
     sources = directives["script-src-elem"].split()
-    scripts = re.findall(r'<script(?: id="_dash-renderer" type="application/javascript")?>(.*?)</script>',
-                         response.text, re.DOTALL)
+    scripts = [
+        str(script.string or "")
+        for script in BeautifulSoup(response.text, "html.parser").find_all("script")
+        if not script.has_attr("src") and script.get("type") in (None, "application/javascript")
+    ]
     assert any("new DashRenderer" in script for script in scripts)
     assert any("dash_clientside" in script for script in scripts)
     hashes = [f"'sha256-{b64encode(sha256(script.encode()).digest()).decode()}'" for script in scripts]

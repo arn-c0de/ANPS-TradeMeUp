@@ -1,8 +1,8 @@
 """OpenAPI documentation served with integrity-checked browser assets."""
-import re
 from base64 import b64encode
 from hashlib import sha256
 from html import escape
+from html.parser import HTMLParser
 from urllib.parse import quote
 
 from fastapi import APIRouter, Request
@@ -25,7 +25,28 @@ _INTEGRITY = {
     _REDOC_JS: "sha384-TMQPFDjH2gQ6dm60e/+0G7pDvP0PcU4gm/CezzXOY2oUOn/JCugXuduWXQnMkYqJ",
 }
 _OAUTH_REDIRECT = "/docs/oauth2-redirect"
-_INLINE_SCRIPT = re.compile(r"<script>(.*?)</script>", re.DOTALL)
+
+
+class _InlineScripts(HTMLParser):
+    """Capture the source of the bare script elements in FastAPI's docs."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.scripts: list[str] = []
+        self._source: list[str] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "script" and not attrs:
+            self._source = []
+
+    def handle_data(self, data: str) -> None:
+        if self._source is not None:
+            self._source.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "script" and self._source is not None:
+            self.scripts.append("".join(self._source))
+            self._source = None
 
 
 def _docs_path(request: Request, path: str) -> str:
@@ -39,8 +60,12 @@ def _secure_docs(page: HTMLResponse, *, script_url: str | None = None) -> HTMLRe
     html = page.body.decode("utf-8")
     for url, digest in _INTEGRITY.items():
         html = html.replace(f'"{url}"', f'"{url}" integrity="{digest}" crossorigin="anonymous"')
+    inline = _InlineScripts()
+    # Browsers normalize line endings before computing CSP hashes.
+    inline.feed(html.replace("\r\n", "\n").replace("\r", "\n"))
+    inline.close()
     scripts = [script_url] if script_url else []
-    for script in _INLINE_SCRIPT.findall(html):
+    for script in inline.scripts:
         digest = b64encode(sha256(script.encode("utf-8")).digest()).decode("ascii")
         scripts.append(f"'sha256-{digest}'")
     sources = " ".join(scripts) or "'none'"

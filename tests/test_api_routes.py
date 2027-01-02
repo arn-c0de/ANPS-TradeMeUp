@@ -1,4 +1,3 @@
-import re
 from base64 import b64encode
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -8,6 +7,8 @@ from uuid import uuid4
 
 import psycopg
 import pytest
+from bs4 import BeautifulSoup
+from fastapi.responses import HTMLResponse
 from fastapi.testclient import TestClient
 from psycopg import sql
 from psycopg.errors import QueryCanceled
@@ -22,6 +23,7 @@ from scripts.db.configure_runtime_roles import (
 )
 from src.api import database
 from src.api.database import get_api_db
+from src.api.docs import _secure_docs
 from src.api.main import app
 from src.config.settings import settings
 from src.models.data_quality import DataQualityScore
@@ -93,16 +95,31 @@ def test_api_documentation_checks_cdn_asset_integrity(path, assets):
 def test_api_documentation_restricts_script_sources(path, inline_count):
     response = TestClient(app, base_url="http://localhost", root_path="/trade").get(path)
     assert response.status_code == 200
-    csp = response.headers["Content-Security-Policy"]
-    sources = re.search(r"script-src-elem ([^;]+)", csp)[1].split()
-    inline = re.findall(r"<script>(.*?)</script>", response.text, re.DOTALL)
+    directives = dict(item.strip().split(" ", 1) for item in response.headers["Content-Security-Policy"].split(";"))
+    sources = directives["script-src-elem"].split()
+    scripts = BeautifulSoup(response.text, "html.parser").find_all("script")
+    inline = [str(script.string or "") for script in scripts if not script.has_attr("src")]
     assert len(inline) == inline_count
     hashes = [f"'sha256-{b64encode(sha256(script.encode()).digest()).decode()}'" for script in inline]
-    external = re.findall(r'<script src="([^"]+)" integrity="sha384-[^"]+"', response.text)
+    external = [script for script in scripts if script.has_attr("src")]
     assert len(external) == (0 if path.endswith("oauth2-redirect") else 1)
-    assert set(sources) == {*external, *hashes}
-    assert "script-src-attr 'none'" in csp
-    assert "base-uri 'none'" in csp
+    assert all(script.get("integrity", "").startswith("sha384-") for script in external)
+    assert set(sources) == {script["src"] for script in external}.union(hashes)
+    assert directives["script-src-attr"] == "'none'"
+    assert directives["base-uri"] == "'none'"
+
+
+def test_docs_csp_hashes_script_source_with_browser_line_endings():
+    script = '\n  console.log("&amp;");\n'
+    page = HTMLResponse(
+        "<!-- <script>commented out</script> -->"
+        + "<script>" + script.replace("\n", "\r\n") + "</script>"
+    )
+
+    response = _secure_docs(page)
+
+    digest = b64encode(sha256(script.encode()).digest()).decode()
+    assert f"script-src-elem 'sha256-{digest}';" in response.headers["Content-Security-Policy"]
 
 
 @pytest.mark.parametrize("path", ["/docs", "/redoc"])
