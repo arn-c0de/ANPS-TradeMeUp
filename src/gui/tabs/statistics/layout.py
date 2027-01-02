@@ -6,7 +6,7 @@ import dash_bootstrap_components as dbc
 from dash import dcc, html
 
 from src.gui.utils.icons import icon_text
-from src.gui.utils.plot_theme import loading_figure
+from src.gui.utils.plot_theme import OVERVIEW_CONFIG, loading_figure
 
 
 def _entity_list_card(direction: str, icon_name: str, title: str) -> dbc.Col:
@@ -128,7 +128,7 @@ def create_layout():
                 dbc.Card(className="h-100", children=[
                     dbc.CardHeader(html.H5(icon_text("trending-up", "Event Type Distribution"))),
                     dbc.CardBody([
-                        dcc.Graph(id="event-distribution-chart", figure=loading_figure(), style={"height": "240px"})
+                        dcc.Graph(id="event-distribution-chart", figure=loading_figure(), config=OVERVIEW_CONFIG, style={"height": "240px"})
                     ])
                 ])
             ], lg=6),
@@ -136,7 +136,7 @@ def create_layout():
                 dbc.Card(className="h-100", children=[
                     dbc.CardHeader(html.H5(icon_text("target", "Quality Distribution"))),
                     dbc.CardBody([
-                        dcc.Graph(id="quality-distribution-chart", figure=loading_figure(), style={"height": "240px"})
+                        dcc.Graph(id="quality-distribution-chart", figure=loading_figure(), config=OVERVIEW_CONFIG, style={"height": "240px"})
                     ])
                 ])
             ], lg=6)
@@ -148,7 +148,7 @@ def create_layout():
                 dbc.Card(className="h-100", children=[
                     dbc.CardHeader(html.H5(icon_text("smile", "Sentiment Distribution"))),
                     dbc.CardBody([
-                        dcc.Graph(id="sentiment-distribution-chart", figure=loading_figure(), style={"height": "240px"})
+                        dcc.Graph(id="sentiment-distribution-chart", figure=loading_figure(), config=OVERVIEW_CONFIG, style={"height": "240px"})
                     ], style={"overflow": "hidden"})
                 ])
             ], lg=4),
@@ -156,7 +156,7 @@ def create_layout():
                 dbc.Card(className="h-100", children=[
                     dbc.CardHeader(html.H5(icon_text("zap", "Impact Score Distribution"))),
                     dbc.CardBody([
-                        dcc.Graph(id="impact-distribution-chart", figure=loading_figure(), style={"height": "240px"})
+                        dcc.Graph(id="impact-distribution-chart", figure=loading_figure(), config=OVERVIEW_CONFIG, style={"height": "240px"})
                     ], style={"overflow": "hidden"})
                 ])
             ], lg=4),
@@ -204,7 +204,7 @@ def create_layout():
                         ], className="d-flex align-items-center justify-content-between")
                     ]),
                     dbc.CardBody([
-                        dcc.Graph(id="entity-sentiment-chart", figure=loading_figure())
+                        dcc.Graph(id="entity-sentiment-chart", figure=loading_figure(), config=OVERVIEW_CONFIG)
                     ])
                 ])
             ], width=12)
@@ -253,7 +253,7 @@ def create_layout():
                 dbc.Card(className="h-100", children=[
                     dbc.CardHeader(html.H5(icon_text("newspaper", "News Volume Over Time"))),
                     dbc.CardBody([
-                        dcc.Graph(id="news-volume-chart", figure=loading_figure(), style={"height": "240px"})
+                        dcc.Graph(id="news-volume-chart", figure=loading_figure(), config=OVERVIEW_CONFIG, style={"height": "240px"})
                     ])
                 ])
             ], width=12)

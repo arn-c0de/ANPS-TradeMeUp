@@ -1,5 +1,5 @@
 /*
- * Live charts: tab bar, panels, trading overlay, splitters, fullscreen.
+ * Live charts: tab bar, panels, trading overlay, fullscreen.
  * Colors come from the tokens in theme_dark.css.
  */
 
@@ -423,37 +423,6 @@
     z-index: 3002 !important;
 }
 
-/* Resizable chart splitters */
-.chart-splitter-horizontal {
-    height: 8px;
-    background: linear-gradient(to bottom, rgba(91, 155, 255, 0.2), rgba(91, 155, 255, 0.4), rgba(91, 155, 255, 0.2));
-    cursor: ns-resize;
-    position: relative;
-    z-index: 100;
-    transition: background 0.2s ease;
-}
-.chart-splitter-horizontal:hover {
-    background: linear-gradient(to bottom, rgba(91, 155, 255, 0.4), rgba(91, 155, 255, 0.7), rgba(91, 155, 255, 0.4));
-}
-.chart-splitter-horizontal:active {
-    background: rgba(91, 155, 255, 0.8);
-}
-.chart-splitter-vertical {
-    width: 8px;
-    background: linear-gradient(to right, rgba(91, 155, 255, 0.2), rgba(91, 155, 255, 0.4), rgba(91, 155, 255, 0.2));
-    cursor: ew-resize;
-    position: relative;
-    z-index: 100;
-    transition: background 0.2s ease;
-    display: inline-block;
-    height: 100%;
-}
-.chart-splitter-vertical:hover {
-    background: linear-gradient(to right, rgba(91, 155, 255, 0.4), rgba(91, 155, 255, 0.7), rgba(91, 155, 255, 0.4));
-}
-.chart-splitter-vertical:active {
-    background: rgba(91, 155, 255, 0.8);
-}
 .resizable-panel {
     position: relative;
     overflow: hidden;

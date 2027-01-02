@@ -118,7 +118,7 @@ def test_undecided_model_implies_no_move(agent):
         def predict_proba(self, X):
             return np.array([[1 / 3, 1 / 3, 1 / 3]])
 
-    agent_with_model.model = _UndecidedModel()
+    agent_with_model.models = {'5d': _UndecidedModel()}
 
     from src.ml.feature_engineering import FeatureEngineer
 
@@ -130,3 +130,44 @@ def test_undecided_model_implies_no_move(agent):
 
     assert result['source'] == 'model'
     assert result['expected_return']['mean'] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_distribution_follows_the_volatility_of_the_ticker(agent):
+    """A bond fund and a chip maker got the same move from the same news."""
+    signal = features(impact=0.8, sentiment=0.6)
+    unknown, bond, chip = (
+        agent._predict_with_heuristics({**signal, 'daily_volatility': volatility}, '5d')
+        for volatility in (0.0, 0.003, 0.06)
+    )
+    assert unknown['expected_return']['sigma'] == pytest.approx(0.018 * 5 ** 0.5)
+    assert bond['expected_return']['sigma'] == pytest.approx(0.003 * 5 ** 0.5)
+    assert bond['expected_return']['mean'] < unknown['expected_return']['mean'] \
+        < chip['expected_return']['mean']
+    # A bond fund hardly ever leaves the 1% band that counts as flat
+    assert bond['direction_probabilities']['flat'] > 0.7
+    assert chip['direction_probabilities']['flat'] < 0.1
+
+
+def test_price_features_ignore_bars_after_the_prediction(monkeypatch):
+    from datetime import UTC, datetime
+
+    import pandas as pd
+
+    from src.ml.feature_engineering import FeatureEngineer
+
+    # Seconds, as yfinance delivers them
+    index = pd.date_range('2026-03-02', periods=60, freq='D', tz='America/New_York', unit='s')
+    closes = [100.0 * 1.01 ** (i % 2) for i in range(60)]
+    as_of = datetime(2026, 4, 20, 15, 30, 1, 123456, tzinfo=UTC)
+
+    def price_features(values):
+        monkeypatch.setattr('src.ml.feature_engineering.market_data.get_historical_data',
+                            lambda *_, **__: pd.DataFrame({'Close': values}, index=index))
+        return FeatureEngineer(None)._price_features('X', as_of)
+
+    before = price_features(closes)
+    assert before['daily_volatility'] == pytest.approx(0.01, rel=0.02)
+    # April 20 is still trading at that time, so its bar counts as the future
+    first_open = list(index.strftime('%m-%d')).index('04-20')
+    assert price_features(closes[:first_open] + [500.0] * (60 - first_open)) == before
+    assert price_features([None] * 50 + closes[50:])['daily_volatility'] == 0.0

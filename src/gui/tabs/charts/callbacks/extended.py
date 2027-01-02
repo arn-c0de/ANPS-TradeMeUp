@@ -5,15 +5,16 @@ Each related group of callbacks lives in its own module in this package; this
 module only registers them in the required order.
 """
 
-from .config_modals import register_config_modal_callbacks
+from .chart_clicks import register_chart_click_callbacks
+from .export import register_export_callbacks
 from .overlay_lists import register_overlay_list_callbacks
 from .overlay_modal import register_overlay_modal_callbacks
-from .panel_layout import register_panel_layout_callbacks
 from .panel_settings import register_panel_settings_callbacks
 from .price_cache import register_price_cache_callbacks
 from .render import register_render_callbacks
 from .scroll import register_scroll_callbacks
 from .tab_management import register_tab_management_callbacks
+from .toolbar import register_toolbar_callbacks
 
 
 def register_charts_extended(app):
@@ -26,7 +27,8 @@ def register_charts_extended(app):
     register_scroll_callbacks(app)
     register_tab_management_callbacks(app)
     register_render_callbacks(app)
+    register_toolbar_callbacks(app)
     register_panel_settings_callbacks(app)
-    register_panel_layout_callbacks(app)
-    register_config_modal_callbacks(app)
     register_overlay_list_callbacks(app)
+    register_chart_click_callbacks(app)
+    register_export_callbacks(app)

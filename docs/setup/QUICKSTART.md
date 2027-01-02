@@ -109,7 +109,9 @@ python scripts/db/test_db_connection.py
 - The Docker path uses an internal container database URL and runs Alembic plus schema bootstrap automatically.
 - Docker reads `.env`, including API keys. `.env.local` is only needed for local non-container development.
 - `OPENAI_MODEL` defaults to `gpt-4o-mini`.
-- `LLM_CONCURRENCY` sets how many LLM requests run at once. The default `0` means 4 for OpenAI and Anthropic and 1 for Ollama. For Ollama, raise it together with `OLLAMA_NUM_PARALLEL` on the server.
+- `ANTHROPIC_EFFORT` (`low`, `medium`, `high`) sets how much Claude thinks before it answers. The default is `low`, the fastest and cheapest.
+- `LLM_CONCURRENCY` sets how many LLM requests run at once. The default `0` means 8 for OpenAI and Anthropic and 1 for Ollama. For Ollama, raise it together with `OLLAMA_NUM_PARALLEL` on the server.
+- `ENABLE_EMBEDDINGS=false` skips the article embeddings and `ENABLE_FACT_CHECKING=false` the fact verification. Predictions use neither.
 
 ## Database management
 

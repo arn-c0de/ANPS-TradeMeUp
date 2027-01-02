@@ -7,16 +7,34 @@ from itertools import groupby
 import dash_bootstrap_components as dbc
 from dash import Input, Output, dcc, html
 from sqlalchemy import desc, distinct, func, select
-from sqlalchemy.orm import Session, load_only
+from sqlalchemy.orm import Session, aliased, load_only
 
 from src.gui.utils.callbacks import safe_callback
 from src.gui.utils.icons import icon_text
 from src.gui.utils.ticks import active_tab_state, live_callback, require_active_tab, tab_tick
 from src.models.analysis import ImpactScore
+from src.models.data_quality import DataQualityScore
 from src.models.database import SessionLocal, engine
 from src.models.processed_news import ProcessedNews, sentiment_overall_sql
 from src.models.raw_news import RawNews
+from src.services.news_records import PROCESSING_STATES, processing_state
 from src.utils.urls import public_web_link
+
+# The types the analysis prompt allows
+EVENT_TYPES = {
+    "earnings": "Earnings", "guidance": "Guidance", "m_and_a": "M&A", "product": "Product",
+    "regulation": "Regulation", "legal": "Legal", "personnel": "Personnel", "macro": "Macro",
+    "crisis": "Crisis", "other": "Other",
+}
+
+# Icon, label, color and explanation of an article without a usable analysis
+STATE_BADGES = {
+    "failed": ("triangle-alert", "Failed", "warning", "The language model gave no usable answer"),
+    "duplicate": ("layers", "Duplicate", "secondary", "Not analyzed. First reported as:"),
+    "skipped": ("x", "Skipped", "secondary", "Not analyzed because of its low quality score"),
+    "outdated": ("history", "Outdated", "secondary", "Not analyzed because it is too old"),
+    "waiting": ("clock", "Waiting", "info", "Not analyzed yet"),
+}
 
 
 def create_layout():
@@ -34,22 +52,17 @@ def create_layout():
                                     multi=True,
                                     placeholder="All sources..."
                                 )
-                            ], width=3),
+                            ], md=True),
                             dbc.Col([
                                 dbc.Label("Event Type"),
                                 dcc.Dropdown(
                                     id="news-event-filter",
-                                    options=[
-                                        {"label": "Earnings", "value": "earnings"},
-                                        {"label": "M&A", "value": "ma"},
-                                        {"label": "Guidance", "value": "guidance"},
-                                        {"label": "Product", "value": "product"},
-                                        {"label": "Regulatory", "value": "regulatory"}
-                                    ],
+                                    options=[{"label": label, "value": value}
+                                             for value, label in EVENT_TYPES.items()],
                                     multi=True,
                                     placeholder="All types..."
                                 )
-                            ], width=3),
+                            ], md=True),
                             dbc.Col([
                                 dbc.Label("Sentiment"),
                                 dcc.Dropdown(
@@ -61,7 +74,17 @@ def create_layout():
                                     ],
                                     placeholder="All sentiment..."
                                 )
-                            ], width=3),
+                            ], md=True),
+                            dbc.Col([
+                                dbc.Label("Status"),
+                                dcc.Dropdown(
+                                    id="news-state-filter",
+                                    options=[{"label": state.capitalize(), "value": state}
+                                             for state in PROCESSING_STATES],
+                                    multi=True,
+                                    placeholder="Any status..."
+                                )
+                            ], md=True),
                             dbc.Col([
                                 dbc.Label("Search"),
                                 dbc.Input(
@@ -69,7 +92,7 @@ def create_layout():
                                     type="text",
                                     placeholder="Search keywords..."
                                 )
-                            ], width=3)
+                            ], md=True)
                         ])
                     ], className="filter-bar")
                 ])
@@ -87,11 +110,17 @@ def create_layout():
     ], fluid=True)
 
 
-def get_news_feed(engine, sources=None, events=None, sentiment=None, search=None):
+def get_news_feed(engine, sources=None, events=None, sentiment=None, search=None, states=None):
     """Get news feed with filters"""
     with Session(engine) as db:
-        stmt = select(RawNews, ProcessedNews).outerjoin(
+        original = aliased(RawNews)
+        state = processing_state()
+        stmt = select(RawNews, ProcessedNews, state, original.title).outerjoin(
             ProcessedNews, RawNews.news_id == ProcessedNews.news_id
+        ).outerjoin(
+            DataQualityScore, RawNews.news_id == DataQualityScore.news_id
+        ).outerjoin(
+            original, original.news_id == DataQualityScore.duplicate_of
         ).options(
             # Only what a card shows; the article text alone is most of the row
             load_only(RawNews.title, RawNews.url, RawNews.source, RawNews.fetched_at),
@@ -104,6 +133,9 @@ def get_news_feed(engine, sources=None, events=None, sentiment=None, search=None
 
         if events:
             stmt = stmt.where(ProcessedNews.event_type.in_(events))
+
+        if states:
+            stmt = stmt.where(state.in_(states))
 
         if sentiment:
             # An analysed article without a score counts as neutral, as on its badge
@@ -130,7 +162,7 @@ def get_news_feed(engine, sources=None, events=None, sentiment=None, search=None
             return dbc.Alert("No news articles match your filters.", color="info")
 
         # Get all news IDs for batch loading impact scores
-        news_ids = [raw_news.news_id for raw_news, _ in results]
+        news_ids = [raw_news.news_id for raw_news, *_ in results]
 
         # Load all impact scores in one query
         impact_scores_dict = {}
@@ -151,7 +183,7 @@ def get_news_feed(engine, sources=None, events=None, sentiment=None, search=None
                 logger.warning(f"Error loading impact scores: {e}")
 
         rows = []
-        for raw_news, processed in results:
+        for raw_news, processed, article_state, original_title in results:
             # Get max impact score for this news article
             # Convert UUID to string for lookup (handles both UUID objects and strings)
             news_id_key = str(raw_news.news_id) if raw_news.news_id else None
@@ -175,7 +207,13 @@ def get_news_feed(engine, sources=None, events=None, sentiment=None, search=None
 
             # Impact score badge with color coding
             impact_badge = None
-            if max_impact is not None:
+            if article_state in STATE_BADGES:
+                badge_icon, label, color, explanation = STATE_BADGES[article_state]
+                impact_badge = dbc.Badge(
+                    icon_text(badge_icon, label), color=color,
+                    title=f"{explanation} {original_title}" if original_title else explanation,
+                )
+            elif max_impact is not None:
                 # Color coding: high (>=0.4) = success, medium (0.3-0.4) = warning, low (<0.3) = secondary
                 if max_impact >= 0.4:
                     impact_color = "success"
@@ -246,11 +284,12 @@ def register_callbacks(app):
             Input("news-event-filter", "value"),
             Input("news-sentiment-filter", "value"),
             Input("news-search-input", "value"),
+            Input("news-state-filter", "value"),
         ],
         [active_tab_state()],
         prevent_initial_call=True,
     )
     @safe_callback(default_return=html.Div(icon_text("triangle-alert", "Unable to load news feed"), className="text-warning p-3"))
-    def update_news_feed(n, sources, events, sentiment, search, active_tab):
+    def update_news_feed(n, sources, events, sentiment, search, states, active_tab):
         require_active_tab(active_tab, "news")
-        return get_news_feed(engine, sources, events, sentiment, search)
+        return get_news_feed(engine, sources, events, sentiment, search, states)

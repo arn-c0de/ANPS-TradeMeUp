@@ -13,6 +13,7 @@ from src.models.entities import Entity
 from src.models.predictions import Prediction, PredictionOutcome
 from src.services.market_data import period_covering
 from src.utils.prediction_math import (
+    direction_was_correct,
     get_actual_direction,
     get_expected_return_pct,
     get_predicted_direction,
@@ -114,7 +115,9 @@ class PredictionPerformanceService:
             now = datetime.now(UTC)
             created_at = prediction.created_at if prediction.created_at.tzinfo else prediction.created_at.replace(tzinfo=UTC)
             days_since_prediction = (now - created_at).days
-            period = period_covering(days_since_prediction + 5)  # Add buffer days
+            # Buffer days, and at least the month the simulation needs for its
+            # exit levels, so that both share one download.
+            period = period_covering(max(days_since_prediction + 5, 30))
 
             logger.debug(f"Fetching {period} historical data for {ticker}")
             # Get historical data
@@ -172,7 +175,10 @@ class PredictionPerformanceService:
             predicted_direction = get_predicted_direction(prediction, default='unknown')
             actual_direction = get_actual_direction(total_return)
 
-            is_correct = predicted_direction == actual_direction
+            # Same rule as the final score at the end of the horizon. Comparing
+            # the directions instead marked an "up" call with +0.5% as wrong
+            # here and as correct once the horizon had ended.
+            is_correct = bool(direction_was_correct(prediction, total_return))
 
             # Would buy/sell have worked?
             if predicted_direction == 'up':
@@ -278,13 +284,17 @@ class PredictionPerformanceService:
             or (r['predicted_direction'] == 'down' and r['total_return_pct'] < 0)
         )
         avg_return = sum(r['total_return_pct'] for r in results.values()) / len(results)
+        # A flat call takes no position, so it can neither win nor lose
+        directional_calls = sum(
+            1 for r in results.values() if r['predicted_direction'] in ('up', 'down')
+        )
 
         return {
             'total': len(results),
             'correct': correct,
             'accuracy': (correct / len(results)) * 100 if results else 0,
             'avg_return': avg_return,
-            'win_rate': (winning_calls / len(results)) * 100 if results else 0,
+            'win_rate': (winning_calls / directional_calls) * 100 if directional_calls else 0,
             'by_direction': self._stats_by_direction(results)
         }
 

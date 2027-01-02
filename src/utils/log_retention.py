@@ -13,13 +13,14 @@ def prune_system_logs() -> None:
 
         from src.models.database import SessionLocal
         from src.models.system_logs import SystemLog
+        from src.utils.pipeline_control import PAUSE_COMPONENT, not_pause_marker
 
         cutoff = datetime.now(UTC) - timedelta(hours=LOG_RETENTION_HOURS)
 
         with SessionLocal() as db:
             db.execute(
                 delete(SystemLog)
-                .where(SystemLog.timestamp < cutoff)
+                .where(SystemLog.timestamp < cutoff, not_pause_marker())
                 .execution_options(synchronize_session=False)
             )
 
@@ -29,9 +30,10 @@ def prune_system_logs() -> None:
                 db.execute(
                     text(
                         "DELETE FROM system_logs WHERE log_id IN "
-                        "(SELECT log_id FROM system_logs ORDER BY log_id ASC LIMIT :n)"
+                        "(SELECT log_id FROM system_logs WHERE component IS DISTINCT FROM :pause "
+                        "ORDER BY log_id ASC LIMIT :n)"
                     ),
-                    {"n": excess},
+                    {"n": excess, "pause": PAUSE_COMPONENT},
                 )
 
             db.commit()

@@ -23,6 +23,7 @@ def predictions_with_outcomes(db: Session, *criteria, limit: int | None = None) 
         select(
             Prediction.prediction_id,
             Prediction.model_version,
+            Prediction.horizon,
             Prediction.confidence,
             Prediction.direction_probabilities,
             Prediction.expected_return,

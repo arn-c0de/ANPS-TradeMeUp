@@ -4,10 +4,12 @@ import concurrent.futures
 
 import dash
 import dash_bootstrap_components as dbc
-from dash import Input, Output, html
+from dash import ClientsideFunction, Input, Output, State, callback_context, html
 
 # The shared provider singleton, not a per-module instance.
+from src.gui.tabs.charts.chart_options import TIMEFRAME_LABELS, chart_timeframe
 from src.gui.utils.icons import icon
+from src.gui.utils.price_format import format_price
 from src.services.market_data import market_data
 
 
@@ -18,10 +20,11 @@ def register_price_cache_callbacks(app):
         Output("chart-price-cache-store", "data"),
         [Input("chart-price-update-interval", "n_intervals"),
          Input("chart-tabs-store", "data"),
+         Input("refresh-all-panels", "n_clicks"),
          Input("tabs", "active_tab")],  # Check if Charts tab is active
         prevent_initial_call=False
     )
-    def update_price_cache(n_intervals, tabs_data, active_main_tab):
+    def update_price_cache(n_intervals, tabs_data, _refresh, active_main_tab):
         """Update price cache in background (non-blocking for UI).
         Only updates when Charts tab is active to save resources."""
         if active_main_tab != "charts":
@@ -33,6 +36,9 @@ def register_price_cache_callbacks(app):
 
         symbols = list(set(tab['symbol'] for tab in tabs))
         price_cache = {}
+        if callback_context.triggered_id == "refresh-all-panels":
+            for symbol in symbols:
+                market_data.forget_quote(symbol)
 
         def fetch_price(symbol):
             try:
@@ -49,6 +55,13 @@ def register_price_cache_callbacks(app):
 
         return price_cache
 
+    # Between two updates of the charts, price_charts.js shows the newest quotes in them
+    app.clientside_callback(
+        ClientsideFunction("charts", "onQuotes"),
+        Input("chart-price-cache-store", "data"),
+        [State("chart-overlays-store", "data"), State("chart-tabs-store", "data")],
+    )
+
     @app.callback(
         Output("chart-tab-buttons", "children"),
         [Input("chart-tabs-store", "data"),
@@ -60,11 +73,14 @@ def register_price_cache_callbacks(app):
         active_tab = tabs_data.get('active_tab')
         price_cache = price_cache or {}
 
+        symbols = [tab['symbol'] for tab in tabs]
         tab_buttons = []
         for tab in tabs:
             is_active = tab['id'] == active_tab
             symbol = tab['symbol']
-            timeframe = tab.get('timeframe', '1mo')
+            timeframe = TIMEFRAME_LABELS[chart_timeframe(tab)]
+            # Two charts of one symbol only differ in their timeframe
+            repeated = [html.Span(timeframe, className="chart-tab-timeframe")] if symbols.count(symbol) > 1 else []
 
             # Get cached price data (non-blocking)
             quote = price_cache.get(symbol)
@@ -78,7 +94,8 @@ def register_price_cache_callbacks(app):
 
                 tab_content = html.Span([
                     html.Span(symbol, className="chart-tab-symbol"),
-                    html.Span(f"${price:.2f}", className=price_class),
+                    *repeated,
+                    html.Span(format_price(price), className=price_class),
                     html.Span(f"{change:+.2f} ({change_pct:+.2f}%)", className=change_class)
                 ], className="chart-tab-label", title=f"{symbol} | {timeframe}")
             else:
@@ -97,15 +114,16 @@ def register_price_cache_callbacks(app):
                     outline=not is_active,
                     className=f"chart-tab-button{' active' if is_active else ''}"
                 ),
-                dbc.Button(
+                # The last chart cannot be closed
+                *([dbc.Button(
                     icon("x"),
                     id={"type": "chart-tab-close-btn", "index": tab['id']},
                     color="secondary",
                     size="sm",
                     outline=True,
                     className="chart-tab-close",
-                    title="Close tab"
-                )
+                    title="Close tab (or middle-click it)"
+                )] if len(tabs) > 1 else []),
             ], size="sm", className="chart-tab-group")
 
             tab_buttons.append(tab_button)

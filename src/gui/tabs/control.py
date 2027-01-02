@@ -25,6 +25,8 @@ from src.models.database import SessionLocal
 from src.models.system_logs import SystemLog
 from src.utils.activity_logger import activity_logger
 from src.utils.file_tail import tail_lines
+from src.utils.pipeline_control import clear_pause, is_pipeline_paused, set_pipeline_paused
+from src.utils.pipeline_lock import PipelineLock, is_pipeline_locked
 from src.utils.redact import redact_text
 
 # Get project root
@@ -140,6 +142,13 @@ def _resolve_continuous_pipeline_state():
     if process is not None:
         return {"running": True, "pid": process.pid}
 
+    # The worker holds this lock for its whole life, in any container. Its log
+    # goes quiet while it waits for the next iteration.
+    try:
+        return {"running": is_pipeline_locked(PipelineLock.CONTINUOUS), "pid": None}
+    except Exception as exc:
+        logger.debug("Could not read the pipeline lock (%s)", type(exc).__name__)
+
     if _has_recent_pipeline_activity():
         return {"running": True, "pid": None}
 
@@ -149,6 +158,7 @@ def _resolve_continuous_pipeline_state():
 def _request_continuous_pipeline_stop():
     """Send a cross-process stop request through the shared log table."""
     with SessionLocal.begin() as db:
+        clear_pause(db)  # the next start must not come up paused
         db.add(SystemLog(
             message="STOP_REQUEST",
             level="WARNING",
@@ -628,6 +638,7 @@ def register_callbacks(app):
                 logger.error(error_msg)
                 return dash.no_update
             try:
+                set_pipeline_paused(False)
                 process = open_terminal_with_command(wrapper_script, [], "ANPS-TradeMeUp Pipeline")
                 logger.info("Started pipeline with PID: %s", process.pid)
                 activity_logger.log_activity(
@@ -687,7 +698,7 @@ def register_callbacks(app):
                 logger.error(error_msg)
                 return {"status": "error", "message": str(error_msg)}
 
-            process = open_terminal_with_command(wrapper_script, [], "ANPS-TradeMeUp RSS Fetch")
+            process = open_terminal_with_command(wrapper_script, ["--once"], "ANPS-TradeMeUp RSS Fetch")
             logger.info("RSS fetch terminal opened with PID: %s", process.pid)
             activity_logger.log_activity(
                 "RSS Feed Fetch: Terminal window opened - Check the new window",
@@ -700,14 +711,41 @@ def register_callbacks(app):
             return {"status": "error", "message": str(e)}
 
     @app.callback(
-        Output("continuous-status", "children"),
-        tab_tick("control"),
+        [
+            Output("continuous-status", "children"),
+            Output("btn-pause-continuous", "disabled"),
+            Output("btn-pause-continuous", "style"),
+            Output("btn-resume-continuous", "style"),
+        ],
+        [
+            tab_tick("control"),
+            Input("continuous-pipeline-state", "data"),
+            Input("btn-pause-continuous", "n_clicks"),
+            Input("btn-resume-continuous", "n_clicks"),
+        ],
     )
-    def update_continuous_status(n):
-        resolved_state = _resolve_continuous_pipeline_state()
-        if resolved_state.get("running"):
-            return html.Div(icon_text("refresh-cw", "Auto mode"), className="status-pill text-success")
-        return html.Div(icon_text("pause", "Manual mode"), className="status-pill")
+    def update_continuous_status(n, state, pause_clicks, resume_clicks):
+        # Two buttons instead of a toggle: a click on an outdated page must not
+        # do the opposite of its label.
+        try:
+            if dash.ctx.triggered_id == "btn-pause-continuous" and pause_clicks:
+                set_pipeline_paused(True)
+            elif dash.ctx.triggered_id == "btn-resume-continuous" and resume_clicks:
+                set_pipeline_paused(False)
+            paused = is_pipeline_paused()
+        except Exception as exc:
+            logger.error("Could not read or change the pipeline pause (%s)", type(exc).__name__)
+            raise dash.exceptions.PreventUpdate from exc
+
+        running = _resolve_continuous_pipeline_state()["running"]
+        if paused:
+            pill = html.Div(icon_text("pause", "Auto paused"), className="status-pill text-warning")
+        elif running:
+            pill = html.Div(icon_text("refresh-cw", "Auto mode"), className="status-pill text-success")
+        else:
+            pill = html.Div(icon_text("square", "Manual mode"), className="status-pill")
+        shown, hidden = {}, {"display": "none"}
+        return pill, not running, hidden if paused else shown, shown if paused else hidden
 
     @app.callback(
         Output("btn-run-single-agent", "disabled"),

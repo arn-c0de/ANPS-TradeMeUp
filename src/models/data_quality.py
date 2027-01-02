@@ -7,6 +7,9 @@ from sqlalchemy.orm import relationship
 from src.models.database import Base, utc_now
 from src.models.types import GUID
 
+# Articles below this score are not worth an analysis by the language model
+MIN_ANALYSIS_QUALITY = 0.6
+
 
 class DataQualityScore(Base):
     """Model for data quality assessment of news articles."""

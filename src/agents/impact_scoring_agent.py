@@ -21,6 +21,7 @@ from src.models.database import get_scoped_session
 from src.models.entities import Entity, NewsEntityMapping
 from src.models.processed_news import ProcessedNews
 from src.models.raw_news import RawNews
+from src.utils.json_helpers import bounded_number, ensure_dict
 
 logger = logging.getLogger(__name__)
 
@@ -436,10 +437,15 @@ class ImpactScoringAgent:
                 try:
                     # Calculate impact
                     result = self._calculate_impact(
-                        db, news_id, mapping.entity_id, current_regime, surprise_factor
+                        db, news_id, mapping.entity_id, current_regime,
+                        # The results of one company are no surprise about the others
+                        surprise_factor if mapping.exposure_type == 'direct' else 1.0
                     )
 
                     if result:
+                        # Kept with the score, so that the prediction needs no
+                        # further query
+                        result['impact_breakdown']['entity_sentiment'] = mapping.sentiment
                         # Create impact score record
                         impact_score = ImpactScore(
                             score_id=uuid.uuid4(),
@@ -517,7 +523,9 @@ class ImpactScoringAgent:
             news_importance = self._calculate_news_importance(
                 source=news.source,
                 event_type=processed.event_type or 'other',
-                sentiment_confidence=processed.sentiment.get('confidence', 0.5) if processed.sentiment else 0.5,
+                sentiment_confidence=bounded_number(
+                    ensure_dict(processed.sentiment).get('confidence'), 0.0, 1.0, 0.5
+                ),
                 quality_score=quality.quality_score if quality else 0.7
             )
 

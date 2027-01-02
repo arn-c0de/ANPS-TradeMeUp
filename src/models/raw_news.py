@@ -22,7 +22,7 @@ class RawNews(Base):
     full_text = Column(Text, nullable=False)
     url = Column(Text, unique=True, nullable=False)
     language = Column(String(10))
-    content_hash = Column(String(64), unique=True)  # SHA-256 hash
+    content_hash = Column(String(64), unique=True)  # content_fingerprint()
     author = Column(String(200))
     metadata_ = Column("metadata", JSONB)  # Renamed to avoid SQLAlchemy reserved name
     created_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)

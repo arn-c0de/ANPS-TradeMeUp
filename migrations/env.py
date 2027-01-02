@@ -9,11 +9,13 @@ from alembic import context
 # Import all models to ensure they're registered
 from src.models.database import Base
 from src.models.raw_news import RawNews
+from src.models.news_fingerprint import NewsFingerprint
 from src.models.data_quality import DataQualityScore
 from src.models.processed_news import ProcessedNews
 from src.models.entities import Entity, NewsEntityMapping, EntityRelationship
 from src.models.analysis import ImpactScore, SurpriseScore, MarketRegime, SignalDecayModel
 from src.models.predictions import Prediction, PredictionOutcome, BacktestResult, MarketData
+from src.models.portfolio import PortfolioAsset, PortfolioCash, PortfolioTransaction
 from src.models.system_logs import SystemLog
 
 # Import settings

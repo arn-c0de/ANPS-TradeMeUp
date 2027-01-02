@@ -35,8 +35,10 @@ def protect_dashboard(server):
     server.config["MAX_CONTENT_LENGTH"] = MAX_DASHBOARD_REQUEST_BYTES
 
     @server.after_request
-    def prevent_dashboard_framing(response):
+    def set_security_headers(response):
         response.headers["X-Frame-Options"] = "DENY"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "same-origin"
         return response
 
     @server.before_request

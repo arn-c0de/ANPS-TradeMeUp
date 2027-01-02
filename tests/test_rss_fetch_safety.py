@@ -52,3 +52,16 @@ def test_rss_caps_bytes_before_parsing(rss_transport, monkeypatch):
 
     with pytest.raises(ValueError, match="size limit"):
         ingestion_agent._fetch_feed("https://feeds.example/feed")
+
+
+@pytest.mark.parametrize(("response", "reason"), [
+    (httpx.Response(404), "HTTP 404"),
+    (httpx.Response(301, headers={"Location": "https://moved.example/"}),
+     "RSS feed redirected to a different origin"),
+])
+def test_the_log_names_the_reason_of_a_failure_but_not_the_url(rss_transport, caplog, response, reason):
+    rss_transport(lambda request: response)
+    agent = ingestion_agent.IngestionAgent(db=None)
+    assert agent._parse_rss_feed("https://feeds.example/?key=secret", "Example") == []
+    assert f"Example ({reason})" in caplog.text
+    assert "secret" not in caplog.text

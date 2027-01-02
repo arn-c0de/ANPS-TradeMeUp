@@ -25,7 +25,10 @@ def test_local_dashboard_requires_trusted_host_and_origin(dashboard):
     protect_dashboard(dashboard)
     client = dashboard.test_client()
     assert client.get("/").status_code == 200
-    assert client.get("/").headers["X-Frame-Options"] == "DENY"
+    headers = client.get("/").headers
+    assert headers["X-Frame-Options"] == "DENY"
+    assert headers["X-Content-Type-Options"] == "nosniff"
+    assert headers["Referrer-Policy"] == "same-origin"
     assert client.get("/", base_url="http://untrusted.example").status_code == 400
     assert client.post("/_dash-update-component").status_code == 403
     assert client.post(

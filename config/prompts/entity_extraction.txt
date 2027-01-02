@@ -8,22 +8,30 @@ each field must contain - replace them with values from THIS article.
     {{
       "text": "<name as written in the article>",
       "type": "<company or sector>",
-      "ticker": "<stock ticker symbol, or null if unknown>",
+      "ticker": "<ticker as on Yahoo Finance, or null if unknown>",
       "confidence": <how clearly the article names it, 0.0-1.0>,
       "exposure_type": "<direct, indirect or supply_chain>",
-      "mention_count": <number of mentions>
+      "sentiment": <likely effect of this news on the share price of THIS entity, -1.0 to 1.0>
     }}
   ]
 }}
 
 Entity Types:
 - company: Public companies that can be traded (provide ticker if known)
+  Without a US listing, add the exchange suffix: Airbus is AIR.PA, Anglo American
+  is AAL.L. The bare AIR and AAL are other companies.
 - sector: Industry sectors (Technology, Finance, Healthcare, etc.)
 
 Exposure Types:
 - direct: Company explicitly discussed as the main subject
 - indirect: Sector or related companies affected
 - supply_chain: Supply chain relationships
+
+Sentiment - judge every entity on its own, not the tone of the article:
+  -1.0 strongly negative, 0.0 neutral or unclear, +1.0 strongly positive
+The same news can help one company and hurt another. If A wins a lawsuit against
+B, A is positive and B is negative. The same goes for market share, lost orders
+and the two sides of a takeover.
 
 DO NOT EXTRACT:
 - People and places
@@ -36,4 +44,4 @@ If the article names no tradeable company or sector, return {{"entities": []}}.
 Article Title: {title}
 Article Content: {content}
 
-Respond ONLY with the JSON object, no additional text.
+Respond ONLY with the JSON object, on one line without indentation, no additional text.

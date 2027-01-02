@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from src.models.analysis import MarketRegime
 from src.services.market_data import market_data as market_data_provider
+from src.services.market_data import period_covering
 from src.utils.json_helpers import clean_numpy_types
 from src.utils.warning_filters import silence_third_party_warnings
 
@@ -81,29 +82,38 @@ class RegimeDetectionAgent:
         """
         try:
             # Fetch S&P 500 data
-            spy_hist = market_data_provider.get_historical_data('SPY', period=f'{lookback_days}d')
+            # lookback_days counts sessions, a period counts calendar days.
+            # "252d" held about 176 sessions, so the 200-day average was never
+            # computed and the trend was always "sideways".
+            spy_hist = market_data_provider.get_historical_data(
+                'SPY', period=period_covering(lookback_days * 2)
+            )
+            closes = spy_hist['Close'].dropna() if spy_hist is not None and not spy_hist.empty else None
 
-            if spy_hist is None or spy_hist.empty:
+            if closes is None or closes.empty:
                 logger.warning("Failed to fetch SPY data - returning default indicators")
                 return self._get_default_indicators()
 
             # Fetch VIX data
-            vix_hist = market_data_provider.get_historical_data('^VIX', period='30d')
+            vix_hist = market_data_provider.get_historical_data('^VIX', period='1mo')
+            vix_closes = vix_hist['Close'].dropna() if vix_hist is not None and not vix_hist.empty else None
 
-            current_vix = vix_hist['Close'].iloc[-1] if (vix_hist is not None and not vix_hist.empty) else 20.0
-            current_spy = spy_hist['Close'].iloc[-1]
+            # A missing last value compares false with every threshold and
+            # would be classified as the most extreme regime.
+            current_vix = vix_closes.iloc[-1] if vix_closes is not None and not vix_closes.empty else 20.0
+            current_spy = closes.iloc[-1]
 
             # Calculate moving averages
-            ma50 = spy_hist['Close'].rolling(window=50).mean().iloc[-1] if len(spy_hist) >= 50 else current_spy
-            ma200 = spy_hist['Close'].rolling(window=200).mean().iloc[-1] if len(spy_hist) >= 200 else current_spy
+            ma50 = closes.rolling(window=50).mean().iloc[-1] if len(closes) >= 50 else current_spy
+            ma200 = closes.rolling(window=200).mean().iloc[-1] if len(closes) >= 200 else current_spy
 
             # Calculate volatility
-            returns = spy_hist['Close'].pct_change().dropna()
-            realized_vol = returns.std() * np.sqrt(252) if len(returns) > 0 else 0.15  # Annualized
+            returns = closes.pct_change().dropna().tail(lookback_days)
+            realized_vol = returns.std() * np.sqrt(252) if len(returns) > 1 else 0.15  # Annualized
 
             # Market breadth (simplified - would need advance/decline data)
-            recent_returns = spy_hist['Close'].pct_change(20).iloc[-1] if len(spy_hist) > 20 else 0
-            breadth_proxy = 1.0 if recent_returns > 0 else -1.0
+            recent_returns = closes.pct_change(20).iloc[-1] if len(closes) > 20 else 0
+            breadth_proxy = float(np.sign(recent_returns))
 
             return {
                 'vix': current_vix,

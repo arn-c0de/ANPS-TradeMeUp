@@ -79,6 +79,9 @@ class Settings(BaseSettings):
     # Anthropic
     anthropic_api_key: str = Field(default="", alias="ANTHROPIC_API_KEY", repr=False)
     anthropic_model: str = Field(default="claude-haiku-5-5", alias="ANTHROPIC_MODEL")
+    # How much Claude thinks before it answers. The pipeline asks for short
+    # extractions, where thinking costs more time and tokens than the answer.
+    anthropic_effort: Literal["low", "medium", "high"] = Field(default="low", alias="ANTHROPIC_EFFORT")
 
     # API Keys for data sources
     news_api_key: str = Field(default="", alias="NEWS_API_KEY", repr=False)
@@ -93,6 +96,8 @@ class Settings(BaseSettings):
 
     # Pipeline Phase Settings (enable/disable phases to optimize token usage)
     enable_fact_checking: bool = Field(default=True, alias="ENABLE_FACT_CHECKING")
+    # Nothing in the application reads the embeddings yet
+    enable_embeddings: bool = Field(default=True, alias="ENABLE_EMBEDDINGS")
     enable_calibration: bool = Field(default=True, alias="ENABLE_CALIBRATION")
     enable_meta_strategy: bool = Field(default=True, alias="ENABLE_META_STRATEGY")
     enable_scenarios: bool = Field(default=True, alias="ENABLE_SCENARIOS")
@@ -100,6 +105,8 @@ class Settings(BaseSettings):
 
     # Prediction Settings
     min_prediction_impact_threshold: float = Field(default=0.4, alias="MIN_PREDICTION_IMPACT_THRESHOLD")
+    # Predictions start at the time of the analysis, when older news is priced in
+    max_news_age_days: int = Field(default=7, ge=1, alias="MAX_NEWS_AGE_DAYS")
 
 
 # Global settings instance

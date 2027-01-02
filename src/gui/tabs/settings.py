@@ -13,20 +13,19 @@ import dash
 import dash_bootstrap_components as dbc
 from dash import Input, Output, State, dcc, html
 from dotenv.parser import parse_stream
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from src.config.settings import settings as _settings
 from src.gui.utils.icons import icon_text
-from src.models.analysis import FactVerification, ImpactScore, SignalDecayModel, SurpriseScore
-from src.models.data_quality import DataQualityScore
 from src.models.database import engine as _engine
 from src.models.database import utc_now
-from src.models.entities import Entity, EntityRelationship, NewsEntityMapping
+from src.models.entities import Entity, EntityRelationship
+from src.models.news_fingerprint import NewsFingerprint
 from src.models.predictions import Prediction, PredictionOutcome
-from src.models.processed_news import ProcessedNews
 from src.models.raw_news import RawNews
 from src.models.trading_simulation import TradingSimulation
+from src.services.news_records import delete_news
 from src.utils.activity_logger import activity_logger
 from src.utils.redact import redact_text
 
@@ -332,31 +331,9 @@ def _parse_day(value, end_of_day=False):
     return dt
 
 
-# Tables whose rows point at raw_news.news_id / predictions.prediction_id.
-# They have to be emptied first, or PostgreSQL rejects the delete with a
-# foreign-key violation.
-_NEWS_CHILDREN = (DataQualityScore, ProcessedNews, NewsEntityMapping, ImpactScore,
-                  SurpriseScore, SignalDecayModel, FactVerification)
+# Tables whose rows point at predictions.prediction_id. They have to be emptied
+# first, or PostgreSQL rejects the delete with a foreign-key violation.
 _PREDICTION_CHILDREN = (PredictionOutcome, TradingSimulation)
-
-
-def _delete_news(db, *conditions):
-    """Delete raw news matching conditions (all if none) plus dependent rows.
-
-    Returns (raw_news_deleted, processed_news_deleted).
-    """
-    news_ids = select(RawNews.news_id).where(*conditions)
-    # Duplicates elsewhere may point at a news item being deleted; keep them.
-    db.execute(update(DataQualityScore)
-               .where(DataQualityScore.duplicate_of.in_(news_ids))
-               .values(duplicate_of=None))
-    count_processed = 0
-    for model in _NEWS_CHILDREN:
-        deleted = db.execute(delete(model).where(model.news_id.in_(news_ids))).rowcount
-        if model is ProcessedNews:
-            count_processed = deleted
-    count_raw = db.execute(delete(RawNews).where(*conditions)).rowcount
-    return count_raw, count_processed
 
 
 def _delete_predictions(db, *conditions):
@@ -562,6 +539,7 @@ def register_callbacks(app):
             return True, html.Div([
                 html.H5("Delete News Articles", className="text-danger mb-3"),
                 html.P(f"You are about to delete: {timerange_text}"),
+                html.P("Deleted articles are not fetched again. Only clearing the entire database resets this."),
                 html.P("This action cannot be undone!", className="fw-bold text-warning"),
             ]), {"action": "clear_news", "params": {"range": news_range, "start": custom_start, "end": custom_end}}
         if bid == "btn-clear-predictions":
@@ -602,19 +580,20 @@ def register_callbacks(app):
                     time_range = params.get("range")
                     cutoff_date = _range_cutoff(time_range)
                     if time_range == "all":
-                        count_raw, count_processed = _delete_news(db)
+                        count_raw, count_processed = delete_news(db)
                     elif time_range == "custom" and params.get("start"):
                         conditions = [RawNews.created_at >= _parse_day(params["start"])]
                         if params.get("end"):
                             conditions.append(RawNews.created_at < _parse_day(params["end"], end_of_day=True))
-                        count_raw, count_processed = _delete_news(db, *conditions)
+                        count_raw, count_processed = delete_news(db, *conditions)
                     elif cutoff_date:
-                        count_raw, count_processed = _delete_news(db, RawNews.created_at >= cutoff_date)
+                        count_raw, count_processed = delete_news(db, RawNews.created_at >= cutoff_date)
                     else:
                         count_raw = count_processed = 0
                     db.commit()
-                    activity_logger.log_activity(f"Deleted {count_raw + count_processed} news articles", "INFO")
-                    news_msg = dbc.Alert(f"Successfully deleted {count_raw + count_processed} news articles", color="success", dismissable=True)
+                    # The processed rows are the analysis of the same articles
+                    activity_logger.log_activity(f"Deleted {count_raw} news articles", "INFO")
+                    news_msg = dbc.Alert(f"Successfully deleted {count_raw} news articles", color="success", dismissable=True)
                 elif action == "clear_predictions":
                     time_range = params.get("range")
                     cutoff_date = _range_cutoff(time_range)
@@ -629,7 +608,8 @@ def register_callbacks(app):
                     pred_msg = dbc.Alert(f"Successfully deleted {count} predictions", color="success", dismissable=True)
                 elif action == "clear_all":
                     _delete_predictions(db)
-                    _delete_news(db)
+                    delete_news(db)
+                    db.execute(delete(NewsFingerprint))
                     db.execute(delete(EntityRelationship))
                     db.execute(delete(Entity))
                     db.commit()

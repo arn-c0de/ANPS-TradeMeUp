@@ -1,6 +1,6 @@
 /*
  * ANPS-TradeMeUp Dashboard - design tokens, page shell and shared components.
- * Chart panels, overlays and splitters are styled in custom.css, icons in icons.css.
+ * Chart panels and overlays are styled in custom.css, icons in icons.css.
  *
  * Bootstrap runs in dark mode (data-bs-theme="dark"). Change a color here and
  * both Bootstrap and the Dash components follow. Tints use rgba(var(--x-rgb), a):

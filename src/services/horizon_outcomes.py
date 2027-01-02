@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from src.models.predictions import Prediction, PredictionOutcome
 from src.models.trading_simulation import TradingSimulation
+from src.services.entity_queries import priced_entity_ids
 from src.services.market_data import market_data, period_covering
 from src.utils.prediction_math import (
     direction_was_correct,
@@ -54,7 +55,15 @@ def normalize_daily_bars(frame: pd.DataFrame | None) -> pd.DataFrame | None:
     frame = frame.dropna(subset=['Close'])
     if getattr(frame.index, "tz", None) is not None:
         frame.index = frame.index.tz_convert("UTC").tz_localize(None)
+    # yfinance stamps bars in seconds. pandas refuses to search such an index
+    # for a time with microseconds, which every created_at has.
+    frame.index = frame.index.as_unit("ns")
     return frame if not frame.empty else None
+
+
+def completed_bars(bars: pd.DataFrame, as_of: datetime) -> pd.DataFrame:
+    """The bars that were final at ``as_of``, so that features cannot look ahead."""
+    return bars[bars.index <= naive_utc(as_of) - BAR_LENGTH]
 
 
 def forward_return(
@@ -109,6 +118,7 @@ def resolve_horizon_outcomes(
         .outerjoin(PredictionOutcome, PredictionOutcome.prediction_id == Prediction.prediction_id)
         .where(
             PredictionOutcome.horizon_resolved_at.is_(None),
+            Prediction.entity_id.in_(priced_entity_ids()),
             # A session never takes less than a calendar day
             or_(*(
                 and_(Prediction.horizon == horizon,

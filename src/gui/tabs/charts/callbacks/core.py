@@ -1,5 +1,5 @@
 """
-Chart tab core callbacks: ESC, fullscreen, quad mode, open-ticker, migrate IDs, sync overlays.
+Chart tab core callbacks: ESC, fullscreen, view mode, open-ticker, migrate IDs, sync overlays.
 """
 
 import copy
@@ -12,13 +12,14 @@ from dash import ALL, Input, Output, State
 from src.gui.tabs.charts.fullscreen_manager import (
     create_fullscreen_state,
     get_container_classname,
-    get_exit_button_style,
     get_fullscreen_state,
     get_toggle_button_config,
     toggle_fullscreen_state,
 )
 from src.gui.tabs.charts.overlay_utils import load_overlays_from_db, normalize_overlay_store
 from src.gui.utils.triggers import parse_component_id
+
+from .render import VIEW_PANELS, view_mode
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +35,7 @@ function(fullscreen_data) {
                 if (document.querySelectorAll('.modal.show').length > 0) return;
                 event.preventDefault();
                 event.stopPropagation();
-                var exitBtn = document.getElementById('exit-fullscreen-btn');
+                var exitBtn = document.getElementById('toggle-fullscreen-btn');
                 if (exitBtn) exitBtn.click();
                 else {
                     var escInput = document.getElementById('esc-key-listener');
@@ -63,7 +64,7 @@ def register_charts_core(app):
     )
 
     @app.callback(
-        Output("chart-display-area", "className"),
+        Output("chart-workspace", "className"),
         Input("chart-fullscreen-state", "data"),
         prevent_initial_call=False,
     )
@@ -72,37 +73,24 @@ def register_charts_core(app):
 
     @app.callback(
         Output("quad-mode-store", "data"),
-        [Input("layout-single", "n_clicks"), Input("layout-quad", "n_clicks")],
-        State("quad-mode-store", "data"),
+        [Input(f"layout-{mode}", "n_clicks") for mode in VIEW_PANELS],
         prevent_initial_call=True,
     )
-    def toggle_quad_mode(single_click, quad_click, quad_data):
-        from dash import callback_context
-
-        if not callback_context.triggered:
+    def select_view_mode(*clicks):
+        if not any(clicks):
             return dash.no_update
-        if quad_data is None:
-            quad_data = {"enabled": False, "selected_tabs": []}
-        trigger_id = callback_context.triggered[0]["prop_id"].split(".")[0]
-        if trigger_id == "layout-single" and single_click and single_click > 0:
-            quad_data["enabled"] = False
-        elif trigger_id == "layout-quad" and quad_click and quad_click > 0:
-            quad_data["enabled"] = True
-        else:
-            return dash.no_update
-        return quad_data
+        return {"mode": dash.callback_context.triggered_id.removeprefix("layout-")}
 
     @app.callback(
         Output("chart-fullscreen-state", "data"),
         [
             Input("toggle-fullscreen-btn", "n_clicks"),
-            Input("exit-fullscreen-btn", "n_clicks"),
             Input("esc-key-listener", "value"),
         ],
         State("chart-fullscreen-state", "data"),
         prevent_initial_call=True,
     )
-    def set_fullscreen_state(toggle_clicks, exit_clicks, esc_value, current_state):
+    def set_fullscreen_state(toggle_clicks, esc_value, current_state):
         from dash import callback_context
 
         if not callback_context.triggered:
@@ -110,7 +98,7 @@ def register_charts_core(app):
         trigger = callback_context.triggered[0]["prop_id"]
         if "toggle-fullscreen-btn" in trigger and toggle_clicks:
             return toggle_fullscreen_state(current_state)
-        if ("exit-fullscreen-btn" in trigger and exit_clicks) or ("esc-key-listener" in trigger and esc_value):
+        if "esc-key-listener" in trigger and esc_value:
             if get_fullscreen_state(current_state):
                 return create_fullscreen_state(False)
         return dash.no_update
@@ -119,7 +107,6 @@ def register_charts_core(app):
         [
             Output("toggle-fullscreen-btn", "children"),
             Output("toggle-fullscreen-btn", "color"),
-            Output("exit-fullscreen-btn", "style"),
         ],
         Input("chart-fullscreen-state", "data"),
         prevent_initial_call="initial_duplicate",
@@ -127,15 +114,17 @@ def register_charts_core(app):
     def update_fullscreen_ui(fullscreen_data):
         is_fs = get_fullscreen_state(fullscreen_data)
         btn_text, btn_color = get_toggle_button_config(is_fs)
-        return btn_text, btn_color, get_exit_button_style(is_fs)
+        return btn_text, btn_color
 
     @app.callback(
-        [Output("layout-single", "outline"), Output("layout-quad", "outline")],
+        [*(Output(f"layout-{mode}", "active") for mode in VIEW_PANELS), Output("layout-preset", "className")],
         Input("quad-mode-store", "data"),
     )
-    def highlight_active_layout_mode(quad_data):
-        en = quad_data.get("enabled", False)
-        return (en, not en)
+    def highlight_view_mode(quad_data):
+        """Mark the selected view; the column widths only matter with two columns."""
+        selected = view_mode(quad_data)
+        preset_class = "" if selected in ("split-h", "quad") else "d-none"
+        return *(mode == selected for mode in VIEW_PANELS), preset_class
 
     @app.callback(
         [
@@ -172,23 +161,19 @@ def register_charts_core(app):
         [
             Output("chart-tabs-store", "data", allow_duplicate=True),
             Output("chart-overlays-store", "data", allow_duplicate=True),
-            Output("chart-interaction-modes", "data", allow_duplicate=True),
             Output("chart-view-state", "data", allow_duplicate=True),
-            Output("quad-mode-store", "data", allow_duplicate=True),
         ],
         Input("url", "pathname"),
         [
             State("chart-tabs-store", "data"),
             State("chart-overlays-store", "data"),
-            State("chart-interaction-modes", "data"),
             State("chart-view-state", "data"),
-            State("quad-mode-store", "data"),
         ],
         prevent_initial_call="initial_duplicate",
     )
-    def migrate_tab_ids(pathname, tabs_data, overlays_data, interaction_modes, view_state, quad_data):
+    def migrate_tab_ids(pathname, tabs_data, overlays_data, view_state):
         if not tabs_data or not tabs_data.get("tabs"):
-            return dash.no_update, dash.no_update, dash.no_update, dash.no_update, dash.no_update
+            return dash.no_update, dash.no_update, dash.no_update
         tabs = tabs_data["tabs"]
         old_to_new = {}
         migrated = False
@@ -201,35 +186,25 @@ def register_charts_core(app):
                 tab["id"] = nid
                 migrated = True
         if not migrated:
-            return dash.no_update, dash.no_update, dash.no_update, dash.no_update, dash.no_update
+            return dash.no_update, dash.no_update, dash.no_update
         if tabs_data.get("active_tab") in old_to_new:
             tabs_data["active_tab"] = old_to_new[tabs_data["active_tab"]]
         tabs_data["tabs"] = tabs
         logger.info("Migrated %d tab IDs: %s", len(old_to_new), old_to_new)
         ov = copy.deepcopy(overlays_data) if overlays_data else {"tabs": {}}
-        im = copy.deepcopy(interaction_modes) if interaction_modes else {"tabs": {}}
         vs = copy.deepcopy(view_state) if view_state else {"tabs": {}}
-        qd = copy.deepcopy(quad_data) if quad_data else {"enabled": False, "selected_tabs": []}
         changed = False
         for oid, nid in old_to_new.items():
             if ov.get("tabs") and oid in ov["tabs"]:
                 ov["tabs"][nid] = ov["tabs"].pop(oid)
                 changed = True
-            if im.get("tabs") and oid in im["tabs"]:
-                im["tabs"][nid] = im["tabs"].pop(oid)
-                changed = True
             if vs.get("tabs") and oid in vs["tabs"]:
                 vs["tabs"][nid] = vs["tabs"].pop(oid)
                 changed = True
-        if qd.get("selected_tabs"):
-            qd["selected_tabs"] = [old_to_new.get(t, t) for t in qd["selected_tabs"]]
-            changed = True
         return (
             tabs_data,
             ov if changed else dash.no_update,
-            im if changed else dash.no_update,
             vs if changed else dash.no_update,
-            qd if changed else dash.no_update,
         )
 
     @app.callback(
@@ -243,30 +218,17 @@ def register_charts_core(app):
         tab_ids = {t.get("id") for t in tabs if t.get("id")}
         changed = False
 
-        # A tab opened later needs its saved lines too, not only the first one
-        missing = [t for t in tabs if t.get("id") and t["id"] not in overlays["tabs"]]
-        saved = load_overlays_from_db()["tabs"] if missing else {}
-        for tab in missing:
-            lines = saved.get(f"{tab.get('symbol')}_{tab.get('timeframe')}")
-            if lines:
-                overlays["tabs"][tab["id"]] = lines
-                changed = True
-        for tid in tab_ids:
-            if tid not in overlays["tabs"]:
-                overlays["tabs"][tid] = {"brackets": [], "breaks": []}
-                changed = True
-            else:
-                e = overlays["tabs"][tid]
-                if not isinstance(e, dict):
-                    overlays["tabs"][tid] = {"brackets": [], "breaks": []}
-                    changed = True
-                else:
-                    if "brackets" not in e:
-                        e["brackets"] = []
-                        changed = True
-                    if "breaks" not in e:
-                        e["breaks"] = []
-                        changed = True
+        # A symbol has the same lines in every timeframe
+        def is_current(tab):
+            lines = overlays["tabs"].get(tab["id"])
+            return isinstance(lines, dict) and lines.get("chart") == tab.get("symbol")
+
+        outdated = [t for t in tabs if t.get("id") and not is_current(t)]
+        saved = load_overlays_from_db()["tabs"] if outdated else {}
+        for tab in outdated:
+            lines = saved.get(tab.get("symbol")) or {"brackets": [], "breaks": []}
+            overlays["tabs"][tab["id"]] = {**lines, "chart": tab.get("symbol")}
+            changed = True
         for tid in list(overlays["tabs"].keys()):
             if tid not in tab_ids:
                 overlays["tabs"].pop(tid, None)

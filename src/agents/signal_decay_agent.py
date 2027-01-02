@@ -77,9 +77,10 @@ class SignalDecayAgent:
 
         elif model_type == 'power_law':
             # Power law decay: I(t) = I_0 / (1 + t/τ)^α
-            # τ = half_life, α = 2
+            # α = 2; τ is chosen so that I(half_life) = I_0 / 2. With τ equal
+            # to the half-life only a quarter was left at that point.
             alpha = 2.0
-            tau = half_life_hours
+            tau = half_life_hours / (2 ** (1 / alpha) - 1)
             decayed_impact = initial_impact / ((1 + time_elapsed_hours / tau) ** alpha)
 
         else:
@@ -223,7 +224,11 @@ class SignalDecayAgent:
             # violated the key as soon as an article named two entities.
             impact_scores = db.execute(select(
                 ImpactScore.news_id,
-                func.max(ImpactScore.impact_score).label('impact_score')
+                # The score is stored with the decay up to its scoring time.
+                # As the initial value it would be decayed a second time.
+                func.max(func.least(1.0, ImpactScore.impact_score / func.coalesce(
+                    func.nullif(ImpactScore.impact_breakdown['time_decay'].as_float(), 0), 1.0
+                ))).label('impact_score')
             ).outerjoin(
                 SignalDecayModel,
                 ImpactScore.news_id == SignalDecayModel.news_id

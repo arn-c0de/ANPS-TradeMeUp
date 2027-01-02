@@ -7,6 +7,7 @@ VALID_MAIN_TAB_IDS = {
     "news",
     "predictions",
     "simulations",
+    "portfolio",
     "statistics",
     "charts",
     "control",

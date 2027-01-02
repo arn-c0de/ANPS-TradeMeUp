@@ -21,6 +21,7 @@ Kinds: `route`, `table`, `api`, `env`, `def`, `mod`, `id` (Dash component ids), 
 | Task | Start here | Notes |
 |---|---|---|
 | Add or change an agent | `src/agents/` | Build with `src.agents.build_agent`; expose `process_batch()` and `get_statistics()` |
+| Known, changed and duplicate articles | `src/utils/news_identity.py` | Ingestion checks `news_fingerprints`, which outlives deleted articles; reprints are marked by `src/agents/data_quality_agent.py` |
 | Pipeline order, scheduling, continuous worker | `scripts/run_continuous_pipeline.py` | One-shot run: `scripts/run_mvp_pipeline.py` |
 | LLM provider, prompts, token use | `src/services/llm_service.py` | Prompt files: `config/prompts/` |
 | Market data, prices, rate limit | `src/services/market_data.py` | Use the shared `market_data` instance; a private one bypasses the rate limit |
@@ -28,9 +29,10 @@ Kinds: `route`, `table`, `api`, `env`, `def`, `mod`, `id` (Dash component ids), 
 | Accuracy at the end of the horizon | `src/services/horizon_outcomes.py` | Scoring reads it through `src/services/outcome_queries.py`; `actual_return` and `direction_correct` in the table are live values |
 | Prediction performance, outcomes | `src/services/prediction_performance_service.py` | Batch processing: `src/services/auto_prediction_processor.py` |
 | Trading simulation, risk, position size | `src/simulations/trading_simulator.py` | Stop loss and take profit: `src/simulations/exit_strategy.py` |
+| Own portfolio: trades, value, suggestions | `src/services/portfolio_ledger.py` | Holdings follow from the trades and are never stored. Prices and currencies: `src/services/portfolio_valuation.py`; suggestions: `src/services/portfolio_advice.py`; CSV: `src/services/portfolio_csv.py`; check of the signals: `scripts/evaluate_portfolio_signals.py`; tab: `src/gui/tabs/portfolio.py` |
 | Database schema, migration | `src/models/` | Alembic revisions: `migrations/versions/` |
 | GUI tab, layout, callbacks | `src/gui/tabs/` | Each tab has `create_layout()` and `register_callbacks(app)`; wired up in `src/gui/app.py` |
-| Live charts, overlays, panels | `src/gui/tabs/charts/` | Callbacks are split by topic in `callbacks/` |
+| Live charts, overlays, panels | `src/gui/tabs/charts/` | Figure: `price_figure.py`; panel: `panel.py`; settings: `chart_options.py`; indicators: `indicators.py`; keys: `SHORTCUTS` in `layout.py`; browser part: `src/gui/assets/price_charts.js`; callbacks by topic in `callbacks/` |
 | REST endpoint | `src/api/routers/` | App setup: `src/api/main.py` |
 | Settings, environment variables | `src/config/settings.py` | Document new variables in `.env.example` |
 | Docker, start, stop, logs, smoke test | `run.sh` | Compose file: `docker-compose.yml` |
@@ -40,8 +42,10 @@ Kinds: `route`, `table`, `api`, `env`, `def`, `mod`, `id` (Dash component ids), 
 | Need | Use |
 |---|---|
 | Database session | `get_scoped_session()` in `src/models/database.py` (commits, rolls back, closes) |
+| Delete what was derived from an article | `delete_news_analysis()` in `src/services/news_records.py` |
 | Current time | `utc_now()` in `src/models/database.py`; timestamp columns are timezone-aware |
 | JSONB values, numpy conversion | `src/utils/json_helpers.py` |
+| Numbers and text from an LLM reply | `bounded_number()`, `plain_text()` in `src/utils/json_helpers.py`; `ClippedString` in `src/models/types.py` for the column |
 | Direction and expected return of a prediction | `src/utils/prediction_math.py` |
 | Id of a clicked Dash component | `parse_component_id()` in `src/gui/utils/triggers.py`; never `split(".")`, tickers such as `BRK.B` contain dots |
 | Parallel LLM calls in a batch | `map_llm_calls()` in `src/services/llm_service.py`; the call must not use a database session |

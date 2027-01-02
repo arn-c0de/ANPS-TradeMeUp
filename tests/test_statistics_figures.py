@@ -1,0 +1,59 @@
+"""Figures of the statistics tab and the accuracy chart of the dashboard."""
+from datetime import date, datetime, timedelta
+
+from src.gui.tabs.dashboard import build_accuracy_figure
+from src.gui.tabs.statistics.figures import (
+    entity_sentiment_figure,
+    event_figure,
+    impact_figure,
+    is_short_period,
+    news_volume_figure,
+    quality_figure,
+    sentiment_figure,
+)
+
+
+def test_events_are_ranked_and_rare_types_are_combined():
+    fig = event_figure([(None, 1), ("product_launch", 50)] + [(f"type_{number}", 2) for number in range(12)])
+    bars = fig.data[0]
+    assert (bars.y[0], bars.x[0]) == ("Product launch", 50)
+    assert bars.y[-1] == "5 more types"
+    assert sum(bars.x) == 75
+
+
+def test_entity_sentiment_shows_frequent_entities_with_their_sign():
+    rare = [{"entity": f"Rare {number}", "avg_sentiment": 1.0, "count": 1} for number in range(20)]
+    frequent = [{"entity": "Bad", "avg_sentiment": -0.4, "count": 90}, {"entity": "Good", "avg_sentiment": 0.2, "count": 80}]
+    bars = entity_sentiment_figure(rare + frequent, limit=2).data[0]
+    assert list(bars.y) == ["Good", "Bad"]
+    assert bars.marker.color[0] != bars.marker.color[1]
+
+
+def test_news_volume_contains_days_without_articles():
+    bars = news_volume_figure([(date(2026, 12, 1), 5), (date(2026, 12, 4), 7)], hourly=False).data[0]
+    assert list(bars.y) == [5, 0, 0, 7]
+    hours = news_volume_figure([(datetime(2026, 12, 1, 22), 5), (datetime(2026, 12, 2, 1), 7)], hourly=True).data[0]
+    assert list(hours.y) == [5, 0, 0, 7]
+    month = [(date(2026, 12, 1) + timedelta(days=day), 7) for day in range(20)]
+    assert news_volume_figure(month, hourly=False).data[1].y[6] == 7
+
+
+def test_short_periods_are_hourly():
+    now = datetime(2026, 12, 1, 12)
+    assert is_short_period(now - timedelta(hours=24), now)
+    assert not is_short_period(now - timedelta(days=7), now)
+    assert not is_short_period(None, now)
+
+
+def test_weekly_accuracy_counts_predictions_not_days():
+    daily = [(date(2026, 12, 1), 50, 100), (date(2026, 12, 2), 1, 1), (date(2026, 12, 20), 0, 1)]
+    day, week = build_accuracy_figure(daily).data
+    assert list(day.y) == [0.5, 1, 0]
+    assert week.y[1] == 51 / 101
+    assert week.y[2] == 0
+
+
+def test_remaining_distributions():
+    assert list(sentiment_figure(1, 2, 3).data[0]["values"]) == [1, 2, 3]
+    assert list(impact_figure(0, 0, 0).data[0].y) == [0, 0, 0]
+    assert quality_figure([(19, 4)], 20).data[0].customdata[0] == "0.95 to 1.00"

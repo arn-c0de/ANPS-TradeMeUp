@@ -761,7 +761,9 @@ def register_callbacks(app):
         date_range = (start_date, end_date) if start_date or end_date else None
 
         # Use default values if portfolio settings not configured
-        portfolio_capital = portfolio_capital or 100000
+        # An entered 0 is a value: it shows "not configured" instead of
+        # amounts for a capital nobody entered
+        portfolio_capital = 100000 if portfolio_capital is None else portfolio_capital
         currency = currency or "USD"
         risk_adjustment = risk_adjustment if risk_adjustment is not None else 0.3
 

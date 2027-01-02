@@ -34,6 +34,17 @@ def _probe_database() -> bool:
         return False
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _private_activity_log(tmp_path_factory):
+    """Keep test runs out of the activity log of the real pipeline."""
+    from src.utils.activity_logger import activity_logger
+
+    log_dir = tmp_path_factory.mktemp("logs")
+    activity_logger.activity_log = log_dir / "pipeline_activity.log"
+    activity_logger.dashboard_log = log_dir / "dashboard.log"
+    activity_logger._write_to_db = lambda *_: None
+
+
 def database_available() -> bool:
     global _database_available
 

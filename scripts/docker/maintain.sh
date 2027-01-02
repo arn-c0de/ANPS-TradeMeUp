@@ -1,7 +1,7 @@
 #!/bin/sh
-# Trains the prediction model and scores finished predictions.
+# Trains the prediction models and scores finished predictions.
 # ./run.sh runs this inside the gui container after every start.
-#   --force   train again even if the model is recent
+#   --force   train again even if the models are recent
 set -u
 
 MODEL_MAX_AGE_DAYS=30
@@ -14,9 +14,11 @@ if ! flock -n 9; then
 fi
 
 status=0
-model="${MODEL_PATH:-./models}/xgboost_v1.0.ubj"
-if [ "${1:-}" != "--force" ] && [ -n "$(find "$model" -mtime "-$MODEL_MAX_AGE_DAYS" 2>/dev/null)" ]; then
-    echo "Model is less than $MODEL_MAX_AGE_DAYS days old, not training."
+model="${MODEL_PATH:-./models}/xgboost_v1.0"
+recent=$(find "${model}_1d.ubj" "${model}_5d.ubj" "${model}_20d.ubj" \
+    -mtime "-$MODEL_MAX_AGE_DAYS" 2>/dev/null | wc -l)
+if [ "${1:-}" != "--force" ] && [ "$recent" -eq 3 ]; then
+    echo "Models are less than $MODEL_MAX_AGE_DAYS days old, not training."
 else
     python scripts/train_prediction_model.py --only-if-useful || status=1
 fi

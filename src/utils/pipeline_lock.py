@@ -3,7 +3,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from enum import IntEnum
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -33,6 +33,19 @@ def try_pipeline_lock(key: PipelineLock) -> Iterator[Connection | None]:
             # Returning the physical connection to the pool could keep the lock
             # alive, especially if interrupted while PostgreSQL acquires it.
             connection.invalidate()
+
+
+def is_pipeline_locked(key: PipelineLock) -> bool:
+    """Whether any process holds the lock. Only looks, so it never blocks a starting job."""
+    with engine.connect() as connection:
+        return bool(connection.scalar(
+            text(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted "
+                "AND classid = :namespace AND objid = :key AND objsubid = 2 "
+                "AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))"
+            ),
+            {"namespace": _NAMESPACE, "key": int(key)},
+        ))
 
 
 def verify_pipeline_lock(connection: Connection) -> None:

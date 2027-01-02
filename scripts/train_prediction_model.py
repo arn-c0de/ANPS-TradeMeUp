@@ -3,14 +3,16 @@
 Builds a labelled dataset from historical impact scores, fits an XGBoost
 classifier on the realised forward direction, and writes it to the path the
 PredictionAgent loads from. Without a model on disk the agent falls back to
-its heuristic, which is why every prediction so far has been labelled
-``heuristic_v1``.
+its heuristic and labels its predictions ``heuristic_v1``. Every horizon gets
+its own model.
 
 Usage:
-    python scripts/train_prediction_model.py --days 180 --horizon 5
+    python scripts/train_prediction_model.py --days 180
+    python scripts/train_prediction_model.py --horizon 5 --dry-run
 """
 import argparse
 import logging
+import math
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -25,6 +27,7 @@ import pandas as pd
 from src.config.settings import settings
 from src.ml.feature_engineering import FeatureEngineer
 from src.models.database import SessionLocal
+from src.services.horizon_outcomes import HORIZON_SESSIONS
 from src.utils.script_logging import configure_script_logging
 
 configure_script_logging()
@@ -58,10 +61,48 @@ def build_dataset(days: int, horizon: int):
         return df, engineer.get_feature_names()
 
 
-def train(df, feature_names, min_samples: int):
-    """Fit the classifier and return (model, metrics)."""
+def label_span(horizon: int) -> timedelta:
+    """Calendar time until the outcome of a sample is known, with room for a holiday."""
+    return timedelta(days=math.ceil(horizon * 7 / 5) + 3)
+
+
+def fit(X, y):
+    """Fit a classifier that knows all three directions."""
     from xgboost import XGBClassifier
 
+    model = XGBClassifier(
+        n_estimators=200,
+        max_depth=4,
+        learning_rate=0.05,
+        subsample=0.8,
+        colsample_bytree=0.8,
+        objective='multi:softprob',
+        num_class=len(DIRECTION_TO_CLASS),
+        eval_metric='mlogloss',
+        random_state=42,
+        # A few hundred rows train in under a second on one thread. One thread per
+        # core is far slower on a busy machine, where they wait for each other.
+        n_jobs=1,
+    )
+    # XGBClassifier rejects labels with a gap, e.g. a window without any "flat"
+    # move. One weightless row per missing class keeps all three without
+    # influencing the fit.
+    missing = sorted(set(DIRECTION_TO_CLASS.values()) - set(y))
+    if missing:
+        logger.warning("No training samples for class(es) %s", missing)
+    X_fit = pd.concat([X, *[X.iloc[[0]]] * len(missing)], ignore_index=True)
+    y_fit = [*y, *missing]
+    weights = [1.0] * len(X) + [0.0] * len(missing)
+    model.fit(X_fit, y_fit, sample_weight=weights)
+    return model
+
+
+def train(df, feature_names, min_samples: int, horizon: int = 5):
+    """Fit the classifier and return (model, metrics).
+
+    The metrics come from a model that has not seen the newest samples. The
+    returned model is fitted on all of them.
+    """
     if df.empty:
         raise SystemExit(
             "No labelled samples. Either there are no impact scores in the "
@@ -107,8 +148,14 @@ def train(df, feature_names, min_samples: int):
         )
 
     split = max(1, int(len(df) * (1 - TEST_FRACTION)))
-    X_train, X_test = X.iloc[:split], X.iloc[split:]
-    y_train, y_test = y.iloc[:split], y.iloc[split:]
+    X_test, y_test = X.iloc[split:], y.iloc[split:]
+    # Leave out samples whose outcome was not known yet when the test period
+    # began. They share price moves with the test samples and flatter the score.
+    known = (df['timestamp'] <= df['timestamp'].iloc[split] - label_span(horizon)).to_numpy() \
+        if len(X_test) else [True] * len(X)
+    X_train, y_train = X[known], y[known]
+    if X_train.empty:
+        raise SystemExit("The samples span too little time to hold out a test period.")
 
     logger.info(
         "Training on %d samples, evaluating on %d (chronological split)",
@@ -116,30 +163,7 @@ def train(df, feature_names, min_samples: int):
         len(X_test),
     )
 
-    model = XGBClassifier(
-        n_estimators=200,
-        max_depth=4,
-        learning_rate=0.05,
-        subsample=0.8,
-        colsample_bytree=0.8,
-        objective='multi:softprob',
-        num_class=len(DIRECTION_TO_CLASS),
-        eval_metric='mlogloss',
-        random_state=42,
-        # A few hundred rows train in under a second on one thread. One thread per
-        # core is far slower on a busy machine, where they wait for each other.
-        n_jobs=1,
-    )
-    # XGBClassifier rejects labels with a gap, e.g. a window without any "flat"
-    # move. One weightless row per missing class keeps all three without
-    # influencing the fit.
-    missing = sorted(set(DIRECTION_TO_CLASS.values()) - set(y_train))
-    if missing:
-        logger.warning("No training samples for class(es) %s", missing)
-    X_fit = pd.concat([X_train, *[X_train.iloc[[0]]] * len(missing)], ignore_index=True)
-    y_fit = [*y_train, *missing]
-    weights = [1.0] * len(X_train) + [0.0] * len(missing)
-    model.fit(X_fit, y_fit, sample_weight=weights)
+    model = fit(X_train, y_train)
 
     metrics = {'train_samples': len(X_train), 'test_samples': len(X_test)}
 
@@ -158,6 +182,8 @@ def train(df, feature_names, min_samples: int):
                 "Do not put this into production."
             )
 
+    model = fit(X, y)
+
     importances = sorted(
         zip(feature_names, model.feature_importances_),
         key=lambda pair: pair[1],
@@ -169,9 +195,17 @@ def train(df, feature_names, min_samples: int):
 
 
 def is_useful(metrics: dict, min_samples: int) -> bool:
-    """Whether the model learned more than the most frequent direction."""
-    samples = metrics['train_samples'] + metrics['test_samples']
-    return samples >= min_samples and metrics.get('accuracy', 0) > metrics.get('majority_baseline', 1)
+    """Whether the model learned more than the most frequent direction.
+
+    The lead has to exceed the standard error of the accuracy, otherwise every
+    few retrainings a worthless model passes by chance.
+    """
+    tests = metrics['test_samples']
+    if not tests or metrics['train_samples'] + tests < min_samples:
+        return False
+    accuracy = metrics['accuracy']
+    standard_error = math.sqrt(accuracy * (1 - accuracy) / tests)
+    return accuracy - metrics['majority_baseline'] > standard_error
 
 
 def save_model(model, model_version: str) -> Path:
@@ -195,8 +229,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--days', type=int, default=180,
                         help='How far back to pull impact scores (default: 180)')
-    parser.add_argument('--horizon', type=int, default=5,
-                        help='Forward return horizon in trading days (default: 5)')
+    parser.add_argument('--horizon', type=int, choices=sorted(HORIZON_SESSIONS.values()),
+                        help='Train only the model for this many trading days (default: all)')
     parser.add_argument('--model-version', default='xgboost_v1.0',
                         help='Filename stem under MODEL_PATH (default: xgboost_v1.0)')
     parser.add_argument('--min-samples', type=int, default=DEFAULT_MIN_SAMPLES,
@@ -208,15 +242,23 @@ def main():
                              'the model beats the majority baseline')
     args = parser.parse_args()
 
-    logger.info("Building dataset (%d days, %dd horizon)", args.days, args.horizon)
-    df, feature_names = build_dataset(args.days, args.horizon)
+    for name, sessions in HORIZON_SESSIONS.items():
+        if args.horizon in (None, sessions):
+            train_horizon(args, name, sessions)
+
+
+def train_horizon(args, name: str, sessions: int) -> None:
+    """Train, judge and save the model of one horizon."""
+    logger.info("Building dataset (%d days, %s horizon)", args.days, name)
+    df, feature_names = build_dataset(args.days, sessions)
 
     try:
-        model, metrics = train(df, feature_names, args.min_samples)
+        model, metrics = train(df, feature_names, args.min_samples, sessions)
     except SystemExit as reason:
-        if not args.only_if_useful:
+        # Another horizon may have enough samples; asked for alone, it is an error
+        if not args.only_if_useful and args.horizon is not None:
             raise
-        logger.info("No model trained: %s", reason)
+        logger.warning("No %s model trained: %s", name, reason)
         return
 
     if args.dry_run:
@@ -224,13 +266,14 @@ def main():
         return
 
     if args.only_if_useful and not is_useful(metrics, args.min_samples):
-        logger.info("Model not saved, it is not useful yet. Metrics: %s", metrics)
+        logger.info("%s model not saved, it is not useful yet. Metrics: %s", name, metrics)
         return
 
-    save_model(model, args.model_version)
+    save_model(model, f"{args.model_version}_{name}")
     logger.info(
-        "Done. PredictionAgent will now load this model and label its output "
+        "Done. PredictionAgent will now use this model for %s predictions and label them "
         "'%s' instead of 'heuristic_v1'. Metrics: %s",
+        name,
         args.model_version,
         metrics,
     )

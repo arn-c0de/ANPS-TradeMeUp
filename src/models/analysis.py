@@ -6,7 +6,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
 
 from src.models.database import Base, utc_now
-from src.models.types import GUID
+from src.models.types import GUID, ClippedString
 
 
 class ImpactScore(Base):
@@ -124,7 +124,7 @@ class FactVerification(Base):
     credibility_score = Column(Float, nullable=False)  # 0-1 scale
     verification_method = Column(String(50))  # llm_cross_check, manual, etc.
     verified_at = Column(DateTime(timezone=True), nullable=False)
-    verification_notes = Column(String(1000))
+    verification_notes = Column(ClippedString(1000))
 
     # Relationships
     news = relationship("RawNews", backref="fact_verifications")

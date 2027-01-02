@@ -19,6 +19,9 @@ logger = logging.getLogger(__name__)
 # Position taken when following a predicted direction.
 DIRECTION_SIGN = {'up': 1, 'down': -1, 'flat': 0}
 
+# Trading sessions a return covers; a year has 252 of them
+HORIZON_SESSIONS = {'1d': 1, '5d': 5, '20d': 20}
+
 
 class ModelPerformanceMonitor:
     """
@@ -68,6 +71,7 @@ class ModelPerformanceMonitor:
         # Calculate metrics
         correct_predictions = 0
         returns = []
+        returns_by_horizon: dict[str, list[float]] = {}
         squared_errors = []
 
         for pred in predictions:
@@ -85,6 +89,7 @@ class ModelPerformanceMonitor:
             # Return of following the call: a correct "down" earns the decline,
             # and "flat" takes no position.
             returns.append(actual_return * DIRECTION_SIGN.get(get_predicted_direction(pred), 0))
+            returns_by_horizon.setdefault(pred.horizon, []).append(returns[-1])
 
         # Divide by the number actually scored. Using len(predictions) counted
         # every prediction still lacking an outcome as a miss, biasing accuracy
@@ -94,7 +99,18 @@ class ModelPerformanceMonitor:
         rmse = np.sqrt(np.mean(squared_errors)) if squared_errors else 0.0
         mean_return = np.mean(returns) if returns else 0.0
         std_return = np.std(returns) if returns else 0.0
-        sharpe = (mean_return / std_return) * np.sqrt(252) if std_return > 0 else 0.0
+
+        # A year holds 252 one-day returns but only 12.6 twenty-day ones.
+        # Annualising all of them with sqrt(252) overstated the ratio of a
+        # 20-day prediction by a factor of 4.5.
+        sharpe, weight = 0.0, 0
+        for horizon, horizon_returns in returns_by_horizon.items():
+            spread = np.std(horizon_returns)
+            if spread > 0:
+                periods = 252 / HORIZON_SESSIONS.get(horizon, 1)
+                sharpe += np.mean(horizon_returns) / spread * np.sqrt(periods) * len(horizon_returns)
+                weight += len(horizon_returns)
+        sharpe = sharpe / weight if weight else 0.0
 
         return {
             'model_version': model_version,

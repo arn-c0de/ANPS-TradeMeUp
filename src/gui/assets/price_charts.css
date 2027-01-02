@@ -1,0 +1,104 @@
+/*
+ * Live charts: toolbar, chart grid, header strip and readout.
+ * Tab bar and level dialog are in custom.css, color tokens in theme_dark.css.
+ */
+.chart-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem 0.9rem; padding: 0.45rem 1rem; }
+:is(.chart-toolbar, .chart-view-tools) .btn { min-height: 28px; padding: 0.15rem 0.55rem; font-size: 0.76rem; }
+:is(.chart-toolbar, .chart-view-tools) .btn.active { color: var(--text-strong); background: rgba(var(--accent-rgb), 0.22); border-color: var(--accent); z-index: 1; }
+:is(.chart-toolbar, .chart-view-tools) .btn:disabled { opacity: 0.35; }
+.chart-toggles { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.chart-toggles .btn { border-radius: 999px; }
+.chart-view-tools { display: flex; align-items: center; gap: 0.4rem; flex: none; margin-left: auto; padding-left: 0.75rem; }
+.chart-view-tools .dash-dropdown { width: 9.5rem; min-height: 28px; }
+
+/* The charts fill the window; each one takes what its header leaves */
+#chart-workspace { display: flex; flex-direction: column; }
+#chart-workspace.chart-container-normal { height: calc(100vh - var(--header) - 2rem); min-height: 620px; }
+#chart-workspace > .card { flex: none; }
+#chart-display-area { position: relative; flex: 1; min-height: 0; }
+.chart-grid { display: grid; gap: 0.5rem; height: 100%; }
+.chart-grid.split-h, .chart-grid.quad { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.chart-grid.left-focus:is(.split-h, .quad) { grid-template-columns: minmax(0, 7fr) minmax(0, 3fr); }
+.chart-grid.right-focus:is(.split-h, .quad) { grid-template-columns: minmax(0, 3fr) minmax(0, 7fr); }
+.chart-grid.split-v, .chart-grid.quad:not(.panels-2) { grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+.chart-grid.panels-3 > :last-child { grid-column: 1 / -1; }
+
+.chart-panel { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); }
+.chart-panel.selectable:hover { border-color: var(--border-strong); }
+.chart-panel.selected { border-color: var(--accent); }
+.chart-panel .chart-graph { flex: 1; min-height: 0; }
+.chart-panel .js-plotly-plot { position: relative; }
+
+.chart-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex: none; min-height: 36px; padding: 0.25rem 0.6rem; font-size: 0.76rem; border-bottom: 1px solid var(--border); }
+.chart-facts, .chart-actions { display: flex; align-items: center; gap: 0.7rem; min-width: 0; white-space: nowrap; }
+.chart-facts { overflow: hidden; flex: 0 1 auto; }
+.chart-actions { gap: 0.4rem; flex: 0 1 auto; }
+.chart-actions .btn { flex: none; min-height: 24px; padding: 0.1rem 0.45rem; font-size: 0.72rem; }
+.chart-symbol { font-size: 0.9rem; font-weight: 650; color: var(--text-strong); }
+.chart-period { padding: 0 0.35rem; font-size: 0.68rem; color: var(--muted); border: 1px solid var(--border-strong); border-radius: 4px; }
+.chart-price { font-size: 0.9rem; font-weight: 600; color: var(--text-strong); font-variant-numeric: tabular-nums; }
+.chart-change { font-variant-numeric: tabular-nums; }
+.chart-fact, .chart-updated { color: var(--muted); font-variant-numeric: tabular-nums; }
+.chart-outdated { flex: none; color: var(--warning, #e5b04a); }
+.chart-fact b { font-weight: 600; color: var(--text); }
+
+.level-chips { display: flex; gap: 0.3rem; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.level-chip { display: inline-flex; align-items: center; gap: 0.3rem; flex: none; padding: 0.05rem 0.45rem; font-size: 0.7rem; color: var(--text); background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: 999px; }
+.level-chip small { color: var(--muted); font-variant-numeric: tabular-nums; }
+.level-chip:hover { background: var(--surface-3); }
+.level-dot { width: 7px; height: 7px; border-radius: 50%; }
+
+.chart-readout { position: absolute; top: 6px; left: 10px; right: 120px; z-index: 5; display: flex; flex-wrap: wrap; gap: 0 0.7rem; font-size: 0.72rem; line-height: 1.5; color: var(--muted); pointer-events: none; font-variant-numeric: tabular-nums; text-shadow: 0 0 3px var(--bg), 0 0 3px var(--bg); }
+.chart-readout b { font-weight: 600; color: var(--text); }
+.chart-readout i { display: inline-block; width: 9px; height: 2px; margin-right: 0.3rem; vertical-align: middle; }
+
+/* Thin bar while a chart is loading; short updates do not show it */
+#chart-display-area[data-dash-is-loading]::before { content: ""; position: absolute; inset: 0 0 auto; z-index: 6; height: 2px; background: linear-gradient(90deg, transparent, var(--accent), transparent) 0 / 40% 100% no-repeat; animation: chart-loading 1.1s 0.3s linear infinite backwards; }
+@keyframes chart-loading { from { background-position: -70% 0; } to { background-position: 170% 0; } }
+@media (prefers-reduced-motion: reduce) { #chart-display-area[data-dash-is-loading]::before { animation: none; background: var(--accent); } }
+
+/* Less important values give way in narrow panels */
+.chart-panel { container-type: inline-size; }
+@container (max-width: 760px) { .chart-fact, .chart-updated { display: none; } }
+@container (max-width: 460px) { .chart-actions .icon-text span, .level-chips { display: none; } }
+@media (max-width: 900px) {
+    .chart-tabs-row { flex-wrap: wrap; row-gap: 0.4rem; }
+    .chart-grid:is(.split-h, .quad) { grid-template-columns: minmax(0, 1fr) !important; grid-template-rows: none; grid-auto-rows: 380px; height: auto; }
+    #chart-workspace.chart-container-normal { height: auto; }
+    .chart-grid.single { height: 70vh; }
+}
+
+/* Price at the cursor, on the axis; the color sets it apart from the last price */
+.chart-price-tag { position: absolute; z-index: 5; padding: 0 4px; font-size: 11px; line-height: 17px; color: var(--text-strong); background: var(--border-strong); border-radius: 2px; transform: translateY(-50%); pointer-events: none; font-variant-numeric: tabular-nums; }
+
+/* Same bar in the other charts while pointing at one of them */
+.chart-linked-line { position: absolute; z-index: 4; width: 0; border-left: 1px dotted #66728a; pointer-events: none; }
+
+/* Measured range: covers the price pane and clips its content */
+#chart-display-area.measuring .nsewdrag { cursor: crosshair !important; }
+.chart-measure { --tone: var(--success-rgb); position: absolute; z-index: 5; overflow: hidden; pointer-events: none; }
+.chart-measure.down { --tone: var(--danger-rgb); }
+.chart-measure > div { position: absolute; background: rgba(var(--tone), 0.14); border: 1px solid rgb(var(--tone)); }
+.chart-measure > span { position: absolute; padding: 0 6px; font-size: 11px; line-height: 18px; white-space: nowrap; color: var(--text-strong); background: var(--surface-3); border-radius: 3px; transform: translateX(-50%); font-variant-numeric: tabular-nums; }
+
+.chart-latest { position: absolute; z-index: 5; padding: 0 0.55rem; font-size: 0.7rem; line-height: 22px; color: var(--text-strong); background: var(--surface-3); border: 1px solid var(--border-strong); border-radius: 999px; }
+.chart-latest:hover { border-color: var(--accent); }
+.chart-latest[hidden], .chart-linked-line[hidden] { display: none; }
+
+/* Above the fullscreen view */
+.chart-help { z-index: 3100; max-width: 26rem; }
+.chart-shortcuts { font-size: 0.76rem; }
+.chart-shortcuts td { padding: 0.15rem 0.6rem 0.15rem 0; }
+.chart-shortcuts td:first-child { white-space: nowrap; }
+
+/* Crossed levels, above the charts */
+#chart-alerts:empty { display: none; }
+#chart-alerts { display: flex; flex-direction: column; gap: 0.3rem; flex: none; margin-bottom: 0.5rem; }
+.chart-alert { --tone: var(--success-rgb); display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.3rem 0.75rem; font-size: 0.78rem; color: var(--text-strong); background: rgba(var(--tone), 0.12); border: 1px solid rgba(var(--tone), 0.5); border-radius: var(--radius); font-variant-numeric: tabular-nums; }
+.chart-alert.down { --tone: var(--danger-rgb); }
+.chart-alert .btn-close { font-size: 0.6rem; }
+
+/* Place of a chart tab while it is dragged */
+.chart-tab-group.dragged { opacity: 0.5; }
+.chart-tab-group.drop-before { border-left: 3px solid var(--accent); }
+.chart-tab-group.drop-after { border-right: 3px solid var(--accent); }

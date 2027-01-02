@@ -10,6 +10,8 @@
 #   ./run.sh rebuild    rebuild the images from scratch and restart
 #   ./run.sh maintain   retrain the prediction model and score finished
 #                       predictions now, in the foreground
+#   ./run.sh backup     save the database to backups/ and check the file;
+#                       changes nothing in the database
 #   ./run.sh status     containers, published ports, venv
 #   ./run.sh smoke      connectivity checks + the full test suite, per test
 #                       (--quick skips the suite)
@@ -56,9 +58,10 @@ require_docker() {
 
 # The image creates its user with a fixed uid. logs/ and models/ are bind
 # mounts, so that uid has to match whoever owns them on the host or the
-# container cannot write to them.
+# container cannot write to them. Under sudo that is the calling user, not root.
 build_args() {
-    printf -- '--build-arg\nAPP_UID=%s\n--build-arg\nAPP_GID=%s\n' "$(id -u)" "$(id -g)"
+    printf -- '--build-arg\nAPP_UID=%s\n--build-arg\nAPP_GID=%s\n' \
+        "${SUDO_UID:-$(id -u)}" "${SUDO_GID:-$(id -g)}"
 }
 
 compose_build() {
@@ -180,12 +183,15 @@ cmd_install() {
     fi
     ok "venv ready"
 
-    info "installing requirements.txt (this pulls torch via sentence-transformers and takes a while)"
-    "$VENV_PYTHON" -m pip install --upgrade pip >/dev/null
-    "$VENV_PYTHON" -m pip install -r "$ROOT_DIR/requirements.txt"
+    info "installing requirements.txt (this pulls torch via sentence-transformers)"
+    # uv downloads in parallel. Embeddings run on the CPU, so skip the CUDA
+    # packages of torch, which are several gigabytes.
+    "$VENV_PYTHON" -m pip install --upgrade pip uv >/dev/null
+    "$VENV_PYTHON" -m uv pip install --python "$VENV_PYTHON" --torch-backend cpu \
+        -r "$ROOT_DIR/requirements.txt"
     if [ "$with_dev" -eq 1 ]; then
         info "installing dev tools"
-        "$VENV_PYTHON" -m pip install ruff black mypy pre-commit ipython ipykernel
+        "$VENV_PYTHON" -m uv pip install --python "$VENV_PYTHON" ruff black mypy pre-commit ipython ipykernel
     fi
     ok "dependencies installed"
 
@@ -266,6 +272,38 @@ cmd_maintain() {
     require_docker
     stack_running || die "the stack is not running - start it first with ./run.sh start"
     docker compose exec -T gui sh /app/scripts/docker/maintain.sh --force
+}
+
+cmd_backup() {
+    require_docker
+    [ -n "$(docker compose ps --status running --quiet postgres 2>/dev/null)" ] \
+        || die "postgres is not running - start the stack first with ./run.sh start"
+
+    local dir="${BACKUP_DIR:-$ROOT_DIR/backups}" file partial
+    file="$dir/trademeup-$(date +%Y%m%d-%H%M%S).backup"
+    partial="$file.tmp"
+    umask 077  # the dump holds everything the database does
+    mkdir -p "$dir"
+
+    info "saving the database"
+    # The variables are those of the container
+    # shellcheck disable=SC2016
+    if ! docker compose exec -T postgres \
+        sh -c 'exec pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' >"$partial"; then
+        rm -f -- "$partial"
+        die "the backup failed"
+    fi
+    # Reads the whole file; listing its contents would not notice a missing end
+    if [ ! -s "$partial" ] \
+        || ! docker compose exec -T postgres pg_restore -f /dev/null <"$partial"; then
+        rm -f -- "$partial"
+        die "the backup is not readable and was discarded"
+    fi
+    mv -- "$partial" "$file"
+    if [ -n "${SUDO_UID:-}" ]; then
+        chown "$SUDO_UID:${SUDO_GID:-$SUDO_UID}" "$dir" "$file"
+    fi
+    ok "$file ($(du -h "$file" | cut -f1))"
 }
 
 cmd_stop() {
@@ -599,6 +637,7 @@ main() {
         restart) cmd_restart ;;
         rebuild) cmd_rebuild ;;
         maintain) cmd_maintain ;;
+        backup)  cmd_backup ;;
         status)  cmd_status ;;
         smoke)   cmd_smoke "$@" ;;
         test)    cmd_test ;;

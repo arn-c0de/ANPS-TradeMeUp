@@ -1,18 +1,63 @@
 """Agent 4.5: Surprise Quantification Agent."""
 import logging
-import re
 import uuid
-from datetime import UTC, datetime
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+import pandas as pd
+from sqlalchemy import ColumnElement, and_, func, select
 
 from src.models.analysis import SurpriseScore
-from src.models.entities import NewsEntityMapping
+from src.models.entities import Entity, NewsEntityMapping
 from src.models.processed_news import ProcessedNews
 from src.models.raw_news import RawNews
+from src.services.market_data import WARM_UP_WORKERS, market_data
 
 logger = logging.getLogger(__name__)
+
+SURPRISE_EVENT_TYPES = ('earnings', 'guidance')
+
+# An article counts as news about a report that came out this long before it
+MAX_REPORT_AGE = timedelta(days=5)
+
+# Results can reach the data provider after the article. Later than this they
+# are not looked up any more.
+LOOKUP_WINDOW = timedelta(days=3)
+
+MIN_EARLIER_REPORTS = 4
+
+
+def _direct_company() -> ColumnElement[bool]:
+    """Condition on NewsEntityMapping: a company the article is about."""
+    return and_(
+        NewsEntityMapping.exposure_type == 'direct',
+        NewsEntityMapping.entity_id.in_(
+            select(Entity.entity_id).where(Entity.entity_type == 'company')
+        ),
+    )
+
+
+def surprise_pending() -> ColumnElement[bool]:
+    """Condition on ProcessedNews: recent earnings news about one company, without a score.
+
+    A score belongs to an article and not to a company, so it would be ambiguous
+    for an article about several.
+    """
+    companies = select(func.count(NewsEntityMapping.mapping_id)).where(
+        NewsEntityMapping.news_id == ProcessedNews.news_id, _direct_company()
+    ).correlate(ProcessedNews).scalar_subquery()
+    # Correlated by name, as the query around it may contain surprise_scores too
+    scored = select(SurpriseScore.surprise_id).where(
+        SurpriseScore.news_id == ProcessedNews.news_id
+    ).correlate(ProcessedNews).exists()
+    return and_(
+        ProcessedNews.event_type.in_(SURPRISE_EVENT_TYPES),
+        ProcessedNews.news_id.in_(select(RawNews.news_id).where(
+            RawNews.published_at >= datetime.now(UTC) - LOOKUP_WINDOW
+        )),
+        ~scored,
+        companies == 1,
+    )
 
 
 class SurpriseQuantificationAgent:
@@ -20,30 +65,13 @@ class SurpriseQuantificationAgent:
     Agent 4.5: Surprise Quantification Agent
 
     Responsibilities:
-    - Extract actual values from news (EPS, revenue, etc.)
+    - Look up the reported earnings an article is about
     - Compare to consensus estimates
     - Calculate surprise magnitude
     - Normalize surprises
     """
 
-    # Patterns to extract financial metrics
-    METRIC_PATTERNS = {
-        'eps': [
-            r'EPS[:\s]+\$?(\d+(?:\.\d+)?)',
-            r'earnings per share[:\s]+\$?(\d+(?:\.\d+)?)',
-            r'reported[:\s]+\$?(\d+(?:\.\d+)?)[:\s]+per share',
-        ],
-        'revenue': [
-            r'revenue[:\s]+\$?(\d+(?:\.\d+)?)\s*(billion|million|B|M)\b',
-            r'sales[:\s]+\$?(\d+(?:\.\d+)?)\s*(billion|million|B|M)\b',
-        ],
-        'guidance': [
-            r'guidance[:\s]+\$?(\d+(?:\.\d+)?)',
-            r'forecast[:\s]+\$?(\d+(?:\.\d+)?)',
-        ]
-    }
-
-    # Historical standard deviations (placeholder - should be calculated from data)
+    # Typical surprises, for companies with too few past reports of their own
     HISTORICAL_STD = {
         'eps': 0.10,  # $0.10 typical surprise
         'revenue': 500,  # $500M typical surprise
@@ -58,85 +86,14 @@ class SurpriseQuantificationAgent:
         """
         pass
 
-    def _extract_metric(self, text: str, metric_name: str) -> float | None:
-        """
-        Extract financial metric from text using regex.
-
-        Args:
-            text: Text to search
-            metric_name: Metric to extract (eps, revenue, guidance)
-
-        Returns:
-            Extracted value or None
-        """
-        patterns = self.METRIC_PATTERNS.get(metric_name, [])
-
-        for pattern in patterns:
-            match = re.search(pattern, text, re.IGNORECASE)
-            if match:
-                try:
-                    value_str = match.group(1)
-                    value = float(value_str)
-
-                    # Handle billions/millions for revenue
-                    if metric_name == 'revenue' and len(match.groups()) > 1:
-                        unit = match.group(2).lower()
-                        if unit in ['billion', 'b']:
-                            value *= 1000  # Convert to millions
-                        # else already in millions
-
-                    return value
-                except ValueError:
-                    continue
-
-        return None
-
-    def _get_consensus_estimate(
-        self,
-        entity_id: str,
-        metric: str,
-        as_of_date: datetime
-    ) -> float | None:
-        """
-        Get consensus estimate for entity/metric.
-
-        In production, this would query analyst_expectations table.
-        For MVP, return None (no consensus data).
-
-        Args:
-            entity_id: Entity ticker
-            metric: Metric name
-            as_of_date: Date for estimate
-
-        Returns:
-            Consensus value or None
-        """
-        # TODO: Implement when analyst_expectations table is populated
-        # For now, return None to skip surprise calculation
-        return None
-
-    def _calculate_surprise_normalized(
-        self,
-        actual: float,
-        consensus: float,
-        metric: str
-    ) -> float:
-        """
-        Calculate normalized surprise in standard deviations.
-
-        Args:
-            actual: Actual reported value
-            consensus: Consensus estimate
-            metric: Metric name
-
-        Returns:
-            Surprise in std devs
-        """
-        surprise_raw = actual - consensus
-        std_dev = self.HISTORICAL_STD.get(metric, 1.0)
-
-        surprise_normalized = surprise_raw / std_dev
-        return surprise_normalized
+    def _usual_surprise(self, earlier: pd.DataFrame, estimate: float) -> float:
+        """How far the reports of a company usually miss the estimate, in dollars per share."""
+        if len(earlier) >= MIN_EARLIER_REPORTS:
+            usual = float((earlier['reported'] - earlier['estimate']).std())
+        else:
+            usual = self.HISTORICAL_STD['eps']
+        # Estimates met to the cent every time must not turn one cent into a shock
+        return max(usual, 0.01, 0.01 * abs(estimate))
 
     def _estimate_market_priced_in(
         self,
@@ -235,185 +192,42 @@ class SurpriseQuantificationAgent:
             'expected_reaction': self._determine_expected_reaction(surprise_normalized)
         }
 
-    def analyze_article(self, db: Session, news_id: str) -> list[dict]:
+    def _score(
+        self, news_id: uuid.UUID, published_at: datetime, reports: pd.DataFrame | None
+    ) -> SurpriseScore | None:
+        """Surprise of the report an article is about, or None if there is no such report.
+
+        Only reports older than the article count: the result of a later one was
+        not known to its readers.
         """
-        Analyze article for surprises.
+        if reports is None:
+            return None
+        known = reports[reports.index <= published_at]
+        if known.empty or known.index[-1] < published_at - MAX_REPORT_AGE:
+            return None
 
-        Args:
-            db: Database session
-            news_id: UUID of article
-
-        Returns:
-            List of surprise analysis results
-        """
-        # Fetch article and processed data
-        news = db.scalar(select(RawNews).where(RawNews.news_id == news_id).limit(1))
-        if not news:
-            raise ValueError(f"News {news_id} not found")
-
-        processed = db.scalar(select(ProcessedNews).where(
-            ProcessedNews.news_id == news_id
-        ).limit(1))
-
-        # Only analyze earnings-related news
-        if not processed or processed.event_type not in ['earnings', 'guidance']:
-            logger.debug(f"News {news_id} is not earnings-related, skipping surprise analysis")
-            return []
-
-        # Get entities
-        mappings = db.scalars(select(NewsEntityMapping).where(
-            NewsEntityMapping.news_id == news_id,
-            NewsEntityMapping.exposure_type == 'direct'
-        )).all()
-
-        if not mappings:
-            logger.debug(f"No direct entity mappings for {news_id}")
-            return []
-
-        surprises = []
-
-        # Extract metrics from text
-        full_text = news.title + "\n" + news.full_text
-
-        for metric_name in ['eps', 'revenue', 'guidance']:
-            actual_value = self._extract_metric(full_text, metric_name)
-
-            if actual_value is None:
-                continue
-
-            # For each entity
-            for mapping in mappings:
-                # Get consensus (would query database in production)
-                consensus = self._get_consensus_estimate(
-                    mapping.entity_id,
-                    metric_name,
-                    news.published_at
-                )
-
-                if consensus is None:
-                    # No consensus data available
-                    # For MVP, create a surprise record with limited info
-                    surprises.append({
-                        'entity_id': mapping.entity_id,
-                        'metric': metric_name,
-                        'actual': actual_value,
-                        'consensus': None,
-                        'surprise_raw': None,
-                        'surprise_normalized': None,
-                        'surprise_percentile': None,
-                        'market_priced_in': None,
-                        'true_surprise': None,
-                        'expected_reaction': 'unknown'
-                    })
-                    logger.info(
-                        f"Found {metric_name}={actual_value} for {mapping.entity_id}, "
-                        f"but no consensus available"
-                    )
-                else:
-                    # Calculate surprise
-                    surprise_raw = actual_value - consensus
-                    surprise_normalized = self._calculate_surprise_normalized(
-                        actual_value,
-                        consensus,
-                        metric_name
-                    )
-
-                    # Estimate what was priced in
-                    market_priced_in = self._estimate_market_priced_in(surprise_normalized)
-                    true_surprise = surprise_raw * (1 - market_priced_in)
-
-                    # Calculate percentile (placeholder - would use historical data)
-                    surprise_percentile = 0.5 + (surprise_normalized / 6.0)  # Rough approximation
-                    surprise_percentile = max(0.0, min(1.0, surprise_percentile))
-
-                    expected_reaction = self._determine_expected_reaction(surprise_normalized)
-
-                    surprises.append({
-                        'entity_id': mapping.entity_id,
-                        'metric': metric_name,
-                        'actual': actual_value,
-                        'consensus': consensus,
-                        'surprise_raw': surprise_raw,
-                        'surprise_normalized': surprise_normalized,
-                        'surprise_percentile': surprise_percentile,
-                        'market_priced_in': market_priced_in,
-                        'true_surprise': true_surprise,
-                        'expected_reaction': expected_reaction
-                    })
-
-                    logger.info(
-                        f"Surprise for {mapping.entity_id} {metric_name}: "
-                        f"actual={actual_value}, consensus={consensus}, "
-                        f"normalized={surprise_normalized:.2f} std devs"
-                    )
-
-        return surprises
-
-    def _process_article_no_commit(self, db: Session, news_id: str) -> list[SurpriseScore]:
-        """
-        Process article without committing (for batch operations).
-
-        Args:
-            db: Database session
-            news_id: UUID of article
-
-        Returns:
-            List of SurpriseScore objects (not yet committed)
-        """
-        surprises = self.analyze_article(db, news_id)
-
-        surprise_scores = []
-
-        for surprise in surprises:
-            score = SurpriseScore(
-                surprise_id=uuid.uuid4(),
-                news_id=news_id,
-                metric=surprise['metric'],
-                actual=surprise['actual'],
-                consensus=surprise['consensus'],
-                surprise_raw=surprise['surprise_raw'],
-                surprise_normalized=surprise['surprise_normalized'],
-                surprise_percentile=surprise['surprise_percentile'],
-                market_priced_in=surprise['market_priced_in'],
-                true_surprise=surprise['true_surprise'],
-                expected_reaction=surprise['expected_reaction'],
-                created_at=datetime.now(UTC)
-            )
-            surprise_scores.append(score)
-
-        return surprise_scores
-
-    def process_article(self, news_id: str) -> list[SurpriseScore]:
-        """
-        Process article and save surprise scores.
-
-        DEPRECATED: Use process_batch() for better performance.
-
-        Args:
-            news_id: UUID of article
-
-        Returns:
-            List of SurpriseScore objects
-        """
-        from src.models.database import get_scoped_session
-
-        with get_scoped_session() as db:
-            try:
-                surprise_scores = self._process_article_no_commit(db, news_id)
-
-                if surprise_scores:
-                    db.add_all(surprise_scores)
-                    logger.info(f"Created {len(surprise_scores)} surprise scores for news {news_id}")
-
-                return surprise_scores
-
-            except Exception as e:
-                logger.error(f"Error processing surprises for {news_id}: {e}")
-                raise
+        reported, estimate = (float(known[column].iloc[-1]) for column in ('reported', 'estimate'))
+        surprise = reported - estimate
+        normalized = surprise / self._usual_surprise(known.iloc[:-1], estimate)
+        priced_in = self._estimate_market_priced_in(normalized)
+        return SurpriseScore(
+            surprise_id=uuid.uuid4(),
+            news_id=news_id,
+            metric='eps',
+            actual=reported,
+            consensus=estimate,
+            surprise_raw=surprise,
+            surprise_normalized=normalized,
+            surprise_percentile=min(max(0.5 + normalized / 6.0, 0.0), 1.0),  # rough approximation
+            market_priced_in=priced_in,
+            true_surprise=surprise * (1 - priced_in),
+            expected_reaction=self._determine_expected_reaction(normalized),
+            created_at=datetime.now(UTC),
+        )
 
     def process_batch(self, limit: int = 20) -> dict:
         """
-        Process batch of earnings news for surprises with optimized single transaction.
+        Score recent earnings news against the estimates of the analysts.
 
         Args:
             limit: Maximum number of articles to process
@@ -424,62 +238,51 @@ class SurpriseQuantificationAgent:
         from src.models.database import get_scoped_session
 
         with get_scoped_session() as db:
-            # Find earnings news without surprise scores
-            articles = db.execute(select(RawNews.news_id).join(
-                ProcessedNews,
-                RawNews.news_id == ProcessedNews.news_id
-            ).outerjoin(
-                SurpriseScore,
-                RawNews.news_id == SurpriseScore.news_id
-            ).where(
-                ProcessedNews.event_type.in_(['earnings', 'guidance']),
-                SurpriseScore.surprise_id.is_(None)
-            ).order_by(
-                RawNews.published_at.desc()  # Newest first
-            ).limit(limit)).all()
+            articles = db.execute(
+                select(RawNews.news_id, RawNews.published_at, func.min(NewsEntityMapping.entity_id))
+                .join(ProcessedNews, RawNews.news_id == ProcessedNews.news_id)
+                .join(NewsEntityMapping, RawNews.news_id == NewsEntityMapping.news_id)
+                .where(surprise_pending(), _direct_company())
+                .group_by(RawNews.news_id, RawNews.published_at)
+                .order_by(RawNews.published_at.desc())
+                .limit(limit)
+            ).all()
 
-            logger.info(f"Processing {len(articles)} articles for surprise quantification")
+        # Downloaded with no transaction open
+        tickers = {ticker for _, _, ticker in articles}
+        with ThreadPoolExecutor(WARM_UP_WORKERS, "earnings") as pool:
+            reports = dict(zip(tickers, pool.map(market_data.get_earnings, tickers), strict=True))
 
-            stats = {
-                'processed': 0,
-                'surprises_found': 0,
-                'with_consensus': 0,
-                'without_consensus': 0,
-                'errors': 0
-            }
+        scores = []
+        errors = 0
+        for news_id, published_at, ticker in articles:
+            try:
+                score = self._score(news_id, published_at, reports[ticker])
+            except Exception as e:
+                errors += 1
+                logger.error(f"Error scoring the surprise of {news_id}: {e}")
+                continue
+            if score:
+                scores.append(score)
+                logger.info(
+                    f"{ticker} reported {score.actual} against {score.consensus} expected "
+                    f"({score.surprise_normalized:+.1f} std devs)"
+                )
 
-            all_surprise_scores = []
+        with get_scoped_session() as db:
+            # Maintenance may have deleted an article in the meantime
+            kept = set(db.scalars(
+                select(RawNews.news_id).where(RawNews.news_id.in_([s.news_id for s in scores]))
+            )) if scores else set()
+            db.add_all([score for score in scores if score.news_id in kept])
 
-            for (news_id,) in articles:
-                try:
-                    surprise_scores = self._process_article_no_commit(db, str(news_id))
-                    stats['processed'] += 1
-                    stats['surprises_found'] += len(surprise_scores)
-
-                    for score in surprise_scores:
-                        if score.consensus is not None:
-                            stats['with_consensus'] += 1
-                        else:
-                            stats['without_consensus'] += 1
-
-                    all_surprise_scores.extend(surprise_scores)
-
-                except Exception as e:
-                    stats['errors'] += 1
-                    logger.error(f"Error processing {news_id}: {e}")
-                    continue
-
-            # Bulk save all surprise scores
-            if all_surprise_scores:
-                db.bulk_save_objects(all_surprise_scores)
-
-            logger.info(f"Surprise quantification complete. Stats: {stats}")
-            return stats
+        # Articles without a report stay open, so they do not count as processed
+        stats = {'processed': len(kept), 'surprises_found': len(kept), 'errors': errors}
+        logger.info(f"Surprise quantification complete. Stats: {stats}")
+        return stats
 
     def get_statistics(self) -> dict:
         """Get surprise statistics."""
-        from sqlalchemy import func
-
         from src.models.database import get_scoped_session
 
         with get_scoped_session() as db:

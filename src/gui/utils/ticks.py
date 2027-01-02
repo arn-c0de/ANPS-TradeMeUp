@@ -18,11 +18,13 @@ from plotly.utils import PlotlyJSONEncoder
 
 LIVE_TABS = (
     "dashboard", "news", "predictions", "simulations", "statistics", "control", "system",
+    "portfolio",
 )
 
 # Seconds between refreshes for tabs that need it less often than every interval.
-# Statistics runs a dozen aggregations over days of data on each refresh.
-_SLOW_TABS = {"statistics": 30}
+# Statistics runs a dozen aggregations over days of data on each refresh, and the
+# quotes behind the portfolio are cached for a minute.
+_SLOW_TABS = {"statistics": 30, "portfolio": 60}
 
 # Opening a tab always refreshes it. Half an interval of tolerance keeps timer
 # jitter from delaying a slow refresh by a whole interval.

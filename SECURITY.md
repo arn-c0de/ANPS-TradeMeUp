@@ -76,7 +76,8 @@ Anyone who can reach the dashboard can start pipelines, change settings and dele
 Built-in safeguards:
 
 - Compose does not start without `POSTGRES_PASSWORD` and `SECRET_KEY`. `./run.sh install` generates both when it creates `.env`.
-- The application containers run as an unprivileged user.
+- The application containers run as an unprivileged user without Linux capabilities.
+- The Docker image installs only dependency versions whose hashes match `requirements-docker.lock`.
 - The dashboard rejects unknown hosts and state-changing requests from other origins, and it cannot be embedded in frames.
 - Database URLs are reduced to scheme and host before they are logged.
 
@@ -134,6 +135,7 @@ Built-in safeguards:
 
 ## Dependencies and Updates
 
+- CI fails when a dependency has a known vulnerability.
 - Dependabot alerts, CodeQL and secret scanning run on the repository.
 - Security fixes are listed under "Security" in [`CHANGELOG.md`](CHANGELOG.md). Critical issues also get a [security advisory](https://github.com/arn-c0de/ANPS-TradeMeUp/security/advisories).
 - After updating, rebuild the images with `./run.sh rebuild`, or reinstall with `pip install -r requirements.txt`.

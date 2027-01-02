@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session, joinedload
 from src.models.database import engine
 from src.models.predictions import Prediction, PredictionOutcome
 from src.models.trading_simulation import TradingSimulation
+from src.services.entity_queries import priced_entity_ids
 from src.services.horizon_outcomes import resolve_horizon_outcomes
 from src.services.prediction_performance_service import PredictionPerformanceService
 from src.simulations.trading_simulator import TradingSimulationEngine
@@ -51,7 +52,8 @@ def backfill_prediction_outcomes(db: Session, limit: int | None = None) -> dict:
         PredictionOutcome,
         Prediction.prediction_id == PredictionOutcome.prediction_id
     ).where(
-        PredictionOutcome.prediction_id.is_(None)
+        PredictionOutcome.prediction_id.is_(None),
+        Prediction.entity_id.in_(priced_entity_ids()),
     ).options(
         joinedload(Prediction.entity)
     ).order_by(Prediction.created_at.desc())
@@ -154,7 +156,8 @@ def backfill_simulations(db: Session, limit: int | None = None) -> dict:
         TradingSimulation,
         Prediction.prediction_id == TradingSimulation.prediction_id
     ).where(
-        TradingSimulation.prediction_id.is_(None)
+        TradingSimulation.prediction_id.is_(None),
+        Prediction.entity_id.in_(priced_entity_ids()),
     ).options(
         joinedload(Prediction.entity)
     ).order_by(Prediction.created_at.desc())

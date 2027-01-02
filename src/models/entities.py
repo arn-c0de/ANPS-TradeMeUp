@@ -6,7 +6,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
 
 from src.models.database import Base, utc_now
-from src.models.types import GUID
+from src.models.types import GUID, ClippedString
 
 
 class Entity(Base):
@@ -16,7 +16,7 @@ class Entity(Base):
 
     entity_id = Column(String(50), primary_key=True)  # Ticker or code
     entity_type = Column(String(20), nullable=False)  # company, sector, index, etc.
-    entity_name = Column(String(200), nullable=False)
+    entity_name = Column(ClippedString(200), nullable=False)
     metadata_ = Column("metadata", JSONB)  # Industry, market cap, etc. (renamed to avoid SQLAlchemy reserved name)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)
 
@@ -32,9 +32,12 @@ class NewsEntityMapping(Base):
     mapping_id = Column(GUID, primary_key=True, default=uuid.uuid4)
     news_id = Column(GUID, ForeignKey('raw_news.news_id'), nullable=False)
     entity_id = Column(String(50), ForeignKey('entities.entity_id'), nullable=False)
-    exposure_type = Column(String(20))  # direct, indirect, supply_chain
+    exposure_type = Column(ClippedString(20))  # direct, indirect, supply_chain
     confidence = Column(Float)  # 0-1
     mention_count = Column(Integer, default=1)
+    # Effect of the article on this entity, -1 to 1. Empty if it was not judged
+    # separately; the sentiment of the article applies then.
+    sentiment = Column(Float)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)
 
     # Relationships

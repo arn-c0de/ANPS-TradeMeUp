@@ -113,6 +113,35 @@ def test_a_running_worker_is_included(tmp_path, command):
 
 
 @needs_run_sh
+@pytest.mark.parametrize(("dump", "restore_status", "kept"), [
+    ("echo content", 0, True),
+    ("echo content; exit 1", 0, False),
+    (":", 0, False),
+    ("echo content", 1, False),  # not readable
+])
+def test_a_backup_is_only_kept_if_it_is_complete(tmp_path, dump, restore_status, kept):
+    docker = tmp_path / "docker"
+    docker.write_text(
+        '#!/bin/sh\ncase "$*" in\n'
+        '  "compose ps"*) echo id ;;\n'
+        f'  *pg_dump*) {dump} ;;\n'
+        f'  *pg_restore*) cat >/dev/null; exit {restore_status} ;;\n'
+        'esac\n'
+    )
+    docker.chmod(0o755)
+    backups = tmp_path / "backups"
+    env = {**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+           "BACKUP_DIR": str(backups)}
+    env.pop("SUDO_UID", None)
+    result = subprocess.run(["bash", ROOT / "run.sh", "backup"], env=env,
+                            capture_output=True, text=True, timeout=30)
+    files = list(backups.iterdir())
+    assert (result.returncode == 0) is kept, result.stderr
+    assert [file.read_text() for file in files] == (["content\n"] if kept else [])
+    assert all(file.suffix == ".backup" and file.stat().st_mode & 0o077 == 0 for file in files)
+
+
+@needs_run_sh
 def test_start_works_without_a_new_build(tmp_path):
     result, steps, _ = run_control_script(tmp_path, "start", BUILD_STATUS="1")
     assert result.returncode == 0, result.stderr
@@ -137,7 +166,10 @@ def test_maintenance_trains_only_when_needed(tmp_path):
 
     both = ["train_prediction_model", "backfill_prediction_performance"]
     assert scripts() == both
-    (tmp_path / "xgboost_v1.0.ubj").write_text("model")
+    for horizon in ("1d", "5d"):
+        (tmp_path / f"xgboost_v1.0_{horizon}.ubj").write_text("model")
+    assert scripts() == both  # the 20-day model is still missing
+    (tmp_path / "xgboost_v1.0_20d.ubj").write_text("model")
     assert scripts() == both[1:]
     assert scripts("--force") == both
 
@@ -150,3 +182,5 @@ def test_only_useful_models_replace_the_heuristic():
     assert not is_useful(metrics, 201)
     assert not is_useful({**metrics, "accuracy": 0.4}, 200)
     assert not is_useful({"train_samples": 300, "test_samples": 0}, 200)
+    # A lead of two samples out of 40 is chance
+    assert not is_useful({**metrics, "accuracy": 0.45}, 200)

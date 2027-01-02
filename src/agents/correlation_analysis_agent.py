@@ -1,7 +1,8 @@
 """Agent 5.6: Correlation Analysis Agent - Analyze entity correlations and relationships."""
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from itertools import pairwise
+from typing import NamedTuple
 
 import numpy as np
 from sqlalchemy import delete, func, select
@@ -10,8 +11,20 @@ from sqlalchemy.orm import Session
 from src.models.entities import Entity, EntityRelationship
 from src.models.predictions import MarketData
 from src.services.entity_queries import most_mentioned_companies
+from src.services.market_data import market_data
 
 logger = logging.getLogger(__name__)
+
+
+# Companies whose prices are downloaded and compared with each other
+MAX_COMPARED_COMPANIES = 100
+
+
+class DailyClose(NamedTuple):
+    """Close of one trading day, with the attribute names of MarketData."""
+
+    timestamp: date
+    close: float
 
 
 class CorrelationAnalysisAgent:
@@ -77,6 +90,27 @@ class CorrelationAnalysisAgent:
             MarketData.timestamp >= cutoff
         ).order_by(MarketData.timestamp)):
             bars.setdefault(bar.ticker, []).append(bar)
+        return bars
+
+    @staticmethod
+    def _download_bars(tickers: list[str]) -> dict[str, list]:
+        """Daily closes of the last three months for every ticker that has any.
+
+        Keyed by trading day: exchanges stamp the same day with different times.
+        The current day is left out, as its price still moves.
+        """
+        market_data.warm_up(tickers, period="3mo", quotes=False)
+        today = datetime.now(UTC).date()
+        bars = {}
+        for ticker in tickers:
+            history = market_data.get_historical_data(ticker, period="3mo", interval="1d")
+            if history is None or history.empty:
+                continue
+            closes = history['Close'].dropna()
+            bars[ticker] = [
+                DailyClose(moment.date(), float(close))
+                for moment, close in closes.items() if moment.date() < today
+            ]
         return bars
 
     def _correlate(self, data_1: list, data_2: list) -> float | None:
@@ -268,7 +302,8 @@ class CorrelationAnalysisAgent:
                 'corr_90d': corr_90d,
                 'corr_180d': corr_180d,
                 'change_30_90': corr_change_30_90,
-                'severity': 'high' if corr_change_30_90 > 0.5 else 'medium'
+                'change_90_180': corr_change_90_180,
+                'severity': 'high' if max(corr_change_30_90, corr_change_90_180) > 0.5 else 'medium'
             }
 
         return {
@@ -291,44 +326,43 @@ class CorrelationAnalysisAgent:
         from src.models.database import get_scoped_session
 
         with get_scoped_session() as db:
-            # Get top entities by mention count
-            top_entities = most_mentioned_companies(db, limit)
+            companies = most_mentioned_companies(db, max(limit, MAX_COMPARED_COMPANIES))
+        top_entities = companies[:limit]
 
-            logger.info(f"Analyzing correlations for {len(top_entities)} entities")
+        logger.info(f"Analyzing correlations for {len(top_entities)} entities")
 
-            # Every entity is compared against the same companies, so their
-            # prices are loaded once per batch instead of twice per pair.
-            bars = self._load_bars(db, self._company_ids(db), 90) if top_entities else {}
-            if top_entities and not bars:
-                logger.warning("No market data stored - correlations cannot be calculated")
+        # Downloaded once for the whole batch, and with no transaction open
+        bars = self._download_bars(companies)
+        if top_entities and not bars:
+            logger.warning("No prices available - correlations cannot be calculated")
 
-            stats = {
-                'entities_processed': 0,
-                'total_relationships': 0,
-                'avg_relationships_per_entity': 0.0,
-                'errors': 0
-            }
+        stats = {
+            'entities_processed': 0,
+            'total_relationships': 0,
+            'avg_relationships_per_entity': 0.0,
+            'errors': 0
+        }
 
-            total_relationships = 0
+        # Each entity gets its own scoped session via update_entity_relationships
+        for entity_id in top_entities:
+            # Without prices there is nothing to compare, and updating would
+            # delete what was found before.
+            if not bars.get(entity_id):
+                continue
+            try:
+                stats['total_relationships'] += self.update_entity_relationships(entity_id, bars)
+                stats['entities_processed'] += 1
+            except Exception as e:
+                stats['errors'] += 1
+                logger.error(f"Error analyzing correlations for {entity_id}: {e}")
 
-            # Note: Each entity gets its own scoped session via update_entity_relationships
-            for entity_id in top_entities:
-                try:
-                    count = self.update_entity_relationships(entity_id, bars)
-                    stats['entities_processed'] += 1
-                    total_relationships += count
+        if stats['entities_processed']:
+            stats['avg_relationships_per_entity'] = (
+                stats['total_relationships'] / stats['entities_processed']
+            )
 
-                except Exception as e:
-                    stats['errors'] += 1
-                    logger.error(f"Error analyzing correlations for {entity_id}: {e}")
-                    continue
-
-            if stats['entities_processed'] > 0:
-                stats['total_relationships'] = total_relationships
-                stats['avg_relationships_per_entity'] = total_relationships / stats['entities_processed']
-
-            logger.info(f"Correlation analysis complete. Stats: {stats}")
-            return stats
+        logger.info(f"Correlation analysis complete. Stats: {stats}")
+        return stats
 
     def get_statistics(self) -> dict:
         """Get correlation analysis statistics."""

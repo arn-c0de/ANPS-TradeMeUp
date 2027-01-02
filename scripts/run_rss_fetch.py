@@ -1,7 +1,8 @@
 """
 RSS Feed Fetcher - Fetch news without AI analysis
-Runs continuously with configurable interval
+Runs every five minutes, or a single time with --once
 """
+import argparse
 import logging
 import signal
 import sys
@@ -137,8 +138,15 @@ def main():
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Fetch RSS feeds without AI analysis")
+    parser.add_argument('--once', action='store_true', help='Fetch a single time and exit')
+    args = parser.parse_args()
     try:
-        exit_code = main()
+        if args.once:
+            fetch_once()
+            exit_code = 0
+        else:
+            exit_code = main()
     except KeyboardInterrupt:
         logger.info("\n⚠️ RSS fetch interrupted by user")
         exit_code = 130

@@ -7,7 +7,7 @@ own reading of the article.
 
 {{
   "summary_short": "<one sentence summarising this article>",
-  "summary_medium": "<3-5 sentences covering the main points, fewer if the article is shorter than that>",
+  "summary_medium": "<2-3 sentences covering the main points, fewer if the article is shorter than that>",
   "key_facts": [
     {{"fact": "<a specific fact stated in the article>", "confidence": <how certain you are this fact is correctly extracted, 0.0-1.0>}}
   ],
@@ -16,9 +16,21 @@ own reading of the article.
     "confidence": <how certain you are of that sentiment, 0.0-1.0>
   }},
   "event_type": "<one of the event types listed below>",
-  "event_subtype": "<short free-text refinement of the event type>",
-  "confidence": <overall confidence in this analysis, 0.0-1.0>
+  "event_subtype": "<refinement of the event type, at most 5 words>",
+  "confidence": <overall confidence in this analysis, 0.0-1.0>,
+  "entities": [
+    {{
+      "text": "<name as written in the article>",
+      "type": "<company or sector>",
+      "ticker": "<stock ticker symbol, or null if unknown>",
+      "confidence": <how clearly the article names it, 0.0-1.0>,
+      "exposure_type": "<direct, indirect or supply_chain>",
+      "sentiment": <likely effect of this news on the share price of THIS entity, -1.0 to 1.0>
+    }}
+  ]
 }}
+
+List at most 6 key facts, the most important ones first.
 
 Event Types:
 - earnings: Earnings reports, beats/misses
@@ -43,7 +55,21 @@ involved, not the tone of the writing:
 Use the full range. Bad news must produce a negative number. A neutral or
 procedural article must be near 0.0. Do not default to a mildly positive score.
 
+Entities - the publicly traded companies and the industry sectors (Technology,
+Finance, Healthcare, etc.) that are the SUBJECT of the news:
+- direct: company explicitly discussed as the main subject
+- indirect: sector or related companies affected
+- supply_chain: supply chain relationships
+Do not list people, places, private companies, non-profits, government agencies,
+or analyst firms and investment banks that are only quoted as a source (e.g.,
+"Oppenheimer", "RBC Capital", "Goldman Sachs Research").
+Judge the sentiment of every entity on its own, on the same scale. The same news
+can help one company and hurt another: if A wins a lawsuit against B, A is
+positive and B is negative. The same goes for market share, lost orders and the
+two sides of a takeover.
+Use an empty list if the article names no tradeable company or sector.
+
 Article Title: {title}
 Article Content: {content}
 
-Respond ONLY with the JSON object, no additional text.
+Respond ONLY with the JSON object, on one line without indentation, no additional text.

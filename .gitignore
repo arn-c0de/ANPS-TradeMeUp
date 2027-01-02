@@ -91,6 +91,7 @@ temp/
 *.tmp
 *.bak
 *.backup
+backups/
 *.swp
 *.swo
 

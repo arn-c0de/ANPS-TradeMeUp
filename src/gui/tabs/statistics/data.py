@@ -10,17 +10,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import dash_bootstrap_components as dbc
-import pandas as pd
-import plotly.express as px
-import plotly.graph_objects as go
 from dash import html
-from sqlalchemy import and_, desc, func, or_, select
+from sqlalchemy import and_, case, desc, func, or_, select, text
 from sqlalchemy.orm import Session
 
 from src.gui.components import metric_card
 from src.gui.error_handling import handle_db_errors
 from src.gui.utils.icons import icon, icon_text
-from src.gui.utils.plot_theme import ACCENT, apply_dark_theme, message_figure
+from src.gui.utils.plot_theme import message_figure
 from src.models.analysis import FactVerification, ImpactScore, SurpriseScore
 from src.models.data_quality import DataQualityScore
 from src.models.entities import Entity, NewsEntityMapping
@@ -30,6 +27,15 @@ from src.models.raw_news import RawNews
 from src.models.trading_simulation import TradingSimulation
 from src.utils.urls import public_web_link
 
+from .figures import (
+    entity_sentiment_figure,
+    event_figure,
+    impact_figure,
+    is_short_period,
+    news_volume_figure,
+    quality_figure,
+    sentiment_figure,
+)
 from .utils import _parse_date_range
 
 logger = logging.getLogger(__name__)
@@ -186,20 +192,32 @@ def _collect_counts(db: Session, start_date, end_date, hour_ago, day_ago) -> tup
 
 
 def _prediction_performance(db: Session, start_date, end_date) -> tuple:
-    """Average actual return (%) across tracked prediction outcomes.
+    """Average return (%) of following the predicted direction.
 
-    actual_return is already stored as a percentage (-17.03 = -17.03%);
+    A "down" call earns what the price lost, and a "flat" call takes no
+    position. Averaging the raw market move showed two correct short calls as
+    a loss. The return over the horizon counts once it is known; until then
+    the return so far. Returns are stored as percentages (-17.03 = -17.03%);
     zero returns mean "no market data" and are left out.
 
     Returns:
         Tuple of (average_return_pct, tracked_count).
     """
+    def probability(direction):
+        return func.coalesce(Prediction.direction_probabilities[direction].as_float(), 0.0)
+
+    up, flat, down = probability("up"), probability("flat"), probability("down")
+    market_return = func.coalesce(PredictionOutcome.horizon_return, PredictionOutcome.actual_return)
+    position = case(
+        (and_(up > down, up >= flat), 1),
+        (and_(down > up, down > flat), -1),
+    )
     stmt = select(
-        func.avg(PredictionOutcome.actual_return),
+        func.avg(market_return * position),
         func.count(),
-    ).where(func.abs(PredictionOutcome.actual_return) > 0.001)
-    if start_date or end_date:
-        stmt = stmt.join(Prediction, PredictionOutcome.prediction_id == Prediction.prediction_id)
+    ).join(
+        Prediction, PredictionOutcome.prediction_id == Prediction.prediction_id
+    ).where(func.abs(market_return) > 0.001, position.is_not(None))
     if start_date:
         stmt = stmt.where(Prediction.created_at >= start_date)
     if end_date:
@@ -310,18 +328,7 @@ def get_event_distribution_chart(engine, date_range=None):
         if not event_data:
             return message_figure("No events classified yet")
 
-        event_df = pd.DataFrame(event_data, columns=['event_type', 'count'])
-        fig = px.bar(
-            event_df, x='event_type', y='count',
-            color_discrete_sequence=[ACCENT]
-        )
-        apply_dark_theme(
-            fig,
-            showlegend=False,
-            xaxis_title="Event Type",
-            yaxis_title="Count"
-        )
-        return fig
+        return event_figure([tuple(row) for row in event_data])
     except Exception:
         return message_figure("No data available yet<br>Run the pipeline to see event distribution")
 
@@ -348,18 +355,7 @@ def get_quality_distribution_chart(engine, date_range=None):
         if not quality_data:
             return message_figure("No quality scores yet")
 
-        fig = px.bar(
-            x=[(bin_index + 0.5) / QUALITY_BINS for bin_index, _ in quality_data],
-            y=[count for _, count in quality_data],
-            color_discrete_sequence=[ACCENT]
-        )
-        fig.update_traces(width=1 / QUALITY_BINS)
-        apply_dark_theme(
-            fig,
-            xaxis_title="Quality Score",
-            yaxis_title="Count"
-        )
-        return fig
+        return quality_figure([tuple(row) for row in quality_data], QUALITY_BINS)
     except Exception:
         return message_figure("No data available yet<br>Run the pipeline to see quality distribution")
 
@@ -385,20 +381,7 @@ def get_sentiment_distribution_chart(engine, date_range=None):
         if not scored:
             return message_figure("No valid sentiment scores", hide_axes=False)
 
-        fig = px.pie(
-            names=['Positive', 'Neutral', 'Negative'],
-            values=[positive, neutral, negative],
-            color=['Positive', 'Neutral', 'Negative'],
-            color_discrete_map={'Positive': '#35c48a', 'Neutral': '#66728a', 'Negative': '#f26d78'},
-            hole=0.6
-        )
-        apply_dark_theme(
-            fig,
-            margin=dict(l=20, r=20, t=20, b=20),
-            autosize=True,
-            height=None
-        )
-        return fig
+        return sentiment_figure(positive, neutral, negative)
     except Exception as e:
         return message_figure(f"Error: {str(e)[:30]}", size=12, hide_axes=False)
 
@@ -425,24 +408,7 @@ def get_impact_distribution_chart(engine, date_range=None):
         if not total:
             return message_figure("No impact scores yet<br>Run impact analysis")
 
-        fig = px.bar(
-            x=['Low (<0.4)', 'Medium (0.4-0.7)', 'High (≥0.7)'],
-            y=[low, medium, high],
-            color=['Low', 'Medium', 'High'],
-            color_discrete_sequence=['#66728a', '#e5b04a', '#f26d78']
-        )
-        apply_dark_theme(
-            fig,
-            showlegend=False,
-            xaxis_title="Impact Level",
-            yaxis_title="Count",
-            margin=dict(l=40, r=20, t=20, b=40),
-            autosize=True,
-            height=None
-        )
-        fig.update_xaxes(automargin=True)
-        fig.update_yaxes(automargin=True)
-        return fig
+        return impact_figure(low, medium, high)
     except Exception as e:
         return message_figure(f"Error: {str(e)[:30]}", size=12, hide_axes=False)
 
@@ -526,28 +492,6 @@ def _average_sentiment_per_entity(entity_stats: dict) -> list:
     return averages
 
 
-def _build_entity_sentiment_figure(top_entities: list) -> go.Figure:
-    """Build the horizontal bar chart of average sentiment per entity."""
-    df_chart = pd.DataFrame(top_entities)
-    fig = px.bar(
-        df_chart,
-        x='avg_sentiment',
-        y='entity',
-        orientation='h',
-        color='avg_sentiment',
-        color_continuous_scale=['#f26d78', '#66728a', '#35c48a']
-    )
-    apply_dark_theme(
-        fig,
-        xaxis_title="Average Sentiment Score",
-        yaxis_title="Entity",
-        showlegend=False,
-        height=max(260, len(top_entities) * 28),
-        margin=dict(l=150, r=40, t=40, b=40)
-    )
-    return fig
-
-
 def get_entity_sentiment_chart(engine, date_range=None, timeframe="30d"):
     """Get entity sentiment analysis chart over time"""
     try:
@@ -564,9 +508,7 @@ def get_entity_sentiment_chart(engine, date_range=None, timeframe="30d"):
                 "No sentiment data available<br>Run content analysis to see entity sentiments"
             )
 
-        averages = _average_sentiment_per_entity(entity_sentiments)
-        # Take the top 15 entities by average sentiment
-        return _build_entity_sentiment_figure(averages[:15])
+        return entity_sentiment_figure(_average_sentiment_per_entity(entity_sentiments))
     except Exception as e:
         logger.error(f"Error creating entity sentiment chart: {e}", exc_info=True)
         return message_figure(f"Error loading chart<br>{str(e)[:50]}", color="red", hide_axes=False)
@@ -922,10 +864,12 @@ def get_news_volume_chart(engine, date_range=None):
     """Get news volume over time chart"""
     try:
         start_date, end_date = _parse_date_range(date_range)
+        hourly = is_short_period(start_date, end_date)
+        # text(): as bound parameters, SELECT and GROUP BY would differ for PostgreSQL
+        bucket = func.date_trunc(text("'hour'"), RawNews.fetched_at) if hourly else func.date(RawNews.fetched_at)
         with Session(engine) as db:
-            # Query news counts by date (SQLite-compatible)
             stmt = select(
-                func.date(RawNews.fetched_at).label('date'),
+                bucket.label('bucket'),
                 func.count(RawNews.news_id).label('count')
             ).where(
                 RawNews.fetched_at.isnot(None)
@@ -935,33 +879,12 @@ def get_news_volume_chart(engine, date_range=None):
             if end_date:
                 stmt = stmt.where(RawNews.fetched_at <= end_date)
 
-            volume_data = db.execute(stmt.group_by(
-                func.date(RawNews.fetched_at)
-            ).order_by('date')).all()
+            volume_data = db.execute(stmt.group_by(bucket).order_by(bucket)).all()
 
         if not volume_data:
             return message_figure("No data available yet<br>Run the pipeline to ingest news")
 
-        volume_df = pd.DataFrame(volume_data, columns=['date', 'count'])
-
-        fig = px.line(
-            volume_df,
-            x='date',
-            y='count',
-            markers=True
-        )
-        fig.update_traces(
-            line=dict(color=ACCENT, width=2),
-            marker=dict(size=6)
-        )
-        apply_dark_theme(
-            fig,
-            xaxis_title="Date",
-            yaxis_title="Number of Articles",
-            hovermode='x unified',
-            margin=dict(l=40, r=40, t=40, b=40)
-        )
-        return fig
+        return news_volume_figure([tuple(row) for row in volume_data], hourly)
     except Exception as e:
         logger.error(f"Error creating news volume chart: {e}", exc_info=True)
         return message_figure(f"Error loading chart<br>{str(e)[:50]}", color="red")
@@ -1053,13 +976,16 @@ def _entity_stat_card(value: str, label: str, value_class: str) -> dbc.Col:
 
 def _sentiment_breakdown_column(sentiment_stats: dict) -> dbc.Col:
     """Build the sentiment breakdown column (progress bar plus badges)."""
+    # Progress reads its value as a percentage, not as a count
+    counted = sum(sentiment_stats[key] for key in ('positive', 'neutral', 'negative')) or 1
+    share = {key: sentiment_stats[key] / counted * 100 for key in ('positive', 'neutral', 'negative')}
     return dbc.Col([
         html.H5(icon_text("chart-column", "Sentiment Breakdown")),
         html.Div([
             dbc.Progress([
-                dbc.Progress(value=sentiment_stats['positive'], color="success", bar=True),
-                dbc.Progress(value=sentiment_stats['neutral'], color="secondary", bar=True),
-                dbc.Progress(value=sentiment_stats['negative'], color="danger", bar=True)
+                dbc.Progress(value=share['positive'], color="success", bar=True),
+                dbc.Progress(value=share['neutral'], color="secondary", bar=True),
+                dbc.Progress(value=share['negative'], color="danger", bar=True)
             ], className="mb-2", style={"height": "30px"}),
             html.Div([
                 dbc.Badge(f"{sentiment_stats['positive']} Positive", color="success", className="me-2"),
@@ -1095,10 +1021,9 @@ def _metadata_section(metadata_items: list, raw_metadata):
 
 def _news_sentiment_badge(sentiment_value):
     """Badge with the article's overall sentiment score (None when absent)."""
-    if not sentiment_value:
+    overall = _parse_sentiment_overall(sentiment_value)
+    if overall is None:
         return None
-    parsed = sentiment_value if isinstance(sentiment_value, dict) else json.loads(sentiment_value)
-    overall = parsed['overall']
     if overall > SENTIMENT_THRESHOLD:
         color = "success"
     elif overall < -SENTIMENT_THRESHOLD:
@@ -1173,8 +1098,11 @@ def get_entity_full_details(engine, entity_name):
                 return "Entity not found", html.P("No data available", className="text-muted")
 
             news_mappings = _query_entity_news(db, entity)
+            # The list above stops at 50 rows, one per impact score
+            total_mentions = db.scalar(select(func.count()).select_from(NewsEntityMapping).where(
+                NewsEntityMapping.entity_id == entity.entity_id
+            ))
 
-        total_mentions = len(news_mappings)
         sentiment_stats, impact_scores, event_types = _summarize_entity_news(news_mappings)
         avg_impact = sum(impact_scores) / len(impact_scores) if impact_scores else 0
         metadata_items = _metadata_list_items(entity.metadata_)
@@ -1410,14 +1338,13 @@ def _prediction_card(pred, perf_data: dict) -> dbc.Card:
     ], className="mb-3")
 
 
-def _stock_summary_card(predictions: list, entity: Entity) -> dbc.Card:
+def _stock_summary_card(total: int, avg_confidence: float, entity: Entity) -> dbc.Card:
     """Build the summary card shown above the prediction list."""
-    avg_confidence = sum(p.confidence for p in predictions) / len(predictions) if predictions else 0
     return dbc.Card([
         dbc.CardBody([
             dbc.Row([
                 dbc.Col([
-                    html.H4(len(predictions), className="mb-0"),
+                    html.H4(total, className="mb-0"),
                     html.Small("Total Predictions", className="text-muted")
                 ], width=4),
                 dbc.Col([
@@ -1451,6 +1378,11 @@ def get_stock_predictions_detail(engine, stock_symbol):
             if not predictions:
                 return f"{stock_symbol} - No Predictions", html.P("No predictions found for this stock", className="text-muted")
 
+            # Over all predictions, not only the five that are listed
+            total, avg_confidence = db.execute(select(
+                func.count(), func.avg(Prediction.confidence)
+            ).where(Prediction.entity_id == entity.entity_id)).one()
+
             pred_cards = []
             for pred in predictions:
                 try:
@@ -1477,12 +1409,12 @@ def get_stock_predictions_detail(engine, stock_symbol):
                 return f"{stock_symbol} - No Data", html.P("No performance data available", className="text-muted")
 
             body = html.Div([
-                _stock_summary_card(predictions, entity),
-                html.H5("All Predictions", className="mt-3 mb-3"),
+                _stock_summary_card(total, avg_confidence or 0, entity),
+                html.H5("Latest Predictions", className="mt-3 mb-3"),
                 html.Div(pred_cards, style={"maxHeight": "600px", "overflowY": "auto"})
             ])
 
-            return f"{stock_symbol} - {len(predictions)} Predictions", body
+            return f"{stock_symbol} - {total} Predictions", body
     except Exception as e:
         logger.error(f"Error loading stock predictions for {stock_symbol}: {e}", exc_info=True)
         return "Error", html.P(f"Error: {str(e)[:100]}", className="text-danger")

@@ -1,7 +1,8 @@
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
+# Python. Patterns match from the root only, unlike in .gitignore, so nested files
+# need **/. Bytecode in the context would invalidate the cache after every local run.
+**/__pycache__/
+**/*.py[cod]
+**/*$py.class
 *.so
 .Python
 build/
@@ -29,9 +30,9 @@ ENV/
 # IDEs
 .vscode/
 .idea/
-*.swp
-*.swo
-*~
+**/*.swp
+**/*.swo
+**/*~
 
 # Database files
 *.db
@@ -53,7 +54,8 @@ logs/
 .codex
 
 # Tests
-.pytest_cache/
+**/.pytest_cache/
+**/.ruff_cache/
 .coverage
 htmlcov/
 
@@ -65,6 +67,7 @@ models/*.h5
 
 # Data
 data/
+backups/
 *.csv
 
 # Git

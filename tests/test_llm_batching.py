@@ -11,13 +11,23 @@ from scripts.run_continuous_pipeline import PHASES, ContinuousPipeline
 from src.agents import entity_mapping_agent as entity_module
 from src.agents.content_understanding_agent import ContentUnderstandingAgent
 from src.agents.entity_mapping_agent import MAX_ENTITY_ATTEMPTS, EntityMappingAgent
-from src.agents.fact_verification_agent import FactVerificationAgent
+from src.agents.fact_verification_agent import FactVerificationAgent, worth_verifying
 from src.models.analysis import FactVerification, ImpactScore
 from src.models.database import SessionLocal
 from src.models.entities import Entity, NewsEntityMapping
 from src.models.processed_news import ProcessedNews
 from src.models.raw_news import RawNews
-from src.services.llm_service import LLMService, TokenUsage, _is_worth_retrying, map_llm_calls
+from src.services.llm_service import (
+    ANTHROPIC_TIMEOUT,
+    LLMService,
+    TokenUsage,
+    is_provider_failure,
+    _is_worth_retrying,
+    map_llm_calls,
+    shared_prefix,
+)
+from src.services.market_data import MarketDataProvider
+from src.utils.json_helpers import bounded_number
 
 
 def test_results_keep_their_order_and_failures_stay_separate():
@@ -206,6 +216,366 @@ def test_confirmed_tickers_are_remembered_across_agents(monkeypatch):
         assert agent._verify_ticker_online("GOOD") is True
         assert agent._verify_ticker_online("BAD") is False
     assert lookups == ["GOOD", "BAD", "BAD"]
+
+
+def test_suggested_tickers_are_looked_up_in_parallel_and_only_once(monkeypatch):
+    monkeypatch.setattr(EntityMappingAgent, "_verified_symbols", set())
+    monkeypatch.setattr(EntityMappingAgent, "KNOWN_TICKERS", frozenset({"KNOWN"}))
+    barrier = threading.Barrier(2, timeout=5)  # passes only if both lookups overlap
+    lookups = []
+
+    def ticker(symbol):
+        lookups.append(symbol)
+        barrier.wait()
+        return SimpleNamespace(
+            info={"symbol": symbol, "longName": "Good Inc."} if symbol == "GOOD" else {}
+        )
+
+    monkeypatch.setattr(entity_module.yf, "Ticker", ticker)
+    agent = EntityMappingAgent()
+    agent._verify_suggested_tickers([
+        {"entities": [{"type": "company", "ticker": t} for t in ("GOOD", "BAD", "KNOWN", "None", None)]},
+        {"entities": [{"type": "company", "ticker": "GOOD"}, {"type": "sector", "ticker": "XYZ"}, "junk"]},
+        ConnectionError("down"), None,
+    ])
+    assert sorted(lookups) == ["BAD", "GOOD"]
+    assert agent._normalize_ticker("Good Inc.", "GOOD") == "GOOD"
+    assert agent._verify_ticker_online("BAD") is False
+    assert len(lookups) == 2
+
+
+def test_warm_up_loads_symbols_in_parallel_and_survives_failures(monkeypatch):
+    provider = MarketDataProvider()
+    barrier = threading.Barrier(3, timeout=5)
+    histories = []
+
+    def quote(symbol):
+        barrier.wait()
+        if symbol == "BOOM":
+            raise RuntimeError("down")
+        return None if symbol == "NONE" else {"price": 1.0}
+
+    monkeypatch.setattr(provider, "get_live_price", quote)
+    monkeypatch.setattr(provider, "get_historical_data", lambda symbol, **kw: histories.append((symbol, kw["period"])))
+    provider.warm_up(["AAPL", "AAPL", "BOOM", "NONE"])
+    provider.warm_up([])
+    assert histories == [("AAPL", "1mo")]
+
+
+def test_overlong_model_text_is_clipped():
+    column = ProcessedNews.__table__.c.event_subtype.type
+    assert column.process_bind_param("x" * 300, None) == "x" * 100
+    assert column.process_bind_param("short", None) == "short"
+    assert column.process_bind_param(None, None) is None
+
+
+@pytest.mark.requires_database
+def test_one_unstorable_analysis_does_not_discard_the_batch(articles, monkeypatch):
+    def reply(prompt):
+        number = prompt.split(f"{articles.run}-")[1][0]
+        return {"summary_short": f"s{number}", "event_type": "other", "sentiment": {"overall": 0.1},
+                "event_subtype": "long " * 100, "confidence": 0.5,
+                "key_facts": [{"fact": "x"}]}
+
+    agent = ContentUnderstandingAgent()
+    agent.llm = FakeLLM(reply)
+    monkeypatch.setattr(agent, "_find_unprocessed_articles", lambda db, limit: [
+        db.get(RawNews, i) for i in articles.ids
+    ])
+    to_record = agent._to_record
+
+    def unstorable(article, analysis):
+        record = to_record(article, analysis)
+        if article.news_id == articles.ids[1] and not analysis["llm_metadata"].get("fallback"):
+            record.key_facts = ["\x00"]  # JSONB accepts no NUL
+        return record
+
+    monkeypatch.setattr(agent, "_to_record", unstorable)
+    stats = agent.process_batch()
+
+    assert (stats["processed"], stats["errors"]) == (2, 1)
+    stored = _stored(ProcessedNews, articles.ids)
+    good = [stored[articles.ids[n]] for n in (0, 2)]
+    assert all(len(row.event_subtype) == 100 for row in good)
+    # A placeholder, so that the article is not sent to the model again and again
+    assert stored[articles.ids[1]].llm_metadata["fallback"] is True
+
+
+@pytest.mark.parametrize("value, expected", [
+    (0.4, 0.4), ("0.4", 0.4), (7, 1.0), (-3, 0.0), (None, 0.5), ("high", 0.5),
+    (float("nan"), 0.5), (True, 0.5), ([1], 0.5),
+])
+def test_numbers_of_the_model_are_bounded(value, expected):
+    assert bounded_number(value, 0.0, 1.0, 0.5) == expected
+
+
+def test_malformed_analysis_gets_the_expected_types():
+    clean = ContentUnderstandingAgent._clean({
+        "summary_short": ["a"], "event_type": "Earnings ", "confidence": "high",
+        "sentiment": {"overall": "-0.5", "confidence": None},
+        "key_facts": ["plain\x00", {"fact": None}, {"fact": "f", "confidence": "?"}, None],
+    })
+    assert clean["sentiment"] == {"overall": -0.5, "confidence": 0.0}
+    assert (clean["summary_short"], clean["event_type"], clean["confidence"]) == ("['a']", "earnings", 0.0)
+    assert clean["key_facts"] == [
+        {"fact": "plain", "confidence": 0.5}, {"fact": "f", "confidence": 0.5},
+    ]
+    assert ContentUnderstandingAgent._clean({"sentiment": "good", "key_facts": {"a": 1}})["key_facts"] == []
+
+
+@pytest.mark.requires_database
+def test_malformed_entities_cost_neither_the_article_nor_the_batch(articles, monkeypatch):
+    with SessionLocal() as db:
+        db.add_all([
+            ProcessedNews(news_id=i, llm_metadata={}, key_facts=facts)
+            for i, facts in zip(articles.ids, ([{"fact": None}], {"fact": "x"}, ["ok"]), strict=True)
+        ])
+        db.commit()
+    agent = EntityMappingAgent()
+    agent.llm = FakeLLM(lambda _: {"entities": [
+        "junk", {"type": "company"},
+        {"text": "Good", "type": "company", "ticker": "GOOD", "mention_count": "several",
+         "confidence": "high", "exposure_type": None},
+    ]})
+    monkeypatch.setattr(agent, "_extract_theme_mappings", lambda article: [])
+    monkeypatch.setattr(agent, "_normalize_ticker", lambda *_: articles.run)
+    monkeypatch.setattr(agent, "_verify_suggested_tickers", lambda _: None)
+    monkeypatch.setattr(agent, "_find_articles_without_mappings", lambda db, limit, offset: [
+        db.get(RawNews, i) for i in articles.ids
+    ])
+    assert agent.process_batch()["processed"] == 3
+    row = _stored(NewsEntityMapping, articles.ids)[articles.ids[0]]
+    assert (row.mention_count, row.confidence, row.exposure_type) == (1, 0.5, "direct")
+
+
+def test_verdicts_name_their_claim_by_number():
+    agent = FactVerificationAgent()
+    article = SimpleNamespace(key_facts=[{"fact": "first"}, "second"])
+    assert agent._with_claim_text(article, [
+        {"number": 2, "verdict": "verified"}, {"number": 9, "verdict": "false"}, "junk",
+    ]) == [{"claim": "second", "verdict": "verified"}, {"number": 9, "verdict": "false"}, "junk"]
+
+
+def test_malformed_verification_is_still_a_verification():
+    agent = FactVerificationAgent()
+    agent.llm = FakeLLM(lambda _: {"claims_verified": None, "contradictions": None,
+                                   "overall_credibility": "high", "notes": ["n"]})
+    agent._build_verification_prompt = lambda article: "p"
+    found = agent._verify(SimpleNamespace(news_id="x", key_facts=["claim"]))
+    assert (found.verification_method, found.credibility_score) == ("llm_cross_check", 0.75)
+    assert (found.claims_verified, found.contradictions_found, found.verification_notes) == ([], False, "['n']")
+
+
+def test_an_outage_does_not_count_as_a_verification():
+    agent = FactVerificationAgent()
+    agent._build_verification_prompt = lambda article: "p"
+    article = SimpleNamespace(news_id="x", key_facts=["claim"])
+
+    def fail(error):
+        def reply(_):
+            raise error
+        return FakeLLM(reply)
+
+    agent.llm = fail(ConnectionError("down"))
+    with pytest.raises(ConnectionError):
+        agent._verify(article)
+    agent.llm = fail(ValueError("not JSON"))
+    assert agent._verify(article).verification_method == "fallback"
+
+
+def test_unusable_tickers_do_not_stop_the_lookup(monkeypatch):
+    agent = EntityMappingAgent()
+    asked = []
+    monkeypatch.setattr(agent, "_verify_ticker_online", asked.append)
+    agent._verify_suggested_tickers([None, {"entities": [
+        {"type": "company", "ticker": value} for value in (None, 7, ["A"], "QQZZ")
+    ]}])
+    assert asked == ["QQZZ"]
+
+
+def test_replies_lose_characters_the_database_rejects(monkeypatch):
+    service = object.__new__(LLMService)
+    service.provider = "anthropic"
+    monkeypatch.setattr(service, "generate", lambda *_, **__: '{"a": "x\\u0000y"}')
+    assert service.generate_json("only json") == {"a": "xy"}
+
+
+@pytest.mark.parametrize("model, sent", [("claude-haiku-5-5", True), ("claude-haiku-4-5", False)])
+def test_effort_is_sent_only_to_models_that_accept_it(model, sent):
+    requests = []
+    reply = SimpleNamespace(content=[SimpleNamespace(type="text", text="{}")], stop_reason="end_turn", usage=None)
+    service = object.__new__(LLMService)
+    service.provider, service.model = "anthropic", model
+    service.usage, service._usage_lock = TokenUsage(), threading.Lock()
+    service.anthropic_client = SimpleNamespace(messages=SimpleNamespace(
+        create=lambda **kwargs: requests.append(kwargs) or reply
+    ))
+    service._generate_anthropic("p", None, 10)
+    assert ("output_config" in requests[0]) is sent
+
+
+def test_the_shared_instructions_are_cached_and_counted():
+    requests = []
+    reply = SimpleNamespace(
+        content=[SimpleNamespace(type="text", text="{}")], stop_reason="end_turn",
+        usage=SimpleNamespace(input_tokens=10, output_tokens=5,
+                              cache_read_input_tokens=100, cache_creation_input_tokens=None),
+    )
+    service = object.__new__(LLMService)
+    service.provider, service.model = "anthropic", "claude-haiku-5-5"
+    service.temperature, service.max_tokens = 0.1, 10
+    service.usage, service._usage_lock = TokenUsage(), threading.Lock()
+    service.anthropic_client = SimpleNamespace(messages=SimpleNamespace(
+        create=lambda **kwargs: requests.append(kwargs) or reply
+    ))
+    for agent in (ContentUnderstandingAgent(), EntityMappingAgent()):
+        for template in (agent.prompt_template, agent._get_fallback_prompt()):
+            prompt = template.format(title="{t}", content="c")
+            service.generate_json(prompt, cached_prefix=shared_prefix(template))
+            first, second = requests[-1]["messages"][0]["content"]
+            assert first["text"] + second["text"] == prompt
+            assert first["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+            assert "cache_control" not in second
+    service.generate_json("only json")
+    assert requests[-1]["messages"][0]["content"] == "only json"
+    usage = service.get_usage()
+    assert (usage["prompt_tokens"], usage["cached_tokens"]) == (550, 500)
+
+
+@pytest.mark.parametrize("status, attempted", [(None, 3), (401, 3), (503, 3), (400, 10)])
+def test_an_outage_ends_the_batch_but_a_bad_article_does_not(status, attempted):
+    calls = []
+
+    def call(item):
+        calls.append(item)
+        error = ConnectionError("down")
+        if status:
+            error.status_code = status
+        raise error
+
+    results = map_llm_calls(call, range(10), concurrency=1)
+    assert len(calls) == attempted
+    assert all(isinstance(result, Exception) for result in results)
+    assert len(results) == 10
+
+
+def test_a_working_provider_is_not_given_up():
+    def call(item):
+        if item:
+            raise ConnectionError("down")
+        return item
+
+    results = map_llm_calls(call, range(10), concurrency=1)
+    assert {type(result) for result in results[1:]} == {ConnectionError}
+
+
+def test_sdk_errors_count_as_an_outage():
+    import anthropic
+    import httpx
+    import openai
+
+    request = httpx.Request("POST", "http://test")
+    for sdk in (anthropic, openai):
+        assert is_provider_failure(sdk.APITimeoutError(request=request))
+        assert is_provider_failure(sdk.APIConnectionError(request=request))
+
+
+def test_the_first_call_finishes_before_the_others_start():
+    finished = []
+
+    def call(item):
+        if item:
+            assert finished[0] == 0
+        finished.append(item)
+        return item
+
+    assert map_llm_calls(call, range(5), concurrency=4, first_alone=True) == list(range(5))
+    assert map_llm_calls(call, [0], concurrency=4, first_alone=True) == [0]
+
+
+@pytest.mark.parametrize("words, kept", [(10, False), (200, True)])
+def test_short_articles_are_their_own_summary(words, kept):
+    agent = ContentUnderstandingAgent()
+    agent.llm = FakeLLM(lambda _: {"summary_short": "s", "summary_medium": "written by the model",
+                                   "event_type": "other", "sentiment": {}})
+    body = "word " * words
+    analysis = agent._analyze_article(SimpleNamespace(news_id="n", title="t", full_text=body))
+    assert ("to null" in agent.llm.prompts[0]) is not kept
+    assert analysis["summary_medium"] == ("written by the model" if kept else body)
+    assert LLMService._asks_for_json(agent.llm.prompts[0])
+
+
+def test_entities_are_cleaned_for_storage():
+    assert ContentUnderstandingAgent._clean_entities([
+        "junk", {"text": "A", "ticker": None, "sentiment": float("nan"), "confidence": 0.9, "x": [1]},
+    ]) == [{"text": "A", "confidence": 0.9}]
+
+
+def test_entities_of_the_analysis_travel_with_it():
+    agent = ContentUnderstandingAgent()
+    reply = {"summary_short": "s", "event_type": "other", "sentiment": {}}
+    article = SimpleNamespace(news_id="n", title="t", full_text="b")
+    agent.llm = FakeLLM(lambda _: {**reply, "entities": []})
+    assert agent._analyze_article(article)["llm_metadata"]["entities"] == []
+    agent.llm = FakeLLM(lambda _: dict(reply))
+    assert "entities" not in agent._analyze_article(article)["llm_metadata"]
+
+
+@pytest.mark.requires_database
+def test_entities_of_the_analysis_are_mapped_without_another_call(articles, monkeypatch):
+    entity = {"text": "Good", "type": "company", "ticker": "GOOD", "sentiment": -0.5}
+    with SessionLocal() as db:
+        db.add_all([
+            ProcessedNews(news_id=i, llm_metadata=metadata) for i, metadata in zip(
+                articles.ids, ({"entities": [entity]}, {"entities": []}, {}), strict=True)
+        ])
+        db.commit()
+    agent = EntityMappingAgent()
+    agent.llm = FakeLLM(lambda _: {"entities": [entity]})
+    monkeypatch.setattr(agent, "_extract_theme_mappings", lambda article: [])
+    monkeypatch.setattr(agent, "_normalize_ticker", lambda *_: articles.run)
+    monkeypatch.setattr(agent, "_verify_suggested_tickers", lambda _: None)
+    monkeypatch.setattr(agent, "_find_articles_without_mappings", lambda db, limit, offset: [
+        db.get(RawNews, i) for i in articles.ids
+    ])
+    assert agent.process_batch()["processed"] == 2
+    assert len(agent.llm.prompts) == 1  # only the article analyzed before the change
+    assert f"{articles.run}-2" in agent.llm.prompts[0]
+    rows = _stored(NewsEntityMapping, articles.ids)
+    assert rows[articles.ids[0]].sentiment == -0.5
+    assert articles.ids[1] not in rows
+
+
+def test_iteration_summary_names_the_slowest_phases():
+    pipeline = ContinuousPipeline()
+    assert pipeline._slowest_phases() == ""
+    pipeline._phase_seconds = {"Fast": 0.2, "Entity": 14.0, "Content": 26.4}
+    assert pipeline._slowest_phases() == " (Content 26s, Entity 14s)"
+
+
+def test_iteration_summary_names_the_tokens():
+    tokens = {"total_tokens": 9000, "calls": 10, "cached_tokens": 5000}
+    assert ContinuousPipeline._token_summary(tokens) == ", 9,000 tokens in 10 calls (5,000 cached)"
+    assert ContinuousPipeline._token_summary({**tokens, "calls": 0}) == ""
+
+
+def test_a_hanging_claude_call_ends_in_minutes():
+    assert LLMService("anthropic").anthropic_client.timeout == ANTHROPIC_TIMEOUT
+
+
+@pytest.mark.requires_database
+@pytest.mark.parametrize("entity_type, expected", [("company", 1), ("sector", 0)])
+def test_articles_without_a_predictable_entity_are_not_verified(articles, entity_type, expected):
+    with SessionLocal() as db:
+        db.add(ProcessedNews(news_id=articles.ids[0], key_facts=[], sentiment={}))
+        db.add(Entity(entity_id=articles.run, entity_type=entity_type, entity_name="x"))
+        db.flush()
+        db.add(ImpactScore(news_id=articles.ids[0], entity_id=articles.run, impact_score=0.9))
+        db.commit()
+        found = db.scalars(select(ProcessedNews.news_id).where(
+            ProcessedNews.news_id == articles.ids[0], worth_verifying()
+        )).all()
+    assert len(found) == expected
 
 
 @pytest.mark.requires_database

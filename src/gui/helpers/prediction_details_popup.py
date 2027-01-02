@@ -6,7 +6,8 @@ prediction information. It can be used by multiple tabs (predictions, simulation
 """
 
 import logging
-from datetime import UTC, datetime, timedelta
+import math
+from datetime import UTC, datetime
 
 import dash_bootstrap_components as dbc
 from dash import html
@@ -25,6 +26,8 @@ from src.services.prediction_performance_service import prediction_performance_s
 from src.utils.json_helpers import ensure_dict as _ensure_dict
 from src.utils.json_helpers import ensure_list as _ensure_list
 from src.utils.prediction_math import (
+    direction_from_probabilities,
+    direction_was_correct,
     get_actual_direction,
     get_expected_return_pct,
     is_within_return_interval,
@@ -32,6 +35,11 @@ from src.utils.prediction_math import (
 from src.utils.urls import public_web_link
 
 logger = logging.getLogger(__name__)
+
+
+def format_volatility(volatility: float | None) -> str:
+    """Daily volatility, or a dash while there are too few trading days."""
+    return f"{volatility:.1f}%" if volatility is not None and math.isfinite(volatility) else "-"
 
 
 def _format_saved_performance(pred, entity, outcome, load_live_prices=False):
@@ -50,7 +58,7 @@ def _format_saved_performance(pred, entity, outcome, load_live_prices=False):
 
     # Get direction from prediction
     probs = _ensure_dict(pred.direction_probabilities, {})
-    predicted_direction = max(probs, key=probs.get) if probs else "flat"
+    predicted_direction = direction_from_probabilities(probs, "flat")
 
     # Initialize variables
     ticker = entity.entity_id if entity else None
@@ -90,22 +98,23 @@ def _format_saved_performance(pred, entity, outcome, load_live_prices=False):
             if hist_data is not None and len(hist_data) > 0:
                 logger.info(f"   Got {len(hist_data)} days of historical data")
 
-                # Get prediction date
-                prediction_date = pred.timestamp.date() if pred.timestamp else datetime.now(UTC).date()
-                logger.info(f"   Prediction date: {prediction_date}")
-
-                # Filter data from prediction date onwards
-                hist_data_filtered = hist_data[hist_data.index >= prediction_date.strftime('%Y-%m-%d')]
+                # Entry is the last close at or before the prediction, found
+                # exactly as in the performance service. Comparing calendar
+                # dates took the close of a session that had not happened yet
+                # for predictions made in the US evening (early UTC morning),
+                # and the result was then saved over the service's value.
+                hist_index = hist_data.index
+                if getattr(hist_index, "tz", None) is not None:
+                    hist_index = hist_index.tz_convert("UTC").tz_localize(None)
+                predicted_at = getattr(pred, "created_at", None) or pred.timestamp or datetime.now(UTC)
+                if predicted_at.tzinfo:
+                    predicted_at = predicted_at.astimezone(UTC).replace(tzinfo=None)
+                entry_idx = hist_index.get_indexer([predicted_at], method='pad')[0]
+                hist_data_filtered = hist_data.iloc[max(entry_idx, 0):]
 
                 if len(hist_data_filtered) > 0:
                     logger.info(f"   Found {len(hist_data_filtered)} days since prediction")
-                    # Entry is the last close known at prediction time, as in
-                    # the performance service. A weekend prediction otherwise
-                    # starts from Monday's close and misses Monday's move.
-                    next_day = (prediction_date + timedelta(days=1)).strftime('%Y-%m-%d')
-                    known_at_prediction = hist_data[hist_data.index < next_day]
-                    entry_bar = known_at_prediction.iloc[-1] if len(known_at_prediction) else hist_data_filtered.iloc[0]
-                    prediction_price = entry_bar['Close']
+                    prediction_price = hist_data_filtered.iloc[0]['Close']
 
                     # Use the latest available close price (could be from today or yesterday)
                     current_price = hist_data_filtered.iloc[-1]['Close']
@@ -115,10 +124,11 @@ def _format_saved_performance(pred, entity, outcome, load_live_prices=False):
 
                     if len(hist_data_filtered) > 1:
                         returns = hist_data_filtered['Close'].pct_change().dropna()
-                        volatility = returns.std() * 100 if len(returns) > 0 else 0
+                        # The deviation of a single return is undefined (NaN)
+                        volatility = returns.std() * 100 if len(returns) > 1 else None
 
                     logger.info(f"   Entry: {format_price(prediction_price)}, Current: {format_price(current_price)}")
-                    logger.info(f"   High: {format_price(high_since)}, Low: {format_price(low_since)}, Vol: {volatility:.2f}%")
+                    logger.info(f"   High: {format_price(high_since)}, Low: {format_price(low_since)}")
                 else:
                     # Not traded since the prediction, so nothing has moved yet
                     logger.info("   No trading day since the prediction")
@@ -184,7 +194,8 @@ def _format_saved_performance(pred, entity, outcome, load_live_prices=False):
     actual_direction = get_actual_direction(actual_return_pct)
 
     # Recalculate if prediction is correct
-    is_correct = (predicted_direction == actual_direction)
+    # Same rule as the stored score, so the popup cannot contradict it
+    is_correct = direction_was_correct(pred, actual_return_pct)
     strategy_result = "Correct" if is_correct else "Wrong"
 
     return {
@@ -265,7 +276,9 @@ def _resolve_performance(db: Session, pred: Prediction, entity: Entity | None,
             logger.info(f"Using saved performance for modal (load_live_prices={load_performance})")
             performance = _format_saved_performance(pred, entity, saved_outcome, load_live_prices=load_performance)
             # If we loaded live prices, save them back to the database
-            if load_performance and performance:
+            # Without a price the return is the stored one; saving it again
+            # would only stamp old data as fresh
+            if load_performance and performance and performance.get('current_price'):
                 sync_trigger = _save_performance(db, prediction_id, performance, label="updated")
         except Exception as e:
             logger.warning(f"Could not format saved performance: {e}")
@@ -521,7 +534,7 @@ def _build_performance_section(performance: dict | None, pred: Prediction, load_
                                 html.Span(f"{format_price(performance.get('low_since_prediction'))} - {format_price(performance.get('high_since_prediction'))}"),
                                 " | ",
                                 html.Strong("Vol: "),
-                                html.Span(f"{performance['volatility']:.1f}%")
+                                html.Span(format_volatility(performance.get('volatility')))
                             ], className="d-block")
                         ], width=6)
                     ])
@@ -737,8 +750,12 @@ def _build_simulation_section(simulation: TradingSimulation | None, portfolio_ca
         "hold": "secondary"
     }.get(decision, "secondary")
 
-    risk_score = simulation.risk_score or 0
-    risk_color = "danger" if risk_score > 0.7 else "warning" if risk_score > 0.4 else "success"
+    # None stays None: a missing score is not a risk of zero
+    risk_score = simulation.risk_score
+    risk_color = (
+        "secondary" if risk_score is None
+        else "danger" if risk_score > 0.7 else "warning" if risk_score > 0.4 else "success"
+    )
 
     # Extract penny stock info from metadata
     penny_stock_info = (simulation.simulation_metadata or {}).get("penny_stock_info", {})
@@ -750,8 +767,11 @@ def _build_simulation_section(simulation: TradingSimulation | None, portfolio_ca
     expected_return = simulation.expected_return_pct or 0
     expected_color = "success" if expected_return > 0 else "danger" if expected_return < 0 else "secondary"
 
-    actual_return = simulation.actual_return_pct or 0
-    actual_color = "success" if actual_return > 0 else "danger" if actual_return < 0 else "secondary"
+    # Unknown until the first outcome; not the same as a return of 0%
+    actual_return = simulation.actual_return_pct
+    actual_color = (
+        "secondary" if not actual_return else "success" if actual_return > 0 else "danger"
+    )
 
     cost_bps = simulation.transaction_cost_bps or 0
     cost_breakdown = _ensure_dict(simulation.cost_breakdown, {})
@@ -831,7 +851,7 @@ def _build_simulation_section(simulation: TradingSimulation | None, portfolio_ca
                         dbc.Col([
                             dbc.Card([
                                 dbc.CardBody([
-                                    html.H5(f"{actual_return:+.2f}%", className=f"text-{actual_color} text-center mb-0"),
+                                    html.H5(f"{actual_return:+.2f}%" if actual_return is not None else "—", className=f"text-{actual_color} text-center mb-0"),
                                     html.Small("Actual Return", className="text-center text-muted d-block")
                                 ], className="py-1 px-2")
                             ], color="light")
@@ -1162,7 +1182,7 @@ def get_prediction_details(engine, prediction_id, load_performance=False, portfo
 
             # Get predicted direction
             probs = _ensure_dict(pred.direction_probabilities, {})
-            direction = max(probs, key=probs.get) if probs else "unknown"
+            direction = direction_from_probabilities(probs, "unknown")
 
             simulation = _load_latest_simulation(db, prediction_id)
             performance, sync_trigger = _resolve_performance(db, pred, entity, prediction_id, load_performance)

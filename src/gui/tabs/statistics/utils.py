@@ -7,21 +7,25 @@ from datetime import UTC, date, datetime, timedelta
 
 
 def _coerce_datetime(value, is_end=False):
-    """Coerce various date/time types to datetime objects."""
+    """Coerce various date/time types to datetimes in UTC.
+
+    The columns they are compared with are timezone-aware. A naive bound is
+    read in the time zone of the database session, which shifted the window
+    by the offset to UTC.
+    """
     if not value:
         return None
-    if isinstance(value, datetime):
-        return value
-    if isinstance(value, date):
-        return datetime.combine(value, datetime.max.time() if is_end else datetime.min.time())
+    day_edge = datetime.max.time() if is_end else datetime.min.time()
     if isinstance(value, str):
         try:
             parsed = datetime.fromisoformat(value)
         except ValueError:
             return None
-        if "T" in value or ":" in value:
-            return parsed
-        return datetime.combine(parsed.date(), datetime.max.time() if is_end else datetime.min.time())
+        value = parsed if "T" in value or ":" in value else parsed.date()
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+    if isinstance(value, date):
+        return datetime.combine(value, day_edge, tzinfo=UTC)
     return None
 
 

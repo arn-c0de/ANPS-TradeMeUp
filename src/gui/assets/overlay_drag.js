@@ -7,7 +7,7 @@
         if (!Number.isFinite(num)) {
             return null;
         }
-        return `$${num.toFixed(2)}`;
+        return `$${num.toFixed(Math.abs(num) < 1 ? 4 : 2)}`;
     }
 
     function extractShapeValue(eventData) {
@@ -33,7 +33,6 @@
         }
 
         graph[ATTACHED_KEY] = true;
-        console.log("[Overlay Drag] Attached to graph:", graph.id);
 
         const label = document.createElement("div");
         label.className = LABEL_CLASS;
@@ -76,18 +75,14 @@
         graph.addEventListener("mouseleave", scheduleHide);
 
         graph.on("plotly_relayouting", (eventData) => {
-            console.log("[Overlay Drag] plotly_relayouting event:", eventData);
             const value = extractShapeValue(eventData);
-            console.log("[Overlay Drag] Extracted value:", value);
             const text = formatPrice(value);
             if (text) {
-                console.log("[Overlay Drag] Showing label:", text);
                 showLabel(text);
             }
         });
 
-        graph.on("plotly_relayout", (eventData) => {
-            console.log("[Overlay Drag] plotly_relayout event (hiding label)");
+        graph.on("plotly_relayout", () => {
             scheduleHide();
         });
     }

@@ -30,6 +30,15 @@ def test_entry_is_the_next_close_that_can_be_traded():
     assert after_close.fraction == pytest.approx(-0.10)
 
 
+@pytest.mark.parametrize("unit", ["s", "ms", "us", "ns"])
+def test_bars_of_any_resolution_match_a_time_with_microseconds(unit):
+    """yfinance delivers seconds; pandas 3 then refused every created_at."""
+    frame = bars([100.0, 110.0, 99.0])
+    frame.index = frame.index.as_unit(unit)
+    as_of = datetime(2026, 3, 2, 15, 4, 5, 123456, tzinfo=UTC)
+    assert forward_return(normalize_daily_bars(frame), as_of, 1, NOW).fraction == pytest.approx(0.10)
+
+
 def test_unfinished_bar_is_not_an_outcome():
     history = normalize_daily_bars(bars([100.0, 110.0]))
     as_of = datetime(2026, 3, 2, 15, tzinfo=UTC)

@@ -85,19 +85,49 @@ def test_news_api_null_fields_do_not_lose_the_batch():
     assert [a.full_text for a in saved] == ['A', 'd\n\nc']
 
 
-def _call(expected, direction='up', model='m'):
-    return SimpleNamespace(model_version=model, predicted_return=expected,
-                           confidence=0.8, predicted_direction=direction)
+def _call(expected, up=0.6, model='m'):
+    return SimpleNamespace(model_version=model, predicted_return=expected, confidence=0.8,
+                           direction_probabilities={'up': up, 'flat': 0.1, 'down': 0.9 - up},
+                           expected_return={'p05': expected - 3.29, 'p95': expected + 3.29,
+                                            'is_percentage': True})
 
 
 def test_ensemble_is_an_average():
     result, confidence, _ = MetaStrategyAgent._aggregate([_call(2.0)] * 3, {'m': 1.0})
-    assert (result, confidence) == pytest.approx((2.0, 0.8))
+    assert (result['mean'], confidence) == pytest.approx((2.0, 0.8))
+    assert result['sigma'] == pytest.approx(2.0)
+
+
+def test_ensemble_keeps_the_uncertainty_of_its_inputs():
+    _, _, probabilities = MetaStrategyAgent._aggregate([_call(1.0, up=0.5)], {'m': 1.0})
+    assert probabilities == pytest.approx({'up': 0.5, 'flat': 0.1, 'down': 0.4})
+    # Calls that contradict each other are less certain than either of them
+    result, _, probabilities = MetaStrategyAgent._aggregate(
+        [_call(3.0, up=0.7), _call(-3.0, up=0.2)], {'m': 1.0})
+    assert result['mean'] == pytest.approx(0.0)
+    assert result['sigma'] == pytest.approx((2.0 ** 2 + 3.0 ** 2) ** 0.5)
+    assert probabilities == pytest.approx({'up': 0.45, 'flat': 0.1, 'down': 0.45})
+
+
+@pytest.mark.parametrize(('inputs', 'created'), [(0, False), (1, False), (2, True)])
+def test_a_single_prediction_is_not_copied_into_an_ensemble(monkeypatch, inputs, created):
+    calls = [_call(2.0) for _ in range(inputs)]
+    for call in calls:
+        call.created_at = datetime.now(UTC)
+    db = MagicMock()
+    db.scalars.return_value.all.return_value = calls
+    db.scalar.return_value = None  # no earlier ensemble
+    session = MagicMock()
+    session.return_value.__enter__.return_value = db
+    monkeypatch.setattr('src.agents.meta_strategy_agent.SessionLocal', session)
+    result = MetaStrategyAgent().create_ensemble_prediction('AMD', weights={'m': 1.0})
+    assert (result is not None) is created
+    assert db.add.called is created
 
 
 def test_ensemble_survives_all_zero_weights():
     result, _, _ = MetaStrategyAgent._aggregate([_call(1.0), _call(3.0)], {'m': 0.0})
-    assert result == pytest.approx(2.0)
+    assert result['mean'] == pytest.approx(2.0)
 
 
 def test_market_crash_scenario_lowers_the_prediction():
@@ -136,10 +166,8 @@ def test_surprise_without_consensus_is_neutral():
     assert ImpactScoringAgent()._get_surprise_factor(db, 'n') == 1.0
 
 
-def test_surprise_extraction_and_break_even_consensus():
+def test_break_even_consensus():
     agent = SurpriseQuantificationAgent()
-    assert agent._extract_metric('reported EPS: $1.25.', 'eps') == 1.25
-    assert agent._extract_metric('revenue: 5 billion', 'revenue') == 5000
     result = agent.calculate_surprise(0.5, 0.0)
     assert result['surprise_raw'] == 0.5
     assert result['surprise_pct'] is None
@@ -151,13 +179,15 @@ def test_sparse_calibration_bucket_keeps_raw_confidence():
                             'sample_count': count}]}
     agent = ConfidenceCalibrationAgent()
     assert agent.calibrate_confidence(0.65, calibration=bucket(1)) == 0.65
-    assert agent.calibrate_confidence(0.65, calibration=bucket(50)) == 0.0
+    some, many = (agent.calibrate_confidence(0.65, calibration=bucket(n)) for n in (20, 2000))
+    assert some == pytest.approx(0.325)  # as much history as prior
+    assert many < 0.01
 
 
 def test_correct_short_calls_count_as_gains(monkeypatch):
     predictions = [
         SimpleNamespace(direction_probabilities={'down': 1.0}, expected_return={},
-                        actual_return=-2.0 - i)
+                        actual_return=-2.0 - i, horizon='1d')
         for i in range(6)
     ]
     monkeypatch.setattr(
@@ -172,8 +202,8 @@ def test_correct_short_calls_count_as_gains(monkeypatch):
 @pytest.mark.parametrize('classes', [[-1, 0, 1], [0, 1, 2]])
 def test_class_labels_map_to_directions(classes):
     agent = PredictionAgent.__new__(PredictionAgent)
-    agent.model = SimpleNamespace(classes_=np.array(classes))
-    assert agent._map_class_probabilities([0.2, 0.3, 0.5]) == {
+    model = SimpleNamespace(classes_=np.array(classes))
+    assert agent._map_class_probabilities(model, [0.2, 0.3, 0.5]) == {
         'down': 0.2, 'flat': 0.3, 'up': 0.5
     }
 
@@ -365,3 +395,233 @@ def test_claude_reply_without_text_is_an_error(stop_reason):
     with pytest.raises(ValueError, match=stop_reason):
         service.generate('p')
     assert service.anthropic_client.messages.create.call_count == 1  # no paid retries
+
+
+def test_evaluation_excludes_samples_resolved_during_the_test_period(caplog):
+    from scripts.train_prediction_model import train
+
+    frame = pd.DataFrame({
+        'timestamp': pd.date_range('2026-01-01', periods=100, freq='D'),
+        'x': [i % 2 for i in range(100)],
+        'target_direction': ['up' if i % 2 else 'down' for i in range(100)],
+    })
+    _, short = train(frame, ['x'], min_samples=10, horizon=1)
+    _, long = train(frame, ['x'], min_samples=10, horizon=20)
+    assert short['test_samples'] == long['test_samples'] == 20
+    assert (short['train_samples'], long['train_samples']) == (76, 50)
+    with pytest.raises(SystemExit):
+        train(frame.head(20), ['x'], min_samples=10, horizon=20)
+
+
+@pytest.mark.parametrize(('title', 'tickers'), [
+    ('Goldman Sachs raises its Chipotle target', set()),
+    ('Vagabond files for an offering', set()),
+    ('Chipmakers fall while banks gain', {'SMH', 'XLF', 'KBE'}),
+    ('Commodities and gold rally', {'DBC', 'GLD'}),
+    # Countries, AI and banks are in the news for other reasons than the markets
+    ('China urges Mongolia to heed its views on Dalai Lama', set()),
+    ('China factory slump persists as demand sags', {'FXI', 'MCHI'}),
+    ('Could rogue AI agents empty my bank account?', set()),
+    ('Investors fear an AI bubble', {'BOTZ', 'XLK'}),
+    ('Tariffs Create Multibillion Dollar Problem for Carney', set()),
+    ('Dollar posts best year in a decade', {'UUP'}),
+    ('Bank of Japan to signal more rate hikes', {'EWJ'}),
+    # American funds do not follow foreign news
+    ('Banks lead losses in Indian shares; oil prices dent sentiment', {'XLE', 'USO'}),
+    ('US bonds rally as European shares fall', {'AGG', 'TLT', 'VGK'}),
+])
+def test_themes_match_whole_words(title, tickers):
+    agent = EntityMappingAgent.__new__(EntityMappingAgent)
+    found = agent._extract_theme_mappings(SimpleNamespace(title=title, full_text=''))
+    assert {entity['ticker'] for entity in found} == tickers
+
+
+@pytest.mark.parametrize(('entity_id', 'entity_type', 'expected'), [
+    ('AAPL', 'company', True), ('XLK', 'etf', True),
+    ('TLT', 'etf', False), ('VXX', 'etf', False),
+    ('TECH', 'sector', False), ('TECH', 'company', True),  # Bio-Techne itself
+])
+def test_only_share_prices_are_predicted_from_sentiment(entity_id, entity_type, expected):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from sqlalchemy.pool import StaticPool
+
+    from src.models.entities import Entity
+    from src.services.entity_queries import is_predictable, predictable_entity_ids
+
+    entity = Entity(entity_id=entity_id, entity_type=entity_type, entity_name=entity_id)
+    assert is_predictable(entity) is expected
+
+    engine = create_engine('sqlite://', poolclass=StaticPool)
+    with engine.begin() as connection:
+        connection.exec_driver_sql('CREATE TABLE entities (entity_id TEXT, entity_type TEXT)')
+        connection.exec_driver_sql('INSERT INTO entities VALUES (?, ?)', (entity_id, entity_type))
+    with Session(engine) as db:
+        assert list(db.scalars(predictable_entity_ids())) == ([entity_id] if expected else [])
+
+
+@pytest.mark.parametrize(('reply', 'stored'), [
+    (0.4, 0.4), (-3, -1.0), (0, 0.0), (None, None), ('good', None), (True, None),
+    (float('nan'), None),
+])
+def test_entity_sentiment_from_the_model_is_validated(reply, stored):
+    assert EntityMappingAgent._valid_sentiment(reply) == stored
+
+
+def test_both_sides_of_a_lawsuit_get_their_own_direction(monkeypatch):
+    from datetime import UTC, datetime
+
+    from src.ml.feature_engineering import FeatureEngineer
+    from src.models.entities import NewsEntityMapping
+
+    monkeypatch.setattr('src.ml.feature_engineering.market_data.get_historical_data',
+                        lambda *_, **__: None)
+    processed = SimpleNamespace(sentiment={'overall': 0.5, 'confidence': 0.9}, event_type='legal')
+    agent = ImpactScoringAgent()
+    monkeypatch.setattr(agent, '_get_surprise_factor', lambda *_: 1.0)
+    monkeypatch.setattr(agent, '_calculate_impact', lambda *_: {
+        'impact_score': 0.7, 'impact_breakdown': {}, 'confidence': 0.9,
+        'time_horizon': 'long_term', 'expected_volatility_impact': 0.1})
+    db = MagicMock()
+    db.scalars.return_value.all.return_value = [
+        NewsEntityMapping(entity_id='WIN', sentiment=0.8),
+        NewsEntityMapping(entity_id='LOSE', sentiment=-0.8),
+        NewsEntityMapping(entity_id='XLK'),
+    ]
+    db.scalar.return_value = None
+    db.get.return_value = processed
+    means = {}
+    for impact in agent._process_article_no_commit(db, 'n', {}):
+        features = FeatureEngineer(db).extract_features_for_prediction(
+            impact.entity_id, 'n', datetime.now(UTC), impact=impact)
+        result = PredictionAgent()._predict_with_heuristics(features, '5d')
+        means[impact.entity_id] = result['expected_return']['mean']
+    assert means['WIN'] == pytest.approx(-means['LOSE'])
+    assert means['WIN'] > means['XLK'] > 0  # the fund keeps the sentiment of the article
+
+
+def test_migrations_form_a_single_chain():
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    assert len(ScriptDirectory.from_config(Config('alembic.ini')).get_heads()) == 1
+
+
+def test_entity_prompt_asks_for_a_sentiment_per_entity():
+    prompt = EntityMappingAgent().prompt_template.format(title='T', content='C')
+    assert '"sentiment"' in prompt and '{{' not in prompt
+
+
+def test_a_theme_mentioned_in_passing_is_not_mapped():
+    agent = EntityMappingAgent.__new__(EntityMappingAgent)
+    text = 'Dogecoin (DOGE) fell. An AI model and a bank were mentioned, as was NASDAQ: AAPL.'
+    assert agent._extract_theme_mappings(SimpleNamespace(title='Dogecoin slides', full_text=text)) == []
+    found = agent._extract_theme_mappings(SimpleNamespace(title='Bank stocks slide', full_text=text))
+    assert [(entity['ticker'], entity['mention_count']) for entity in found] == [('XLF', 2), ('KBE', 2)]
+
+
+@pytest.mark.parametrize(('name', 'ticker', 'owner', 'expected'), [
+    ('BYD', 'BYD', ('Boyd Gaming Corporation', 'EQUITY'), None),
+    ('IMF', 'IMF', ('Invesco Managed Futures Strategy ETF', 'ETF'), None),
+    ('Ram', 'RAM', ('Roundhill T-REX 2x Long DRAM Daily Target ETF', 'ETF'), None),
+    ('DOJ', 'DOJ', ('', 'ECNQUOTE'), None),
+    ('Ford Motor', None, ('Forward Industries', 'EQUITY'), None),
+    ('Zzq', None, ('Other Industries', 'EQUITY'), None),
+    ('UBS', 'UBS', ('UBS Group AG', 'EQUITY'), 'UBS'),
+    ('BBVA', 'BBVA', ('Banco Bilbao Vizcaya Argentaria, S.A.', 'EQUITY'), 'BBVA'),
+    ('Brookfield', 'BAM', ('Brookfield Asset Management Ltd.', 'EQUITY'), 'BAM'),
+    ('Google', 'GOOGL', ('', ''), 'GOOGL'),
+])
+def test_a_ticker_has_to_belong_to_the_company(monkeypatch, name, ticker, owner, expected):
+    agent = EntityMappingAgent.__new__(EntityMappingAgent)
+    agent._ticker_cache = {}
+    symbol = ticker or name.upper()
+    monkeypatch.setattr(EntityMappingAgent, '_symbol_owners', {symbol: owner})
+    monkeypatch.setattr(agent, '_verify_ticker_online', lambda symbol: True)
+    assert agent._normalize_ticker(name, ticker) == expected
+    agent._ticker_cache = {}
+    if expected is None:
+        assert agent._find_ticker_by_company_name(name) is None
+
+
+@pytest.mark.parametrize(('name', 'ticker', 'expected'), [
+    ('Airbus', 'AIR', 'AIR.PA'), ('AAR', 'AIR', 'AIR'), ('Google', 'GOOG', 'GOOG'),
+])
+def test_a_foreign_company_gets_its_home_listing(monkeypatch, name, ticker, expected):
+    agent = EntityMappingAgent.__new__(EntityMappingAgent)
+    agent._ticker_cache = {}
+    owners = {'AIR': ('AAR Corp.', 'EQUITY'), 'AIR.PA': ('Airbus SE', 'EQUITY'),
+              'GOOG': ('Alphabet Inc.', 'EQUITY')}
+    monkeypatch.setattr(EntityMappingAgent, 'KNOWN_TICKERS', frozenset())
+    monkeypatch.setattr(EntityMappingAgent, '_symbol_owners', owners)
+    monkeypatch.setattr(agent, '_verify_ticker_online', lambda symbol: symbol in owners)
+    assert agent._normalize_ticker(name, ticker) == expected
+
+
+@pytest.mark.parametrize(('name', 'ticker', 'expected'), [
+    ('BYD', 'BYD', None), ('Brookfield', 'BAM', 'BAM'),
+])
+def test_an_outage_does_not_let_a_repeated_name_pass_as_ticker(monkeypatch, name, ticker, expected):
+    agent = EntityMappingAgent.__new__(EntityMappingAgent)
+    agent._ticker_cache = {}
+    monkeypatch.setattr(EntityMappingAgent, '_symbol_owners', {})
+    monkeypatch.setattr(agent, '_verify_ticker_online', lambda symbol: None)
+    assert agent._normalize_ticker(name, ticker) == expected
+
+
+def test_sharpe_ratio_is_annualised_by_horizon(monkeypatch):
+    def sharpe(horizon):
+        predictions = [
+            SimpleNamespace(direction_probabilities={'up': 1.0}, expected_return={},
+                            actual_return=1.0 + i, horizon=horizon)
+            for i in range(6)
+        ]
+        monkeypatch.setattr(
+            'src.agents.model_performance_monitor.predictions_with_outcomes',
+            lambda *_, **__: predictions,
+        )
+        return ModelPerformanceMonitor(MagicMock()).calculate_accuracy_metrics('m')['sharpe_ratio']
+
+    assert sharpe('1d') == pytest.approx(sharpe('20d') * np.sqrt(20))
+
+
+def test_power_law_decay_halves_at_the_half_life():
+    agent = SignalDecayAgent()
+    half_life_hours = agent.EVENT_HALF_LIVES['default'] * 24
+    assert agent.calculate_decay(1.0, half_life_hours, 'default', 'power_law') == pytest.approx(0.5)
+
+
+def test_live_score_follows_the_rule_of_the_final_score(monkeypatch):
+    bars = pd.DataFrame(
+        {'Close': [100.0, 100.0], 'High': [100.0, 100.0], 'Low': [100.0, 100.0]},
+        index=pd.DatetimeIndex(['2026-01-05', '2026-01-06'], tz='UTC'),
+    )
+    service = PredictionPerformanceService()
+    service.market_data = MagicMock()
+    service.market_data.get_live_price.return_value = {'price': 100.5}
+    service.market_data.get_historical_data.return_value = bars
+    prediction = SimpleNamespace(
+        created_at=datetime(2026, 1, 6, 12, tzinfo=UTC),
+        direction_probabilities={'up': 0.7, 'down': 0.3}, expected_return={},
+    )
+    result = service.get_prediction_performance(prediction, SimpleNamespace(entity_id='AAPL'))
+    assert result['total_return_pct'] == pytest.approx(0.5)
+    assert result['is_correct'] is True
+
+
+def test_regime_trend_uses_a_real_200_day_average(monkeypatch):
+    from src.agents import regime_detection_agent as regime
+
+    days = pd.bdate_range(end='2026-01-09', periods=400)
+    falling = pd.DataFrame({'Close': np.linspace(600.0, 400.0, len(days))}, index=days)
+    requested = []
+
+    def history(symbol, period='1mo', interval='1d'):
+        requested.append(period)
+        return falling
+
+    monkeypatch.setattr(regime.market_data_provider, 'get_historical_data', history)
+    indicators = regime.RegimeDetectionAgent(MagicMock())._fetch_market_data()
+    assert requested[0] == '2y'
+    assert indicators['spy_ma200'] > indicators['spy_price'] * 1.05
+    assert indicators['breadth'] == -1.0

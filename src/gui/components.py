@@ -46,9 +46,13 @@ def create_navbar():
         ], className="app-status"),
         html.Div([
             _action("rss", "Fetch RSS", "btn-fetch-rss-only", "secondary", outline=True,
-                    title="Fetch news from RSS feeds only (no AI analysis)"),
+                    title="Fetch news from the RSS feeds once (no AI analysis)"),
             dbc.ButtonGroup([
                 _action("play", "Start Auto", "btn-start-continuous", "success", outline=True),
+                _action("pause", "Pause", "btn-pause-continuous", "warning", outline=True,
+                        disabled=True, title="Finish the current phase, then wait"),
+                _action("play", "Resume", "btn-resume-continuous", "warning",
+                        style={"display": "none"}, title="Continue the paused pipeline"),
                 _action("square", "Stop Auto", "btn-stop-continuous", "danger", outline=True),
             ], size="sm"),
             dbc.Button(icon("settings"), id="btn-open-settings", color="secondary", size="sm",

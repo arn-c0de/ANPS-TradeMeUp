@@ -11,10 +11,11 @@ import pandas as pd
 import pytest
 from sqlalchemy import delete, select
 
+from src.agents import correlation_analysis_agent as correlation_module
 from src.agents.correlation_analysis_agent import CorrelationAnalysisAgent
 from src.agents.ingestion_agent import IngestionAgent, NewsArticle
 from src.models.database import SessionLocal
-from src.models.entities import Entity
+from src.models.entities import Entity, EntityRelationship
 from src.models.predictions import MarketData
 from src.models.raw_news import RawNews
 from src.models.system_logs import SystemLog
@@ -105,7 +106,7 @@ def test_known_articles_are_skipped_without_an_insert(monkeypatch):
             monkeypatch.setattr(
                 agent, "_save_article", lambda a: attempted.append(a.title) or original(a)
             )
-            again = [_article(f"{run}a"), _article(f"{run}x", text=f"{run}b"), _article(f"{run}c")]
+            again = [_article(f"{run}a"), _article(f"{run}b", text=f"{run}B "), _article(f"{run}c")]
             assert agent._save_articles(again) == 1
             assert attempted == [f"{run}c"]
         finally:
@@ -165,6 +166,44 @@ def test_feeds_keep_their_order_and_host_delay(monkeypatch):
     assert agent._fetch_feeds(feeds) == [["1"], ["2"], ["3"]]
     assert sleeps == [0.5]
     assert agent._fetch_feeds([]) == []
+
+
+def _closes(factor, tz):
+    days = pd.bdate_range(end=datetime.now(UTC).date() - timedelta(days=1), periods=40, tz=tz)
+    return pd.DataFrame({"Close": [100.0 + factor * ((n * 7) % 11) for n in range(40)]}, index=days)
+
+
+@pytest.mark.requires_database
+def test_correlations_use_downloaded_prices_and_survive_an_outage(monkeypatch):
+    run = uuid.uuid4().hex[:6].upper()
+    ids = [f"{run}{i}" for i in range(3)]
+    # The second one trades on another exchange, the third one has no prices
+    prices = {ids[0]: _closes(1, "America/New_York"), ids[1]: _closes(2, "Europe/Berlin")}
+    monkeypatch.setattr(correlation_module, "most_mentioned_companies", lambda db, limit: ids)
+    monkeypatch.setattr(correlation_module.market_data, "warm_up", lambda *_, **__: None)
+    monkeypatch.setattr(correlation_module.market_data, "get_historical_data",
+                        lambda ticker, **_: prices.get(ticker))
+
+    def stored():
+        with SessionLocal() as db:
+            return {(r.entity_from, r.entity_to) for r in db.scalars(
+                select(EntityRelationship).where(EntityRelationship.entity_from.in_(ids)))}
+
+    with SessionLocal() as db:
+        db.add_all([Entity(entity_id=i, entity_type="company", entity_name=i) for i in ids])
+        db.commit()
+    try:
+        stats = CorrelationAnalysisAgent().process_batch(limit=3)
+        assert (stats["entities_processed"], stats["errors"]) == (2, 0)
+        assert stored() == {(ids[0], ids[1]), (ids[1], ids[0])}
+        prices.clear()
+        CorrelationAnalysisAgent().process_batch(limit=3)
+        assert len(stored()) == 2
+    finally:
+        with SessionLocal() as db:
+            db.execute(delete(EntityRelationship).where(EntityRelationship.entity_from.in_(ids)))
+            db.execute(delete(Entity).where(Entity.entity_id.in_(ids)))
+            db.commit()
 
 
 @pytest.mark.requires_database

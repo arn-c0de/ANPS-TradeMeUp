@@ -20,6 +20,7 @@ from src.gui.tabs import (
     dashboard,
     databases,
     news,
+    portfolio,
     predictions,
     simulations,
     statistics,
@@ -47,7 +48,8 @@ app = dash.Dash(
     __name__,
     external_stylesheets=[dbc.themes.BOOTSTRAP],
     suppress_callback_exceptions=True,
-    assets_ignore="react_suppress\\.js|chart_splitters\\.js|export_a4\\.js",
+    # Included by index_string at a fixed position
+    assets_ignore="react_suppress\\.js|export_a4\\.js",
     # Improve asset loading reliability
     serve_locally=True,
     compress=False,  # Disable compression to avoid cache issues during dev
@@ -75,7 +77,6 @@ app.index_string = '''
         <footer>
             {%config%}
             {%scripts%}
-            <script src="/assets/chart_splitters.js"></script>
             <script src="/assets/export_a4.js"></script>
             {%renderer%}
         </footer>
@@ -124,6 +125,7 @@ def serve_layout() -> html.Div:
                 # "nav-group" starts a group; its heading comes from theme_dark.css
                 _nav_tab(dashboard, "Dashboard", "dashboard", "layout-dashboard", group="overview"),
                 _nav_tab(news, "News Feed", "news", "newspaper"),
+                _nav_tab(portfolio, "Portfolio", "portfolio", "briefcase"),
                 _nav_tab(predictions, "Predictions", "predictions", "target", group="analysis"),
                 _nav_tab(simulations, "Simulations", "simulations", "flask-conical"),
                 _nav_tab(statistics, "Statistics", "statistics", "chart-column"),
@@ -149,6 +151,7 @@ news.register_callbacks(app)
 control.register_callbacks(app)
 predictions.register_callbacks(app)
 simulations.register_callbacks(app)
+portfolio.register_callbacks(app)
 statistics.register_callbacks(app)
 testing.register_callbacks(app)
 system.register_callbacks(app)

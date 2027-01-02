@@ -12,40 +12,35 @@ This document contains the licenses of all third-party dependencies used in the 
 ## Core Web Framework Dependencies
 
 ### FastAPI
-- **Version:** 0.136.1
+- **Version:** 0.170.9
 - **License:** MIT License
 - **Homepage:** https://github.com/tiangolo/fastapi
 - **Copyright:** Copyright (c) 2018 Sebastián Ramírez
 
 ### Uvicorn
-- **Version:** 0.46.0
+- **Version:** 0.58.0
 - **License:** BSD 3-Clause License
 - **Homepage:** https://github.com/encode/uvicorn
 - **Copyright:** Copyright © 2017-present, Encode OSS Ltd.
-
-### Python-Multipart
-- **Version:** 0.0.31+
-- **License:** Apache License 2.0
-- **Homepage:** https://github.com/andrew-d/python-multipart
 
 ---
 
 ## Database & ORM
 
 ### SQLAlchemy
-- **Version:** 2.0.49
+- **Version:** 2.0.59
 - **License:** MIT License
 - **Homepage:** https://github.com/sqlalchemy/sqlalchemy
 - **Copyright:** Copyright (c) 2005-2024 Michael Bayer and contributors
 
 ### Alembic
-- **Version:** 1.18.4
+- **Version:** 1.20.1
 - **License:** MIT License
 - **Homepage:** https://github.com/sqlalchemy/alembic
 - **Copyright:** Copyright (c) 2009-2024 Michael Bayer
 
 ### Psycopg
-- **Version:** 3.3.3
+- **Version:** 3.3.11
 - **License:** GNU Lesser General Public License v3 (LGPLv3)
 - **Homepage:** https://github.com/psycopg/psycopg
 - **Copyright:** Copyright (c) The Psycopg Team
@@ -61,18 +56,18 @@ This document contains the licenses of all third-party dependencies used in the 
 ## Configuration Management
 
 ### Pydantic
-- **Version:** 2.13.3
+- **Version:** 2.14.4
 - **License:** MIT License
 - **Homepage:** https://github.com/pydantic/pydantic
 - **Copyright:** Copyright (c) 2017-2024 Samuel Colvin and contributors
 
 ### Pydantic-Settings
-- **Version:** 2.14.2
+- **Version:** 2.17.0
 - **License:** MIT License
 - **Homepage:** https://github.com/pydantic/pydantic-settings
 
 ### Python-Dotenv
-- **Version:** 1.2.2
+- **Version:** 1.2.5
 - **License:** BSD 3-Clause License
 - **Homepage:** https://github.com/theskumar/python-dotenv
 - **Copyright:** Copyright (c) 2014-2024 Saurabh Kumar and contributors
@@ -82,13 +77,13 @@ This document contains the licenses of all third-party dependencies used in the 
 ## Data Processing
 
 ### Pandas
-- **Version:** 3.0.2
+- **Version:** 3.1.2
 - **License:** BSD 3-Clause License
 - **Homepage:** https://github.com/pandas-dev/pandas
 - **Copyright:** Copyright (c) 2008-2024, AQR Capital Management, LLC, Lambda Foundry, Inc. and PyData Development Team
 
 ### NumPy
-- **Version:** 2.4.4
+- **Version:** 2.4.6
 - **License:** BSD 3-Clause License
 - **Homepage:** https://github.com/numpy/numpy
 - **Copyright:** Copyright (c) 2005-2024, NumPy Developers
@@ -98,7 +93,7 @@ This document contains the licenses of all third-party dependencies used in the 
 ## Machine Learning
 
 ### Scikit-learn
-- **Version:** 1.8.0
+- **Version:** 1.9.1
 - **License:** BSD 3-Clause License
 - **Homepage:** https://github.com/scikit-learn/scikit-learn
 - **Copyright:** Copyright (c) 2007-2024 The scikit-learn developers
@@ -114,19 +109,19 @@ This document contains the licenses of all third-party dependencies used in the 
 ## Natural Language Processing & AI
 
 ### Anthropic
-- **Version:** 0.97.0
+- **Version:** 0.125.0
 - **License:** MIT License
 - **Homepage:** https://github.com/anthropics/anthropic-sdk-python
 - **Copyright:** Copyright (c) 2023-2024 Anthropic PBC
 
 ### OpenAI
-- **Version:** 2.33.0
+- **Version:** 2.54.0
 - **License:** Apache License 2.0
 - **Homepage:** https://github.com/openai/openai-python
 - **Copyright:** Copyright (c) 2020-2024 OpenAI
 
 ### Sentence-Transformers
-- **Version:** 5.6.1
+- **Version:** 5.7.0
 - **License:** Apache License 2.0
 - **Homepage:** https://github.com/UKPLab/sentence-transformers
 - **Copyright:** Copyright (c) 2019-2024 UKP Lab, Technische Universität Darmstadt
@@ -142,31 +137,25 @@ This document contains the licenses of all third-party dependencies used in the 
 ## Data Collection & Web Scraping
 
 ### Feedparser
-- **Version:** 6.0.12
+- **Version:** 6.0.14
 - **License:** BSD 2-Clause License
 - **Homepage:** https://github.com/kurtmckee/feedparser
 - **Copyright:** Copyright (c) 2010-2024 Kurt McKee, 2004-2008 Mark Pilgrim
 
 ### BeautifulSoup4
-- **Version:** 4.14.3
+- **Version:** 4.15.0
 - **License:** MIT License
 - **Homepage:** https://www.crummy.com/software/BeautifulSoup/
 - **Copyright:** Copyright (c) 2004-2024 Leonard Richardson
 
 ### Requests
-- **Version:** 2.33.1
+- **Version:** 2.34.2
 - **License:** Apache License 2.0
 - **Homepage:** https://github.com/psf/requests
 - **Copyright:** Copyright (c) 2019-2024 Kenneth Reitz and contributors
 
-### Aiohttp
-- **Version:** 3.14.5
-- **License:** Apache License 2.0
-- **Homepage:** https://github.com/aio-libs/aiohttp
-- **Copyright:** Copyright (c) 2013-2024 aiohttp contributors
-
 ### yfinance
-- **Version:** 1.3.0
+- **Version:** 1.9.0
 - **License:** Apache License 2.0
 - **Homepage:** https://github.com/ranaroussi/yfinance
 - **Copyright:** Copyright (c) 2017-2024 Ran Aroussi
@@ -176,29 +165,23 @@ This document contains the licenses of all third-party dependencies used in the 
 ## Task Queue & Workflow
 
 ### Redis (Python Client)
-- **Version:** 7.4.0
+- **Version:** 7.4.1
 - **License:** MIT License
 - **Homepage:** https://github.com/redis/redis-py
 - **Copyright:** Copyright (c) 2012-2024 Andy McCurdy and redis-py contributors
-
-### Celery
-- **Version:** 5.6.3
-- **License:** BSD 3-Clause License
-- **Homepage:** https://github.com/celery/celery
-- **Copyright:** Copyright (c) 2009-2024 Ask Solem and contributors
 
 ---
 
 ## Visualization & Dashboard
 
 ### Plotly
-- **Version:** 6.7.0
+- **Version:** 6.9.0
 - **License:** MIT License
 - **Homepage:** https://github.com/plotly/plotly.py
 - **Copyright:** Copyright (c) 2016-2024 Plotly, Inc.
 
 ### Dash
-- **Version:** 4.1.0
+- **Version:** 4.5.2
 - **License:** MIT License
 - **Homepage:** https://github.com/plotly/dash
 - **Copyright:** Copyright (c) 2018-2024 Plotly, Inc.
@@ -220,7 +203,7 @@ This document contains the licenses of all third-party dependencies used in the 
 ## Testing
 
 ### Pytest
-- **Version:** 9.0.3
+- **Version:** 9.2.0
 - **License:** MIT License
 - **Homepage:** https://github.com/pytest-dev/pytest
 - **Copyright:** Copyright (c) 2004-2024 Holger Krekel and pytest-dev team
@@ -236,7 +219,7 @@ This document contains the licenses of all third-party dependencies used in the 
 ## Utilities
 
 ### Tenacity
-- **Version:** 9.1.4
+- **Version:** 9.2.1
 - **License:** Apache License 2.0
 - **Homepage:** https://github.com/jd/tenacity
 - **Copyright:** Copyright (c) 2016-2024 Julien Danjou and contributors

@@ -11,21 +11,28 @@ from scripts.train_prediction_model import save_model
 from src.agents.prediction_agent import PredictionAgent
 from src.config.settings import settings
 from src.gui.tabs import databases
+from src.ml.feature_engineering import FeatureEngineer
 
 
 def test_native_prediction_model_roundtrip(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "model_path", str(tmp_path))
     version = "fixture"
     (tmp_path / f"{version}.pkl").write_bytes(b"old model data")
-    assert PredictionAgent(version).model is None
+    assert PredictionAgent(version).models["5d"] is None
 
+    monkeypatch.setattr(FeatureEngineer, "get_feature_names", staticmethod(lambda: ["a", "b"]))
     features = np.arange(12, dtype=float).reshape(6, 2)
     labels = np.array([0, 0, 1, 1, 2, 2])
     model = XGBClassifier(n_estimators=2, n_jobs=1).fit(features, labels)
-    assert save_model(model, version) == tmp_path / f"{version}.ubj"
-    restored = PredictionAgent(version).model
+    assert save_model(model, f"{version}_5d") == tmp_path / f"{version}_5d.ubj"
+    agent = PredictionAgent(version)
+    assert agent.models["1d"] is None  # a 5-day model says nothing about one day
+    restored = agent.models["5d"]
     np.testing.assert_allclose(restored.predict_proba(features), model.predict_proba(features))
     np.testing.assert_array_equal(restored.classes_, model.classes_)
+
+    monkeypatch.setattr(FeatureEngineer, "get_feature_names", staticmethod(lambda: ["a", "b", "c"]))
+    assert PredictionAgent(version).models["5d"] is None
 
 
 def test_replacement_rolls_back_if_any_imported_row_fails(monkeypatch):

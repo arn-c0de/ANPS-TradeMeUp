@@ -20,9 +20,13 @@ CONFIDENCE_BIN_EDGES = (0.5, 0.6, 0.7, 0.8, 0.9, 1.0)
 # Below this many scored predictions the reliability diagram is noise.
 MIN_PREDICTIONS_FOR_CALIBRATION = 10
 
-# A bucket needs this many scored predictions before its accuracy replaces the
-# raw confidence; a single hit or miss would calibrate to exactly 1.0 or 0.0.
+# A bucket needs this many scored predictions before its accuracy corrects the
+# raw confidence.
 MIN_SAMPLES_PER_BIN = 5
+
+# The raw confidence counts as much as this many scored predictions. Without it,
+# five lucky hits calibrated every later prediction of the bucket to 1.0.
+PRIOR_SAMPLES = 20
 
 
 def _confidence_bins() -> list[tuple[float, float]]:
@@ -185,10 +189,13 @@ class ConfidenceCalibrationAgent:
         low, high = _confidence_bins()[bin_index]
         for bin_data in calibration.get('by_bin', []):
             if bin_data['bin_min'] == low and bin_data['bin_max'] == high:
-                if bin_data.get('sample_count', MIN_SAMPLES_PER_BIN) < MIN_SAMPLES_PER_BIN:
+                samples = bin_data.get('sample_count', 0)
+                if samples < MIN_SAMPLES_PER_BIN:
                     return raw_confidence
-                # Use historical accuracy as calibrated confidence
-                return bin_data['avg_accuracy']
+                # The more history, the closer to the accuracy actually achieved
+                return (
+                    samples * bin_data['avg_accuracy'] + PRIOR_SAMPLES * raw_confidence
+                ) / (samples + PRIOR_SAMPLES)
 
         # No history in this bucket, so there is nothing to correct towards.
         return raw_confidence

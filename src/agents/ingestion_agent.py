@@ -1,5 +1,4 @@
 """Agent 1: Feed & Data Ingestion Agent - Fetches news from RSS feeds and APIs."""
-import hashlib
 import json
 import logging
 import uuid
@@ -15,13 +14,18 @@ import httpx
 import requests
 from bs4 import BeautifulSoup
 from sqlalchemy import or_, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from src.config.settings import VERSION
 from src.models.database import utc_now
+from src.models.news_fingerprint import NewsFingerprint
+from src.models.predictions import Prediction
 from src.models.raw_news import RawNews
+from src.services.news_records import delete_news_analysis
 from src.utils.activity_logger import activity_logger
+from src.utils.news_identity import StoryText, content_fingerprint, url_fingerprint
 from src.utils.urls import public_web_link
 
 logger = logging.getLogger(__name__)
@@ -31,6 +35,8 @@ MAX_FEED_BYTES = 4 * 1024 * 1024
 MAX_FEED_REDIRECTS = 3
 ARTICLE_LOOKUP_BATCH_SIZE = 500
 FEED_TIMEOUT_SECONDS = 15
+# Live blogs change all day; each further version would cost another analysis
+MAX_ARTICLE_REVISIONS = 3
 USER_AGENT = f"ANPS-TradeMeUp/{VERSION} (Educational Research)"
 
 PLACEHOLDER_API_KEYS = {
@@ -47,6 +53,14 @@ def _feed_url(url: str) -> httpx.URL:
     if not parsed.host:
         raise ValueError("RSS feed URL has no host")
     return parsed
+
+
+def _failure_reason(error: Exception) -> str:
+    """Why a feed failed, without the URL: it can contain credentials."""
+    if isinstance(error, httpx.HTTPStatusError):
+        return f"HTTP {error.response.status_code}"
+    # Plain ValueErrors are raised by this module, with a fixed text
+    return str(error) if type(error) is ValueError else type(error).__name__
 
 
 def _fetch_feed(feed_url: str):
@@ -156,22 +170,18 @@ class IngestionAgent:
         """Get default RSS feeds if config file is not available."""
         return [
             {
-                "name": "Yahoo Finance",
-                "url": "https://finance.yahoo.com/news/rssindex",
+                "name": "CNBC Top News",
+                "url": "https://www.cnbc.com/id/100003114/device/rss/rss.html",
                 "category": "finance",
                 "enabled": True
             },
             {
                 "name": "MarketWatch",
-                "url": "https://feeds.marketwatch.com/marketwatch/topstories/",
+                "url": "https://feeds.content.dowjones.io/public/rss/mw_topstories",
                 "category": "markets",
                 "enabled": True
             }
         ]
-
-    def _calculate_content_hash(self, text: str) -> str:
-        """Calculate SHA-256 hash of content for duplicate detection."""
-        return hashlib.sha256(text.encode('utf-8')).hexdigest()
 
     def _parse_rss_feed(self, feed_url: str, source_name: str) -> list[NewsArticle]:
         """
@@ -242,9 +252,15 @@ class IngestionAgent:
             logger.info(f"Extracted {len(articles)} articles from {source_name}")
 
         except Exception as e:
-            logger.error("Error fetching RSS feed %s (%s)", source_name, type(e).__name__)
+            logger.error("Error fetching RSS feed %s (%s)", source_name, _failure_reason(e))
 
         return articles
+
+    def _remember(self, article: NewsArticle, content_hash: str) -> None:
+        """Record this version of the article, so it is never taken for a new one."""
+        self.db.execute(insert(NewsFingerprint).values(
+            content_hash=content_hash, url_hash=url_fingerprint(article.url),
+        ).on_conflict_do_nothing())
 
     def _save_article(self, article: NewsArticle) -> str | None:
         """
@@ -257,8 +273,7 @@ class IngestionAgent:
             UUID of saved article or None if duplicate/error
         """
         try:
-            # Calculate content hash
-            content_hash = self._calculate_content_hash(article.full_text)
+            content_hash = content_fingerprint(article.title, article.full_text)
 
             # Create database object
             news_id = uuid.uuid4()
@@ -279,6 +294,7 @@ class IngestionAgent:
 
             # Save to database
             self.db.add(raw_news)
+            self._remember(article, content_hash)
             self.db.commit()
 
             logger.info(f"Saved article: {news_id} - {article.title[:50]}")
@@ -295,24 +311,83 @@ class IngestionAgent:
             logger.error(f"Error saving article: {e}")
             return None
 
+    def _update_article(self, news_id: uuid.UUID, article: NewsArticle, content_hash: str) -> bool:
+        """Take over a new version of a stored article.
+
+        A real change discards the analysis, so the pipeline repeats it. Once a
+        prediction exists the article stays as it is: the prediction has to
+        remain explainable by, and trainable on, what was known at the time.
+
+        Returns:
+            Whether the stored article changed
+        """
+        try:
+            stored = self.db.scalar(
+                select(RawNews).where(RawNews.news_id == news_id).with_for_update()
+            )
+            if stored is None:  # deleted in the meantime
+                self.db.rollback()
+                return False
+            self._remember(article, content_hash)
+
+            metadata = dict(stored.metadata_ or {})
+            revision = metadata.get('revision', 0) + 1
+            predicted = self.db.scalar(select(Prediction.prediction_id).where(
+                Prediction.related_news_ids.contains([str(news_id)])
+            ).limit(1))
+            if predicted or revision > MAX_ARTICLE_REVISIONS:
+                self.db.commit()
+                return False
+
+            if not StoryText(stored.title, stored.full_text).same_story(
+                StoryText(article.title, article.full_text)
+            ):
+                delete_news_analysis(self.db, [news_id])
+            metadata.update(revision=revision, revised_at=utc_now().isoformat())
+            stored.title = article.title
+            stored.full_text = article.full_text
+            stored.content_hash = content_hash
+            stored.metadata_ = metadata
+            self.db.commit()
+            logger.info(f"Updated article: {news_id} - {article.title[:50]}")
+            return True
+        except SQLAlchemyError as exc:
+            self.db.rollback()
+            logger.error("Error updating article %s (%s)", news_id, type(exc).__name__)
+            return False
+
     def _save_articles(self, articles: list[NewsArticle], limit: int | None = None) -> int:
-        """Filter existing articles in bounded queries and count successful inserts."""
-        saved = 0
+        """Skip known articles, update changed ones and count the new ones saved."""
+        saved = updated = 0
         for offset in range(0, len(articles), ARTICLE_LOOKUP_BATCH_SIZE):
             if limit is not None and saved >= limit:
                 break
             batch = articles[offset:offset + ARTICLE_LOOKUP_BATCH_SIZE]
-            candidates = [(article, self._calculate_content_hash(article.full_text)) for article in batch]
-            known_urls, known_hashes = set(), set()
+            candidates = [
+                (article, content_fingerprint(article.title, article.full_text),
+                 url_fingerprint(article.url))
+                for article in batch
+            ]
+            hashes = {content_hash for _, content_hash, _ in candidates}
+            stored_ids, known_urls, known_hashes = {}, set(), set()
             try:
-                for url, content_hash in self.db.execute(select(RawNews.url, RawNews.content_hash).where(
-                    or_(
-                        RawNews.url.in_({article.url for article in batch}),
-                        RawNews.content_hash.in_({content_hash for _, content_hash in candidates}),
-                    )
-                )):
-                    known_urls.add(url)
+                for news_id, url, content_hash in self.db.execute(select(
+                    RawNews.news_id, RawNews.url, RawNews.content_hash
+                ).where(or_(
+                    RawNews.url.in_({article.url for article in batch}),
+                    RawNews.content_hash.in_(hashes),
+                ))):
+                    stored_ids[url] = news_id
                     known_hashes.add(content_hash)
+                # Also covers articles that were deleted, and their older versions
+                for content_hash, url_hash in self.db.execute(select(
+                    NewsFingerprint.content_hash, NewsFingerprint.url_hash
+                ).where(or_(
+                    NewsFingerprint.url_hash.in_({url_hash for _, _, url_hash in candidates}),
+                    NewsFingerprint.content_hash.in_(hashes),
+                ))):
+                    known_hashes.add(content_hash)
+                    known_urls.add(url_hash)
             except SQLAlchemyError as exc:
                 self.db.rollback()
                 if saved == 0:
@@ -320,15 +395,27 @@ class IngestionAgent:
                 logger.error("Article lookup failed after %d inserts (%s)", saved, type(exc).__name__)
                 break
 
-            for article, content_hash in candidates:
-                if article.url in known_urls or content_hash in known_hashes:
+            for article, content_hash, url_hash in candidates:
+                if content_hash in known_hashes:
+                    continue
+                if article.url in stored_ids:
+                    known_hashes.add(content_hash)
+                    # One version per fetch: a feed can list the same URL twice
+                    updated += self._update_article(
+                        stored_ids.pop(article.url), article, content_hash
+                    )
+                    known_urls.add(url_hash)
+                    continue
+                if url_hash in known_urls:
                     continue
                 if self._save_article(article):
                     saved += 1
-                    known_urls.add(article.url)
+                    known_urls.add(url_hash)
                     known_hashes.add(content_hash)
                     if limit is not None and saved >= limit:
-                        return saved
+                        break
+        if updated:
+            logger.info("Updated %d changed articles", updated)
         return saved
 
     def _fetch_feeds(self, feeds: list[dict]) -> list[list[NewsArticle]]:

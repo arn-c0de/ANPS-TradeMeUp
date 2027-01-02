@@ -34,6 +34,11 @@ def overlay_price(value) -> float:
     return price
 
 
+def round_price(price: float) -> float:
+    """Cents, or hundredths of a cent for prices below one dollar."""
+    return round(price, 2 if abs(price) >= 1 else 4)
+
+
 def flatten_overlay_items(tab_overlays: dict):
     """Yield the lines that are drawn, in the same order used for shape indices."""
     if not isinstance(tab_overlays, dict):
@@ -76,13 +81,13 @@ def resolve_overlay_chart(tab_id, tabs_data) -> tuple[str, str] | None:
 
 
 def sync_overlay_chart(overlays_data, tab_id, tabs_data, chart, lines):
-    """Refresh each open alias of a chart using the persisted records."""
+    """Refresh every open chart of the same symbol using the persisted records."""
     overlays = normalize_overlay_store(overlays_data)
     overlays["tabs"] = dict(overlays["tabs"])
     tabs = tabs_data.get("tabs", []) if isinstance(tabs_data, dict) else []
     overlays["tabs"][tab_id] = lines
     for tab in tabs if isinstance(tabs, list) else []:
-        if isinstance(tab, dict) and isinstance(tab.get("id"), str) and (tab.get("symbol"), tab.get("timeframe")) == chart:
+        if isinstance(tab, dict) and isinstance(tab.get("id"), str) and tab.get("symbol") == chart[0]:
             overlays["tabs"][tab["id"]] = lines
     return overlays
 
@@ -92,8 +97,9 @@ def _ordered_overlays():
 
 
 def _chart_conditions(chart):
-    symbol, timeframe = chart
-    return ChartOverlay.symbol == symbol, ChartOverlay.timeframe == timeframe
+    """A price level applies to every timeframe; the stored one only tells where it was drawn."""
+    symbol, _timeframe = chart
+    return (ChartOverlay.symbol == symbol,)
 
 
 def _add_stored_line(groups, overlay):
@@ -109,13 +115,12 @@ def _read_chart(db, chart):
 
 
 def load_overlays_from_db():
-    """Load persisted chart overlays in creation order."""
+    """Load persisted chart overlays per symbol, in creation order."""
     result = {"tabs": {}}
     try:
         with Session(engine) as db:
             for overlay in db.scalars(_ordered_overlays()):
-                key = f"{overlay.symbol}_{overlay.timeframe}"
-                groups = result["tabs"].setdefault(key, {group: [] for group in OVERLAY_GROUPS})
+                groups = result["tabs"].setdefault(overlay.symbol, {group: [] for group in OVERLAY_GROUPS})
                 _add_stored_line(groups, overlay)
     except Exception as exc:
         logger.error("Could not load chart overlays (%s)", type(exc).__name__)

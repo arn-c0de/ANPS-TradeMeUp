@@ -154,7 +154,7 @@ class DatabaseCache:
                 'hits': info.get('keyspace_hits', 0),
                 'misses': info.get('keyspace_misses', 0),
                 'keys': self.redis.dbsize(),
-                'memory_used': info.get('used_memory_human', 'unknown')
+                'memory_used': self.redis.info('memory').get('used_memory_human', 'unknown')
             }
         except Exception as e:
             logger.error(f"Error getting cache stats: {e}")

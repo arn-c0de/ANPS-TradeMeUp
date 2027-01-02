@@ -34,8 +34,11 @@ CHARS_PER_TOKEN = 4
 # Requests in flight when LLM_CONCURRENCY is 0. A local Ollama server answers one
 # request at a time unless OLLAMA_NUM_PARALLEL says otherwise, so queueing more
 # there only eats into their timeout.
-DEFAULT_CLOUD_CONCURRENCY = 4
+DEFAULT_CLOUD_CONCURRENCY = 8
 DEFAULT_OLLAMA_CONCURRENCY = 1
+
+# Calls of a batch that may fail at the provider before the rest is skipped
+MAX_PROVIDER_FAILURES = 3
 
 # Client errors worth another attempt: timeout, conflict, rate limit.
 RETRYABLE_CLIENT_ERRORS = frozenset({408, 409, 429})
@@ -60,14 +63,16 @@ class TokenUsage:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     calls: int = 0
+    cached_tokens: int = 0  # part of prompt_tokens, read from the provider's cache at a discount
 
     @property
     def total_tokens(self) -> int:
         return self.prompt_tokens + self.completion_tokens
 
-    def add(self, prompt_tokens: int, completion_tokens: int) -> None:
+    def add(self, prompt_tokens: int, completion_tokens: int, cached_tokens: int = 0) -> None:
         self.prompt_tokens += int(prompt_tokens or 0)
         self.completion_tokens += int(completion_tokens or 0)
+        self.cached_tokens += int(cached_tokens or 0)
         self.calls += 1
 
     def as_dict(self) -> dict:
@@ -131,6 +136,18 @@ def _is_worth_retrying(exc: BaseException) -> bool:
 # Current Claude models think before they answer, and that counts towards
 # max_tokens. Without the extra room a long analysis ends before its answer.
 ANTHROPIC_THINKING_ALLOWANCE = 8192
+
+# Seconds. The client waits 10 minutes by default and repeats the request on top of
+# our own retries, so one hanging call could block the pipeline for over an hour.
+ANTHROPIC_TIMEOUT = 120.0
+
+# Older models that reject the effort setting with a 400
+ANTHROPIC_MODELS_WITHOUT_EFFORT = ("claude-3", "claude-haiku-4", "claude-sonnet-4-5", "claude-sonnet-4-0")
+
+
+# The default of 5 minutes ends before the next pipeline iteration starts. Every
+# read renews the hour, so a steady trickle of articles keeps the cache filled.
+ANTHROPIC_CACHE = {"type": "ephemeral", "ttl": "1h"}
 
 
 class UnusableReplyError(ValueError):
@@ -237,7 +254,9 @@ class LLMService:
         elif self.provider == "anthropic":
             try:
                 from anthropic import Anthropic
-                self.anthropic_client = Anthropic(api_key=settings.anthropic_api_key)
+                self.anthropic_client = Anthropic(
+                    api_key=settings.anthropic_api_key, timeout=ANTHROPIC_TIMEOUT
+                )
                 self.model = settings.anthropic_model
             except ImportError:
                 logger.error("Anthropic library not installed. Run: pip install anthropic")
@@ -272,18 +291,24 @@ class LLMService:
             return settings.llm_concurrency
         return DEFAULT_OLLAMA_CONCURRENCY if self.provider == "ollama" else DEFAULT_CLOUD_CONCURRENCY
 
-    def _record_usage(self, prompt_tokens, completion_tokens) -> dict:
-        """Record one call's billed tokens and return them."""
+    def _record_usage(self, prompt_tokens, completion_tokens, cached_tokens=0) -> dict:
+        """Record one call's billed tokens and return them.
+
+        ``prompt_tokens`` is the whole prompt, including ``cached_tokens``.
+        """
         record = {
             'provider': self.provider,
             'model': self.model,
             'prompt_tokens': int(prompt_tokens or 0),
             'completion_tokens': int(completion_tokens or 0),
+            'cached_tokens': int(cached_tokens or 0),
         }
         record['total_tokens'] = record['prompt_tokens'] + record['completion_tokens']
 
         with self._usage_lock:
-            self.usage.add(record['prompt_tokens'], record['completion_tokens'])
+            self.usage.add(
+                record['prompt_tokens'], record['completion_tokens'], record['cached_tokens']
+            )
             self.last_usage = record
 
         logger.debug(
@@ -336,6 +361,7 @@ class LLMService:
         temperature: float | None = None,
         max_tokens: int | None = None,
         json_mode: bool = False,
+        cached_prefix: str | None = None,
     ) -> str:
         """
         Generate text using the configured LLM provider.
@@ -347,6 +373,8 @@ class LLMService:
             max_tokens: Max tokens to generate (overrides default)
             json_mode: Ask the provider to constrain output to valid JSON.
                 Supported natively by OpenAI and Ollama; ignored elsewhere.
+            cached_prefix: Start of ``prompt`` that further calls will repeat.
+                Claude caches only what is marked; the others ignore this.
 
         Returns:
             Generated text
@@ -360,7 +388,7 @@ class LLMService:
             elif self.provider == "openai":
                 return self._generate_openai(prompt, system_prompt, temp, tokens, json_mode)
             elif self.provider == "anthropic":
-                return self._generate_anthropic(prompt, system_prompt, tokens)
+                return self._generate_anthropic(prompt, system_prompt, tokens, cached_prefix)
             # Falling through returned None, which callers then tried to parse.
             raise ValueError(f"Unknown LLM provider: {self.provider}")
         except Exception as e:
@@ -442,6 +470,7 @@ class LLMService:
             self._record_usage(
                 getattr(usage, "prompt_tokens", 0),
                 getattr(usage, "completion_tokens", 0),
+                getattr(getattr(usage, "prompt_tokens_details", None), "cached_tokens", 0),
             )
 
             return response.choices[0].message.content
@@ -463,26 +492,39 @@ class LLMService:
         self,
         prompt: str,
         system_prompt: str | None,
-        max_tokens: int
+        max_tokens: int,
+        cached_prefix: str | None = None,
     ) -> str:
         """Generate text using Anthropic Claude.
 
         Takes no temperature: current models reject it with a 400.
         """
         request_kwargs = {"system": system_prompt} if system_prompt else {}
+        if not self.model.startswith(ANTHROPIC_MODELS_WITHOUT_EFFORT):
+            request_kwargs["output_config"] = {"effort": settings.anthropic_effort}
+        content = prompt
+        if cached_prefix and prompt.startswith(cached_prefix) and prompt != cached_prefix:
+            content = [
+                {"type": "text", "text": cached_prefix, "cache_control": ANTHROPIC_CACHE},
+                {"type": "text", "text": prompt[len(cached_prefix):]},
+            ]
         message = self.anthropic_client.messages.create(
             model=self.model,
             max_tokens=max_tokens + ANTHROPIC_THINKING_ALLOWANCE,
             messages=[
-                {"role": "user", "content": prompt}
+                {"role": "user", "content": content}
             ],
             **request_kwargs,
         )
 
         usage = getattr(message, "usage", None)
+        # Claude reports cached tokens next to input_tokens, not as a part of them
+        cache_read = getattr(usage, "cache_read_input_tokens", 0) or 0
+        cache_write = getattr(usage, "cache_creation_input_tokens", 0) or 0
         self._record_usage(
-            getattr(usage, "input_tokens", 0),
+            (getattr(usage, "input_tokens", 0) or 0) + cache_read + cache_write,
             getattr(usage, "output_tokens", 0),
+            cache_read,
         )
 
         # A reply can start with thinking blocks, and a refused or cut-off one
@@ -498,7 +540,8 @@ class LLMService:
         self,
         prompt: str,
         system_prompt: str | None = None,
-        temperature: float | None = None
+        temperature: float | None = None,
+        cached_prefix: str | None = None,
     ) -> dict:
         """
         Generate JSON output from LLM.
@@ -507,6 +550,7 @@ class LLMService:
             prompt: User prompt (should request JSON output)
             system_prompt: System prompt
             temperature: Sampling temperature
+            cached_prefix: See :meth:`generate`
 
         Returns:
             Parsed JSON as dictionary
@@ -522,11 +566,13 @@ class LLMService:
             json_prompt = f"{prompt}\n\nRespond ONLY with valid JSON, no additional text."
 
         response = self.generate(
-            json_prompt, system_prompt, temperature, json_mode=json_mode
+            json_prompt, system_prompt, temperature, json_mode=json_mode,
+            cached_prefix=cached_prefix,
         )
 
         # Callers index into the result, so a bare list or string is no answer
-        parsed = self._parse_json_response(response)
+        # PostgreSQL stores no NUL, and one would fail the insert of a whole batch.
+        parsed = self._parse_json_response((response or "").replace("\\u0000", ""))
         if isinstance(parsed, dict):
             return parsed
 
@@ -653,25 +699,68 @@ class LLMService:
         return len(text) // CHARS_PER_TOKEN
 
 
-def map_llm_calls(call: Callable, items: Iterable, concurrency: int) -> list:
+def shared_prefix(template: str) -> str:
+    """The instructions of a prompt template, which are the same for every article."""
+    return template.partition("{title}")[0].format()
+
+
+class ProviderDownError(RuntimeError):
+    """Not attempted, because the calls before it already failed at the provider."""
+
+
+def is_provider_failure(exc: BaseException) -> bool:
+    """Whether a call failed for a reason that the next article will share.
+
+    A rejected request (400) or an unusable reply concerns one article only.
+    """
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int):
+        return status in {401, 403} or _is_worth_retrying(exc)
+    return isinstance(exc, (ConnectionError, TimeoutError, requests.RequestException)) or (
+        type(exc).__name__ in {"APIConnectionError", "APITimeoutError"}
+    )
+
+
+def map_llm_calls(
+    call: Callable, items: Iterable, concurrency: int, first_alone: bool = False
+) -> list:
     """Run ``call`` for every item with up to ``concurrency`` in flight.
 
     Results keep the order of ``items``. A failed call yields its exception
     instead of a result, so one bad article cannot lose the whole batch.
     ``call`` runs on worker threads and must not use a database session.
+
+    ``first_alone`` finishes the first call before the others start. A cached
+    prompt prefix is readable only after the call that wrote it, so calls that
+    start together would all pay for writing it.
+
+    Once MAX_PROVIDER_FAILURES calls failed at the provider and none succeeded,
+    the rest is not attempted. Each would wait for its timeouts and retries.
     """
+    lock = Lock()
+    failures = successes = 0
+
     def attempt(item):
+        nonlocal failures, successes
+        if not successes and failures >= MAX_PROVIDER_FAILURES:
+            return ProviderDownError("the provider is not answering")
         try:
-            return call(item)
+            result = call(item)
         except Exception as exc:
+            with lock:
+                failures += is_provider_failure(exc)
             return exc
+        with lock:
+            successes += 1
+        return result
 
     items = list(items)
     workers = min(concurrency, len(items))
     if workers <= 1:
         return [attempt(item) for item in items]
+    done = [attempt(items.pop(0))] if first_alone else []
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="llm") as pool:
-        return list(pool.map(attempt, items))
+        return done + list(pool.map(attempt, items))
 
 
 def truncate_for_prompt(text: str, max_tokens: int) -> str:

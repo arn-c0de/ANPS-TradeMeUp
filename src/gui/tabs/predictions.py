@@ -28,6 +28,7 @@ from src.models.predictions import Prediction
 from src.models.trading_simulation import TradingSimulation
 from src.services.prediction_performance_service import prediction_performance_service
 from src.utils.json_helpers import ensure_dict
+from src.utils.prediction_math import direction_from_probabilities
 
 logger = logging.getLogger(__name__)
 
@@ -265,7 +266,7 @@ def get_predictions_table(engine, entity_filter=None, date_range=None, min_confi
                 # Get direction from probabilities
                 # Defensive: handle cases where JSONB is returned as string
                 probs = ensure_dict(pred.direction_probabilities, {})
-                direction = max(probs, key=probs.get) if probs else "unknown"
+                direction = direction_from_probabilities(probs, "unknown")
 
                 # Get confidence color
                 conf_color = "text-success" if pred.confidence and pred.confidence > 0.7 else "text-warning"
@@ -356,7 +357,7 @@ def get_predictions_table(engine, entity_filter=None, date_range=None, min_confi
                             className="text-muted text-nowrap"),
                     html.Td(entity.entity_name if entity else "Unknown", className="cell-name"),
                     html.Td([direction_icon(direction), " ", direction.upper()], className="text-nowrap"),
-                    html.Td(f"{pred.confidence:.1%}" if pred.confidence else "N/A", className=conf_color),
+                    html.Td(f"{pred.confidence:.1%}" if pred.confidence is not None else "N/A", className=conf_color),
                     decision_display,
                     risk_display,
                     perf_display,  # Live Return

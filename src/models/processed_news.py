@@ -1,10 +1,13 @@
 """Database model for processed news with NLP analysis."""
-from sqlalchemy import Column, DateTime, Float, ForeignKey, Index, String, Text, case, cast, func
+from sqlalchemy import Column, DateTime, Float, ForeignKey, Index, Text, case, cast, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import deferred, relationship
 
 from src.models.database import Base, utc_now
-from src.models.types import GUID
+from src.models.types import GUID, ClippedString
+
+# In llm_metadata: the entities that the content analysis found, for the entity mapping
+ENTITIES_KEY = "entities"
 
 
 class ProcessedNews(Base):
@@ -14,11 +17,11 @@ class ProcessedNews(Base):
 
     news_id = Column(GUID, ForeignKey('raw_news.news_id'), primary_key=True)
     summary_short = Column(Text)  # 1 sentence
-    summary_medium = Column(Text)  # 3-5 sentences
+    summary_medium = Column(Text)  # 2-3 sentences
     key_facts = Column(JSONB)  # List of extracted facts with confidence
     sentiment = Column(JSONB)  # Overall sentiment with confidence
-    event_type = Column(String(50))  # earnings, M&A, regulation, etc.
-    event_subtype = Column(String(100))  # More specific classification
+    event_type = Column(ClippedString(50))  # earnings, M&A, regulation, etc.
+    event_subtype = Column(ClippedString(100))  # More specific classification
     confidence = Column(Float)  # Model confidence 0-1
     # Embeddings are currently stored as JSON arrays to match the live schema.
     # This keeps Docker/bootstrap installs stable across environments.

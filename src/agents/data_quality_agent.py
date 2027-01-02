@@ -1,6 +1,6 @@
 """Agent 1.5: Data Quality Agent - Validates and scores news quality."""
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from langdetect import LangDetectException, detect
 from sqlalchemy import func, select
@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from src.models.data_quality import DataQualityScore
 from src.models.raw_news import RawNews
+from src.utils.news_identity import StoryIndex, StoryText
 
 logger = logging.getLogger(__name__)
 
@@ -17,7 +18,7 @@ class DataQualityAgent:
     Agent 1.5: Data Quality Agent
 
     Responsibilities:
-    - Duplicate detection (content hash + embedding similarity)
+    - Duplicate detection (content hash, URL, near-identical wording)
     - Content validation (length, structure, language)
     - Source reliability scoring
     - Quality score calculation
@@ -39,7 +40,8 @@ class DataQualityAgent:
     # Quality thresholds
     MIN_WORD_COUNT = 50
     MAX_WORD_COUNT = 10000
-    SIMILARITY_THRESHOLD = 0.85  # For duplicate detection
+    # Reprints of a story appear within this time
+    DUPLICATE_WINDOW = timedelta(days=2)
 
     def __init__(self):
         """
@@ -139,6 +141,19 @@ class DataQualityAgent:
 
         return None
 
+    def _build_story_index(self, db: Session, articles: list[RawNews]) -> StoryIndex:
+        """Index the articles published around the same time as ``articles``."""
+        index = StoryIndex()
+        if articles:
+            published = [article.published_at for article in articles]
+            for news_id, title, full_text, source, fetched_at in db.execute(select(
+                RawNews.news_id, RawNews.title, RawNews.full_text, RawNews.source, RawNews.fetched_at
+            ).where(RawNews.published_at.between(
+                min(published) - self.DUPLICATE_WINDOW, max(published) + self.DUPLICATE_WINDOW
+            ))):
+                index.add(news_id, (fetched_at, str(news_id)), StoryText(title, full_text, source))
+        return index
+
     def calculate_quality_score(
         self, article: RawNews, language: tuple[str, float] | None = None
     ) -> float:
@@ -181,13 +196,16 @@ class DataQualityAgent:
 
         return min(score / 100, 1.0)  # Normalize to 0-1
 
-    def validate_article(self, db: Session, news_id: str) -> dict:
+    def validate_article(
+        self, db: Session, news_id: str, stories: StoryIndex | None = None
+    ) -> dict:
         """
         Validate a single article and calculate quality score.
 
         Args:
             db: Database session
             news_id: UUID of the article to validate
+            stories: Articles to compare with, if already loaded for a batch
 
         Returns:
             Dictionary with validation results
@@ -243,6 +261,11 @@ class DataQualityAgent:
         if not duplicate_id:
             # Also check by URL
             duplicate_id = self._check_duplicate_by_url(db, article.url, str(article.news_id))
+        if not duplicate_id:
+            if stories is None:
+                stories = self._build_story_index(db, [article])
+            earlier = stories.earlier_report(article.news_id)
+            duplicate_id = str(earlier) if earlier else None
 
         validation_flags['is_duplicate'] = bool(duplicate_id)
         if duplicate_id:
@@ -267,6 +290,9 @@ class DataQualityAgent:
         # Calculate overall quality score (weighted average)
         weights = [0.15, 0.15, 0.20, 0.30, 0.20]  # Sum = 1.0
         quality_score = sum(c * w for c, w in zip(quality_components, weights))
+        if duplicate_id:
+            # The other components alone can pass the threshold of the content analysis
+            quality_score = 0.0
 
         return {
             'news_id': str(article.news_id),
@@ -277,19 +303,22 @@ class DataQualityAgent:
             'source_reliability_score': source_reliability
         }
 
-    def _process_article_no_commit(self, db: Session, news_id: str) -> DataQualityScore:
+    def _process_article_no_commit(
+        self, db: Session, news_id: str, stories: StoryIndex | None = None
+    ) -> DataQualityScore:
         """
         Process article without committing (for batch operations).
 
         Args:
             db: Database session
             news_id: UUID of article to process
+            stories: Articles to compare with, if already loaded for a batch
 
         Returns:
             DataQualityScore object (not yet committed)
         """
         # Validate article
-        result = self.validate_article(db, news_id)
+        result = self.validate_article(db, news_id, stories)
 
         # Check if record exists
         existing = db.scalar(select(DataQualityScore).where(
@@ -385,10 +414,11 @@ class DataQualityAgent:
             }
 
             processed_items = []
+            stories = self._build_story_index(db, articles)
 
             for article in articles:
                 try:
-                    quality_score = self._process_article_no_commit(db, article.news_id)
+                    quality_score = self._process_article_no_commit(db, article.news_id, stories)
                     processed_items.append(quality_score)
                     stats['processed'] += 1
 

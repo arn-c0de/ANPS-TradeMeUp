@@ -19,6 +19,7 @@ from sqlalchemy import any_, cast, select
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Session
 
+from src.agents.confidence_calibration_agent import ConfidenceCalibrationAgent
 from src.config.settings import settings
 from src.ml.feature_engineering import FeatureEngineer
 from src.models.analysis import ImpactScore
@@ -26,8 +27,10 @@ from src.models.database import get_scoped_session
 from src.models.entities import Entity
 from src.models.predictions import Prediction
 from src.models.processed_news import ProcessedNews
+from src.services.entity_queries import is_predictable, predictable_entity_ids
+from src.services.market_data import market_data
 from src.utils.json_helpers import ensure_list
-from src.utils.prediction_math import FLAT_RETURN_TOLERANCE_PCT
+from src.utils.prediction_math import FLAT_RETURN_TOLERANCE_PCT, normal_return_distribution
 
 logger = logging.getLogger(__name__)
 
@@ -73,14 +76,16 @@ class PredictionAgent:
     # 1-day one from the same signal. Multiplier applied to the raw score.
     HORIZON_CONFIDENCE_FACTOR = {'1d': 1.0, '5d': 0.92, '20d': 0.80}
 
-    # Daily volatility assumed when sizing the prediction interval, as a
-    # decimal fraction. Deliberately a single constant: the feature set
-    # carries no per-entity realised volatility yet.
+    # Daily volatility of an average stock, as a decimal fraction. Used when a
+    # ticker has no price history, and as the reference for the two moves below.
     ASSUMED_DAILY_VOLATILITY = 0.018
 
-    # Size of the move a full-impact, fully one-sided signal implies, as a
-    # decimal fraction at the default horizon. Applied symmetrically to both
-    # directions - see _predict_with_heuristics.
+    # Keeps a halted ticker or a bad tick from producing absurd distributions.
+    DAILY_VOLATILITY_RANGE = (0.001, 0.15)
+
+    # Size of the move a full-impact, fully one-sided signal implies for an
+    # average stock, as a decimal fraction at the default horizon. Applied
+    # symmetrically to both directions - see _predict_with_heuristics.
     HEURISTIC_MOVE_PER_IMPACT = 0.05
 
     # How far sentiment and the surprise direction can each push the
@@ -89,8 +94,8 @@ class PredictionAgent:
     SURPRISE_TILT_WEIGHT = 0.3
 
     # Magnitude of the move implied by a fully confident directional call
-    # from the trained classifier, as a decimal fraction at the default
-    # horizon. Symmetric by construction.
+    # from the trained classifier for an average stock, as a decimal fraction
+    # at the default horizon. Symmetric by construction.
     MODEL_MOVE_PER_UNIT_EDGE = 0.03
 
     def __init__(self, model_version: str = "xgboost_v1.0"):
@@ -105,32 +110,40 @@ class PredictionAgent:
         """
         self.model_version = model_version
 
-        # Load model (if exists)
-        self.model = self._load_model()
-
         # Define horizons
         self.horizons = ['1d', '5d', '20d']
 
-    def _load_model(self) -> xgb.XGBClassifier | None:
+        # One model per horizon: what follows from an article within a day says
+        # little about the next month. Horizons without one use the heuristic.
+        self.models = {horizon: self._load_model(horizon) for horizon in self.horizons}
+
+    def _load_model(self, horizon: str) -> xgb.XGBClassifier | None:
         """
-        Load trained model from disk.
+        Load the trained model of one horizon from disk.
 
         Returns:
             Loaded model or None
         """
-        model_path = Path(settings.model_path) / f"{self.model_version}.ubj"
+        model_path = Path(settings.model_path) / f"{self.model_version}_{horizon}.ubj"
 
         if model_path.exists():
             try:
                 model = xgb.XGBClassifier()
                 model.load_model(model_path)
+                expected = len(FeatureEngineer.get_feature_names())
+                if model.n_features_in_ != expected:
+                    logger.warning(
+                        "Ignoring %s: trained on %d features instead of %d, train it again",
+                        model_path, model.n_features_in_, expected,
+                    )
+                    return None
                 logger.info(f"Loaded model from {model_path}")
                 return model
             except Exception as e:
                 logger.error(f"Error loading model: {e}")
                 return None
         else:
-            logger.warning(f"Model not found at {model_path}, predictions will use heuristics")
+            logger.info(f"No model at {model_path}, {horizon} predictions use heuristics")
             return None
 
     def _horizon_days(self, horizon: str) -> int:
@@ -152,34 +165,33 @@ class PredictionAgent:
         factor = self.HORIZON_CONFIDENCE_FACTOR.get(horizon, 0.92)
         return float(np.clip(raw_confidence * factor, 0.30, 0.95))
 
-    def _build_return_distribution(self, expected_mean: float, horizon: str) -> dict:
+    def _daily_volatility(self, features: dict) -> float:
+        """Daily volatility of the ticker, or that of an average stock if unknown."""
+        volatility = features.get('daily_volatility') or self.ASSUMED_DAILY_VOLATILITY
+        return float(np.clip(volatility, *self.DAILY_VOLATILITY_RANGE))
+
+    def _move_scale(self, features: dict, horizon: str) -> float:
+        """Factor from the move of an average stock over 5 days to this ticker and horizon.
+
+        The same news moves a bond fund far less than a chip maker.
+        """
+        relative = self._daily_volatility(features) / self.ASSUMED_DAILY_VOLATILITY
+        return relative * self._horizon_return_scale(horizon)
+
+    def _build_return_distribution(
+        self, expected_mean: float, horizon: str, daily_volatility: float
+    ) -> dict:
         """Build the expected-return payload around ``expected_mean``.
 
         The quantiles used to be fixed +/-0.01 offsets, which carried no
         distributional information and were identical for every horizon. They
-        are now derived from an assumed volatility scaled by sqrt(time), which
-        at least widens correctly as the horizon grows.
-
-        `is_percentage` is stated explicitly: values here are decimal
-        fractions (0.02 == 2%), and readers previously had to infer that from
-        the magnitude.
+        are now derived from the ticker's volatility scaled by sqrt(time).
+        Values are decimal fractions (0.02 == 2%).
         """
-        sigma = self._horizon_sigma(horizon)
+        sigma = self._horizon_sigma(horizon, daily_volatility)
+        return normal_return_distribution(expected_mean, sigma, is_percentage=False)
 
-        # Normal quantiles: z(0.05)=-1.645, z(0.25)=-0.674, z(0.75)=+0.674,
-        # z(0.95)=+1.645
-        return {
-            'mean': float(expected_mean),
-            'median': float(expected_mean),
-            'p05': float(expected_mean - 1.645 * sigma),
-            'p25': float(expected_mean - 0.674 * sigma),
-            'p75': float(expected_mean + 0.674 * sigma),
-            'p95': float(expected_mean + 1.645 * sigma),
-            'sigma': float(sigma),
-            'is_percentage': False,
-        }
-
-    def _map_class_probabilities(self, probas) -> dict:
+    def _map_class_probabilities(self, model, probas) -> dict:
         """Map a model's probability vector onto up/flat/down.
 
         Reads the model's own ``classes_`` rather than assuming the column
@@ -188,7 +200,7 @@ class PredictionAgent:
         """
         direction_probabilities = {'down': 0.0, 'flat': 0.0, 'up': 0.0}
 
-        classes = getattr(self.model, 'classes_', None)
+        classes = getattr(model, 'classes_', None)
         if classes is not None and len(classes) == len(probas):
             matched = False
             labels = [str(label).lower() for label in classes]
@@ -226,7 +238,8 @@ class PredictionAgent:
         Returns:
             Prediction results
         """
-        if self.model is None:
+        model = self.models.get(horizon)
+        if model is None:
             return self._predict_with_heuristics(features, horizon)
 
         try:
@@ -235,20 +248,20 @@ class PredictionAgent:
             X = np.array([[features.get(f, 0.0) for f in feature_names]])
 
             # Get probabilities
-            probas = self.model.predict_proba(X)[0]
-            direction_probabilities = self._map_class_probabilities(probas)
+            probas = model.predict_proba(X)[0]
+            direction_probabilities = self._map_class_probabilities(model, probas)
 
-            # Expected return, scaled to the horizon (see _horizon_return_scale).
+            # Expected return, scaled to ticker and horizon (see _move_scale).
             # Driven by the model's directional edge, with the same magnitude
             # on both legs: the previous +0.03 / -0.02 pair meant even a
             # perfectly undecided model returned a positive expected move.
             edge = direction_probabilities['up'] - direction_probabilities['down']
             base_mean = edge * self.MODEL_MOVE_PER_UNIT_EDGE
-            expected_mean = base_mean * self._horizon_return_scale(horizon)
+            expected_mean = base_mean * self._move_scale(features, horizon)
 
             # Feature importance (if available)
-            if hasattr(self.model, 'feature_importances_'):
-                importances = self.model.feature_importances_
+            if hasattr(model, 'feature_importances_'):
+                importances = model.feature_importances_
                 key_drivers = [
                     {'driver': feature_names[i], 'importance': float(importances[i])}
                     for i in np.argsort(importances)[-5:][::-1]
@@ -258,7 +271,9 @@ class PredictionAgent:
 
             return {
                 'direction_probabilities': direction_probabilities,
-                'expected_return': self._build_return_distribution(expected_mean, horizon),
+                'expected_return': self._build_return_distribution(
+                    expected_mean, horizon, self._daily_volatility(features)
+                ),
                 'confidence': self._horizon_adjusted_confidence(float(max(probas)), horizon),
                 'key_drivers': key_drivers,
                 'source': 'model',
@@ -292,12 +307,12 @@ class PredictionAgent:
         )
         return float(np.clip(tilt, -1.0, 1.0))
 
-    def _horizon_sigma(self, horizon: str) -> float:
+    def _horizon_sigma(self, horizon: str, daily_volatility: float) -> float:
         """Standard deviation of the return over ``horizon``, as a fraction."""
-        return self.ASSUMED_DAILY_VOLATILITY * math.sqrt(self._horizon_days(horizon))
+        return daily_volatility * math.sqrt(self._horizon_days(horizon))
 
     def _direction_probabilities_from_distribution(
-        self, expected_mean: float, horizon: str
+        self, expected_mean: float, horizon: str, daily_volatility: float
     ) -> dict:
         """Derive up/flat/down from a normal return distribution.
 
@@ -308,7 +323,7 @@ class PredictionAgent:
         and the scoring rule disagreed - a prediction could be graded against
         a band it had never priced.
         """
-        sigma = self._horizon_sigma(horizon)
+        sigma = self._horizon_sigma(horizon, daily_volatility)
         band = FLAT_RETURN_TOLERANCE_PCT / 100.0
 
         if sigma <= 0:
@@ -349,8 +364,9 @@ class PredictionAgent:
 
         expected_mean = (
             tilt * impact * self.HEURISTIC_MOVE_PER_IMPACT
-            * self._horizon_return_scale(horizon)
+            * self._move_scale(features, horizon)
         )
+        volatility = self._daily_volatility(features)
 
         # Read the direction probabilities off the same distribution the
         # expected return describes, rather than inventing a second, unrelated
@@ -358,7 +374,7 @@ class PredictionAgent:
         # graded: prediction_math classifies a realised move as flat inside
         # the same tolerance band.
         direction_probabilities = self._direction_probabilities_from_distribution(
-            expected_mean, horizon
+            expected_mean, horizon, volatility
         )
 
         # Key drivers (heuristic)
@@ -378,7 +394,7 @@ class PredictionAgent:
 
         return {
             'direction_probabilities': direction_probabilities,
-            'expected_return': self._build_return_distribution(expected_mean, horizon),
+            'expected_return': self._build_return_distribution(expected_mean, horizon, volatility),
             'confidence': self._horizon_adjusted_confidence(float(confidence), horizon),
             'key_drivers': key_drivers,
             'source': 'heuristic',
@@ -456,6 +472,12 @@ class PredictionAgent:
         Returns:
             Statistics dictionary
         """
+        # Download prices in parallel, and before the batch opens its transaction
+        with get_scoped_session() as db:
+            tickers = {i.entity_id for i in self._find_impact_without_predictions(db, limit)}
+        market_data.warm_up(tickers, period=FeatureEngineer.PRICE_HISTORY_PERIOD)
+        calibrate = self._confidence_calibrator() if tickers else None
+
         # Use scoped session for isolation
         with get_scoped_session() as db:
             # Create feature engineer with this session
@@ -525,6 +547,8 @@ class PredictionAgent:
                         )
 
                         if prediction:
+                            if calibrate:
+                                prediction.calibrated_confidence = calibrate(prediction.confidence)
                             all_predictions.append(prediction)
                             stats['predictions_created'] += 1
 
@@ -546,6 +570,21 @@ class PredictionAgent:
 
             logger.info(f"Prediction generation complete. Stats: {stats}")
             return stats
+
+    @staticmethod
+    def _confidence_calibrator():
+        """Function that calibrates a confidence, or None if that is switched off.
+
+        Simulations are made right after the predictions, long before the
+        calibration phase, which also covers only the newest few.
+        """
+        if not settings.enable_calibration:
+            return None
+        agent = ConfidenceCalibrationAgent()
+        calibration = agent.calculate_calibration_error(lookback_days=90)
+        if 'error' in calibration:
+            return None
+        return lambda confidence: agent.calibrate_confidence(confidence, calibration=calibration)
 
     def _find_impact_without_predictions(
         self,
@@ -571,7 +610,8 @@ class PredictionAgent:
 
         impact_scores = db.scalars(select(ImpactScore).where(
             ImpactScore.impact_score >= min_impact_threshold,  # Only significant impact
-            ImpactScore.created_at >= cutoff_date  # Recent only
+            ImpactScore.created_at >= cutoff_date,  # Recent only
+            ImpactScore.entity_id.in_(predictable_entity_ids())
         ).order_by(
             ImpactScore.created_at.desc()  # Newest first
         ).limit(limit * 5)).all()  # Get more candidates for filtering
@@ -663,6 +703,9 @@ class PredictionAgent:
             entity = db.get(Entity, entity_id)
             if not entity:
                 logger.warning(f"Entity {entity_id} not found")
+                return None
+            if not is_predictable(entity):
+                logger.debug(f"News sentiment says nothing about the price of {entity_id}")
                 return None
 
             # Only predict if impact score is significant

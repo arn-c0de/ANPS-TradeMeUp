@@ -7,7 +7,12 @@ import pytest
 from sqlalchemy import delete
 
 from src.gui.tabs.charts.callbacks import overlay_modal
-from src.gui.tabs.charts.overlay_utils import create_overlay, edit_overlays, resolve_overlay_chart
+from src.gui.tabs.charts.overlay_utils import (
+    create_overlay,
+    edit_overlays,
+    resolve_overlay_chart,
+    sync_overlay_chart,
+)
 from src.gui.tabs.charts.utils import _build_overlay_shapes
 from src.models.chart_overlays import ChartOverlay
 from src.models.database import SessionLocal
@@ -16,6 +21,9 @@ from src.models.database import SessionLocal
 def test_chart_address_and_drawn_shape_order():
     assert resolve_overlay_chart("BRK.B_1d_1m", {}) == ("BRK.B", "1d_1m")
     assert resolve_overlay_chart("invalid", {}) is None
+    tabs = {"tabs": [{"id": "a", "symbol": "AAPL", "timeframe": "1mo"}, {"id": "b", "symbol": "AAPL", "timeframe": "5y"},
+                     {"id": "c", "symbol": "MSFT", "timeframe": "1mo"}]}
+    assert set(sync_overlay_chart({}, "a", tabs, ("AAPL", "1mo"), {"brackets": []})["tabs"]) == {"a", "b"}
     shapes = _build_overlay_shapes({
         "brackets": [{"price": None}, {"price": float("inf")}, {"price": 0}],
         "breaks": [{"price": "12.5", "visible": False}],
@@ -44,7 +52,9 @@ def test_stale_overlay_changes_preserve_other_lines_and_fields():
                 ("brackets", first_id, {"price": 17}),
                 ("breaks", second_id, {"price": float("nan")}),
             ])
-        edit_overlays((symbol, "5d_5m"), [("brackets", first_id, None)])
+        # Every timeframe of a symbol shares the lines, other symbols must not reach them
+        assert edit_overlays((symbol, "1y"), [])["brackets"][0]["id"] == first_id
+        edit_overlays(("OTHER", "1d_1m"), [("brackets", first_id, None)])
         lines = edit_overlays(chart, [("breaks", second_id, None)])
         assert lines["brackets"][0]["price"] == 15
         assert lines["breaks"] == []

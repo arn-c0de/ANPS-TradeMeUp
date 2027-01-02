@@ -18,6 +18,7 @@ from src.gui.tabs.charts.overlay_utils import (
     normalize_overlay_store,
     overlay_price,
     resolve_overlay_chart,
+    round_price,
     sync_overlay_chart,
 )
 from src.gui.utils.icons import icon
@@ -26,8 +27,6 @@ from src.models.database import engine as _engine
 
 # The shared provider singleton, not a per-module instance.
 from src.services.market_data import market_data
-
-from ._shared import _get_triggered_relayout
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +39,7 @@ def _overlay_item_row(group: str, tab_id: str, item: dict, default_color: str) -
             dbc.Input(
                 id={"type": "overlay-item-price", "group": group, "tab": tab_id, "index": item_id},
                 type="number",
-                step="0.01",
+                step="any",
                 value=item.get("price"),
                 debounce=True,
                 placeholder="Price",
@@ -111,7 +110,7 @@ def _overlay_add_row(group: str, tab_id: str, default_color: str) -> dbc.Row:
             dbc.Input(
                 id={"type": "overlay-add-price", "group": group, "tab": tab_id},
                 type="number",
-                step="0.01",
+                step="any",
                 placeholder="Price",
                 debounce=True,
                 className="overlay-price-input"
@@ -167,8 +166,7 @@ def _build_overlay_group_accordion(all_charts: dict, active_item: list, group: s
     # Iterate over all charts (active tabs + DB-only)
     for key, chart_data in all_charts.items():
         symbol = chart_data["symbol"]
-        timeframe = chart_data["timeframe"]
-        tab_id = chart_data["tab_id"]  # Real tab_id or symbol_timeframe
+        tab_id = chart_data["tab_id"]  # Real tab_id or symbol_timeframe address
         items = chart_data.get(group, []) or []
 
         # Get current price for this symbol
@@ -193,13 +191,13 @@ def _build_overlay_group_accordion(all_charts: dict, active_item: list, group: s
 
         # Build title with current price if available
         price_str = f" ${current_price:.2f}" if current_price else ""
-        title_text = f"{symbol}{price_str} • {timeframe} ({len(items)})"
+        title_text = f"{symbol}{price_str} ({len(items)})"
 
         accordion_items.append(
             dbc.AccordionItem(
                 rows,
                 title=title_text,
-                item_id=key  # Use symbol_timeframe as accordion item_id
+                item_id=key
             )
         )
 
@@ -305,30 +303,32 @@ def register_overlay_modal_callbacks(app):
          Output("overlay-breaks-container", "children")],
         [Input("chart-overlays-store", "data"),
          Input("chart-tabs-store", "data"),
-         Input("overlay-modal-tab-id", "data")]
+         Input("overlay-modal-tab-id", "data"),
+         Input("trading-overlay-modal", "is_open")]
     )
-    def render_overlay_lists(overlays_data, tabs_data, active_tab_id):
+    def render_overlay_lists(overlays_data, tabs_data, active_tab_id, is_open):
         """Render grouped bracket/break lists for all charts (active tabs + DB overlays)."""
+        if not is_open:
+            return dash.no_update, dash.no_update
         from src.models.chart_overlays import ChartOverlay
 
         # Get active tabs
         tabs = tabs_data.get("tabs", []) if isinstance(tabs_data, dict) else []
         overlays = normalize_overlay_store(overlays_data)
 
-        # Build combined list: symbol_timeframe -> data
-        all_charts = {}  # {symbol_timeframe: {symbol, timeframe, tab_id, brackets, breaks}}
+        # Lines belong to a symbol, so several charts of one symbol share an entry
+        all_charts = {}  # {symbol: {symbol, tab_id, brackets, breaks}}
 
         # 1. Add all ACTIVE tabs first (from chart-tabs-store)
         for tab in tabs:
             tab_id = tab.get("id")
             symbol = tab.get("symbol", "Unknown")
-            timeframe = tab.get("timeframe", "1mo")
-            key = f"{symbol}_{timeframe}"
+            if symbol in all_charts and tab_id != active_tab_id:
+                continue
 
             tab_overlays = overlays.get("tabs", {}).get(tab_id, {})
-            all_charts[key] = {
+            all_charts[symbol] = {
                 "symbol": symbol,
-                "timeframe": timeframe,
                 "tab_id": tab_id,  # Use real tab_id for active tabs
                 "brackets": tab_overlays.get("brackets", []) or [],
                 "breaks": tab_overlays.get("breaks", []) or []
@@ -343,15 +343,14 @@ def register_overlay_modal_callbacks(app):
                 logger.info(f"[Overlay List] Found {len(overlays_db)} overlays in DB")
 
                 for overlay in overlays_db:
-                    key = f"{overlay.symbol}_{overlay.timeframe}"
+                    key = overlay.symbol
 
-                    # ONLY add if this symbol_timeframe is NOT in active tabs (to avoid duplicates)
+                    # Lines of open symbols are already in the list
                     if key not in open_charts:
-                        # Use symbol_timeframe as tab_id for DB-only charts
+                        # No tab: address the chart where the first line was drawn
                         all_charts.setdefault(key, {
                             "symbol": overlay.symbol,
-                            "timeframe": overlay.timeframe,
-                            "tab_id": key,
+                            "tab_id": f"{overlay.symbol}_{overlay.timeframe}",
                             "brackets": [],
                             "breaks": []
                         })
@@ -368,11 +367,10 @@ def register_overlay_modal_callbacks(app):
         # Determine active accordion item
         active_item = []
         if active_tab_id:
-            # Find matching symbol_timeframe for active tab
+            # Find the symbol of the active tab
             for tab in tabs:
                 if tab.get("id") == active_tab_id:
-                    key = f"{tab.get('symbol')}_{tab.get('timeframe')}"
-                    active_item = [key]
+                    active_item = [tab.get("symbol")]
                     break
 
         brackets_view = _build_overlay_group_accordion(all_charts, active_item, "brackets", "#00ff88", "Bracket")
@@ -492,18 +490,14 @@ def register_overlay_modal_callbacks(app):
 
     @app.callback(
         Output("chart-overlays-store", "data", allow_duplicate=True),
-        Input({"type": "chart-graph", "index": ALL}, "relayoutData"),
+        Input("chart-moved-line", "data"),
         [State("chart-overlays-store", "data"),
-         State("chart-tabs-store", "data"),
-         State({"type": "chart-graph", "index": ALL}, "id")],
+         State("chart-tabs-store", "data")],
         prevent_initial_call=True
     )
-    def update_overlays_from_chart_drag(relayout_data_list, overlays_data, tabs_data, graph_ids):
+    def update_overlays_from_chart_drag(moved, overlays_data, tabs_data):
         """Update overlay prices when user drags shapes in the chart."""
-        tab_id, relayout_data = _get_triggered_relayout(relayout_data_list, graph_ids)
-        if not relayout_data:
-            return dash.no_update
-
+        tab_id, relayout_data = (moved or {}).get("tab"), (moved or {}).get("changes") or {}
         chart = resolve_overlay_chart(tab_id, tabs_data)
         if chart is None:
             return dash.no_update
@@ -519,7 +513,7 @@ def register_overlay_modal_callbacks(app):
             if not isinstance(item_id, str):
                 continue
             try:
-                price = round(overlay_price(value), 2)
+                price = round_price(overlay_price(value))
             except (ValueError, OverflowError):
                 continue
             if price != current_price:

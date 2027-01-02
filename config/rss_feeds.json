@@ -21,28 +21,28 @@
 
     {
       "name": "Yahoo Finance",
-      "url": "https://finance.yahoo.com/news/rssindex",
+      "url": "https://feeds.finance.yahoo.com/rss/2.0/headline?s=%5EGSPC&region=US&lang=en-US",
       "category": "finance",
-      "enabled": true
+      "enabled": false
     },
     {
       "name": "Yahoo Finance Earnings",
       "url": "https://finance.yahoo.com/rss/earnings",
       "category": "earnings",
-      "enabled": true
+      "enabled": false
     },
 
     {
       "name": "MarketWatch Top Stories",
-      "url": "https://feeds.marketwatch.com/marketwatch/topstories/",
+      "url": "https://feeds.content.dowjones.io/public/rss/mw_topstories",
       "category": "markets",
       "enabled": true
     },
     {
       "name": "MarketWatch Real-Time Headlines",
-      "url": "https://feeds.marketwatch.com/marketwatch/realtimeheadlines/",
+      "url": "https://feeds.content.dowjones.io/public/rss/mw_realtimeheadlines",
       "category": "markets",
-      "enabled": true
+      "enabled": false
     },
 
     {
@@ -102,19 +102,19 @@
 
     {
       "name": "Bloomberg Markets",
-      "url": "https://feeds.bloomberg.com/markets/news.rss",
+      "url": "https://www.bloomberg.com/feeds/markets/news.rss",
       "category": "markets",
       "enabled": true
     },
     {
       "name": "Bloomberg Economics",
-      "url": "https://feeds.bloomberg.com/economics/news.rss",
+      "url": "https://www.bloomberg.com/feeds/economics/news.rss",
       "category": "macro",
       "enabled": true
     },
     {
       "name": "Bloomberg Politics",
-      "url": "https://feeds.bloomberg.com/politics/news.rss",
+      "url": "https://www.bloomberg.com/feeds/politics/news.rss",
       "category": "macro",
       "enabled": true
     },

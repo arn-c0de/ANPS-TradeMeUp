@@ -5,6 +5,7 @@ Utilities for handling JSON data, particularly when migrating from SQLite to Pos
 SQLite stores JSON as TEXT, while PostgreSQL has native JSONB support.
 """
 import json
+import math
 from typing import Any
 
 import numpy as np
@@ -212,3 +213,23 @@ def clean_numpy_types(obj: Any) -> Any:
 
     # Convert numpy types
     return to_python_type(obj)
+
+
+def bounded_number(value: Any, low: float, high: float, default: float | None) -> float | None:
+    """A number from a language model, limited to ``low``..``high``.
+
+    Returns ``default`` for anything that is not a finite number, such as null,
+    "high" or NaN. One such value would otherwise fail a whole batch.
+    """
+    if isinstance(value, bool):
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return min(max(number, low), high) if math.isfinite(number) else default
+
+
+def plain_text(value: Any) -> str | None:
+    """Text from a language model as PostgreSQL accepts it: a string without NUL."""
+    return None if value is None else str(value).replace("\x00", "")

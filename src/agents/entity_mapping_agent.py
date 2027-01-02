@@ -9,19 +9,28 @@ OPTIMIZED VERSION:
 """
 import json
 import logging
+import math
 import re
 from datetime import UTC, datetime
 from pathlib import Path
 
 import yfinance as yf
-from sqlalchemy import Integer, func, select
+from sqlalchemy import Integer, and_, func, select
 from sqlalchemy.orm import Session
 
 from src.models.database import get_scoped_session
 from src.models.entities import Entity, NewsEntityMapping
-from src.models.processed_news import ProcessedNews
+from src.models.processed_news import ENTITIES_KEY, ProcessedNews
 from src.models.raw_news import RawNews
-from src.services.llm_service import llm_service, map_llm_calls, truncate_for_prompt
+from src.services.llm_service import (
+    llm_service,
+    map_llm_calls,
+    shared_prefix,
+    truncate_for_prompt,
+)
+from src.services.market_data import WARM_UP_WORKERS, market_data
+from src.services.news_records import is_recent, lock_unchanged
+from src.utils.json_helpers import bounded_number, ensure_list, plain_text
 from src.utils.warning_filters import silence_third_party_warnings
 
 silence_third_party_warnings()
@@ -45,9 +54,12 @@ _ATTEMPTS_KEY = 'entity_attempts'  # in ProcessedNews.llm_metadata
 
 
 def entity_attempts_left():
-    """SQL criterion: the article may still be sent to entity extraction."""
+    """SQL criterion: another extraction may still yield entities and is worth it."""
     attempts = ProcessedNews.llm_metadata[_ATTEMPTS_KEY].astext.cast(Integer)
-    return func.coalesce(attempts, 0) < MAX_ENTITY_ATTEMPTS
+    return and_(
+        func.coalesce(attempts, 0) < MAX_ENTITY_ATTEMPTS,
+        ProcessedNews.news_id.in_(select(RawNews.news_id).where(is_recent())),
+    )
 
 
 def normalize_ticker_symbol(value: str | None) -> str | None:
@@ -88,6 +100,43 @@ def _load_known_tickers() -> frozenset:
         if isinstance(index, dict):
             tickers.update(index.get('top_stocks', []))
     return frozenset(t.upper() for t in tickers if isinstance(t, str))
+
+
+# These words are in headlines on politics, crime and everyday life as well. They
+# stand for a fund only if the headline is about markets or the economy.
+BROAD_THEMES = frozenset({
+    'ai', 'artificial intelligence', 'bank', 'banking', 'financial', 'insurance', 'consumer',
+    'technology', 'software', 'chip', 'china', 'chinese', 'japan', 'japanese',
+    'europe', 'european',
+})
+_MARKET_CONTEXT = re.compile(
+    r'\b(?:stocks?|shares?|equit(?:y|ies)|markets?|index|etfs?|funds?|invest(?:ors?|ing|ments?)'
+    r'|bonds?|yields?|yuan|yen|currenc(?:y|ies)|prices?|inflation|deflation|econom(?:y|ic|ies)'
+    r'|gdp|growth|recession|stimulus|exports?|imports?|tariffs?|trade|factory|industrial|output'
+    r'|demand|profits?|earnings|revenues?|sales|sector|debuts?|ipos?|rall(?:y|ies|ied)|hawkish'
+    r'|dovish|rates?|gains?|losses|slumps?|slides?|falls?|fell|drops?|climbs?|jumps?|surges?'
+    r'|soars?|tumbles?|firms|strength|weakness|bulls?|bears?|valuations?|bubble|confidence|sentiment|cautious)\b'
+)
+# "A billion dollar problem" is no news on the currency, the Bank of Japan no
+# commercial bank
+_NO_THEME = re.compile(r'\b\w*illion[- ]dollars?\b|\bbank (?=of (?!america\b))|\bcentral banks?\b')
+
+# Funds on American shares, bonds and property say nothing about those elsewhere
+US_FUNDS = frozenset({
+    'XLF', 'KBE', 'KIE', 'XLP', 'XLY', 'XRT', 'XLI', 'XLU', 'XLV', 'XLB', 'VNQ', 'XLRE',
+    'AGG', 'TLT', 'LQD', 'HYG', 'XLK', 'QQQ', 'IGV',
+})
+_FOREIGN = re.compile(
+    r"\b(?:asian?|chin(?:a|ese)|hong kong|japan(?:ese)?|indian?|(?:south )?korean?|taiwan(?:ese)?"
+    r"|europe(?:an)?|euro zone|german[y]?|french|france|ital(?:y|ian)|spain|spanish|swiss|uk"
+    r"|brit(?:ain|ish)|ftse|dax|nikkei|canad(?:a|ian)|australian?|brazil(?:ian)?|russian?"
+    r"|mexic(?:o|an)|turk(?:ey|ish)|israeli?|singapore|indonesian?|pakistani?)\b"
+)
+# In the original spelling: "us" is also a pronoun
+_AMERICAN = re.compile(r'\bUS\b|\bU\.S\.|\bAmerican?\b|\bWall Street\b|\bS&P\b|\bNasdaq\b|\bFed\b')
+
+# Exchanges to search when a symbol belongs to someone else in New York
+HOME_EXCHANGES = ('.L', '.PA', '.DE')
 
 
 # Prompt budget for the extraction call, in approximate tokens. Entity
@@ -204,16 +253,20 @@ class EntityMappingAgent:
         'tech sector': [('XLK', 'Technology Sector ETF')],
         'software': [('IGV', 'Software ETF')],
         'semiconductor': [('SMH', 'Semiconductor ETF'), ('SOXX', 'Semiconductor ETF')],
+        'chipmaker': [('SMH', 'Semiconductor ETF')],
         'chip': [('SMH', 'Semiconductor ETF')],
         'ai': [('BOTZ', 'AI & Robotics ETF'), ('XLK', 'Technology ETF')],
         'artificial intelligence': [('BOTZ', 'AI & Robotics ETF')],
 
         'financial': [('XLF', 'Financial Sector ETF')],
+        'banking': [('XLF', 'Financial Sector ETF'), ('KBE', 'Bank ETF')],
         'bank': [('XLF', 'Financial Sector ETF'), ('KBE', 'Bank ETF')],
         'insurance': [('KIE', 'Insurance ETF')],
 
         'healthcare': [('XLV', 'Healthcare Sector ETF')],
         'biotech': [('XBI', 'Biotech ETF'), ('IBB', 'Biotech ETF')],
+        'health care': [('XLV', 'Healthcare Sector ETF')],
+        'biotechnology': [('XBI', 'Biotech ETF'), ('IBB', 'Biotech ETF')],
         'pharmaceutical': [('XPH', 'Pharmaceutical ETF')],
 
         'energy': [('XLE', 'Energy Sector ETF')],
@@ -223,6 +276,7 @@ class EntityMappingAgent:
         'solar': [('TAN', 'Solar ETF')],
 
         'consumer': [('XLP', 'Consumer Staples ETF'), ('XLY', 'Consumer Discretionary ETF')],
+        'retailer': [('XRT', 'Retail ETF')],
         'retail': [('XRT', 'Retail ETF')],
 
         'industrial': [('XLI', 'Industrial Sector ETF')],
@@ -245,6 +299,9 @@ class EntityMappingAgent:
         'japan': [('EWJ', 'Japan ETF')],
         'japanese yen': [('FXY', 'Japanese Yen ETF')],
         'yen': [('FXY', 'Japanese Yen ETF')],
+        'european': [('VGK', 'European ETF')],
+        'chinese': [('FXI', 'China Large-Cap ETF'), ('MCHI', 'China ETF')],
+        'japanese': [('EWJ', 'Japan ETF')],
         'europe': [('VGK', 'European ETF')],
         'emerging market': [('EEM', 'Emerging Markets ETF')],
         'dollar': [('UUP', 'US Dollar ETF')],
@@ -263,6 +320,8 @@ class EntityMappingAgent:
     # Symbols the provider confirmed. Shared by all instances, because the
     # pipeline builds a new agent for every iteration.
     _verified_symbols: set[str] = set()
+    # What the provider says a verified symbol is: (name, quote type)
+    _symbol_owners: dict[str, tuple[str, str]] = {}
 
     def __init__(self):
         """
@@ -286,6 +345,9 @@ class EntityMappingAgent:
         # again for every article that mentions it.
         self._ticker_cache = {}
 
+        # Symbols the provider does not know
+        self._unknown_symbols: set[str] = set()
+
         # Circuit breaker around the market-data provider. Reset per batch.
         self._transport_failures = 0
         self._market_data_unreachable = False
@@ -303,40 +365,55 @@ Provide JSON format:
       "ticker": "AAPL",
       "confidence": 0.98,
       "exposure_type": "direct",
-      "mention_count": 5
+      "sentiment": 0.4
     }}
   ]
 }}
 
 Types: company, sector
 Exposure: direct, indirect, supply_chain
+Sentiment: likely effect on the share price of THIS entity, -1.0 to 1.0
 
 Title: {title}
 Content: {content}
 
 Respond ONLY with JSON."""
 
+    @staticmethod
+    def _theme_pattern(theme: str) -> str:
+        """Regex for a theme as a whole word, singular or plural.
+
+        Searching for the bare text found "gold" in Goldman Sachs and "chip" in
+        Chipotle.
+        """
+        if theme.endswith('y'):
+            return rf'\b{re.escape(theme[:-1])}(?:y|ies)\b'
+        return rf'\b{re.escape(theme)}s?\b'
+
     def _extract_theme_mappings(self, article: RawNews) -> list[dict]:
-        """Extract theme/sector-based ETF mappings from article."""
+        """Extract theme/sector-based ETF mappings from article.
+
+        The headline has to name the theme. Long articles mention many in passing,
+        and "NASDAQ: AAPL" is a listing: a report on Dogecoin moved a robotics fund.
+        """
         theme_entities = []
 
-        # Combine title and text for theme detection
+        title = _NO_THEME.sub(' ', article.title.lower())
+        has_market_context = bool(_MARKET_CONTEXT.search(title))
+        is_foreign = bool(_FOREIGN.search(title)) and not _AMERICAN.search(article.title)
         content = f"{article.title} {article.full_text}".lower()
 
-        # Check for each theme (use word boundaries for short terms)
         for theme, etfs in self.THEME_TO_ETF.items():
-            # Use word boundaries for short keywords to avoid false matches
-            if len(theme) <= 3:
-                pattern = rf'\b{re.escape(theme)}\b'
-                if not re.search(pattern, content):
-                    continue
-                match_count = len(re.findall(pattern, content))
-            else:
-                if theme not in content:
-                    continue
-                match_count = content.count(theme)
+            pattern = self._theme_pattern(theme)
+            if not re.search(pattern, title):
+                continue
+            if theme in BROAD_THEMES and not has_market_context:
+                continue
+            match_count = len(re.findall(pattern, content))
 
             for ticker, name in etfs:
+                if is_foreign and ticker in US_FUNDS:
+                    continue
                 theme_entities.append({
                     'text': name,
                     'type': 'sector_etf',
@@ -379,7 +456,9 @@ Respond ONLY with JSON."""
             symbol = normalize_ticker_symbol(name)
             if not symbol:
                 continue
-            if symbol in self.KNOWN_TICKERS or self._verify_ticker_online(symbol):
+            if symbol in self.KNOWN_TICKERS or (
+                self._verify_ticker_online(symbol) and self._belongs_to(symbol, company_name)
+            ):
                 self._ticker_cache[company_name] = symbol
                 logger.debug(f"Found ticker '{symbol}' for company '{company_name}'")
                 return symbol
@@ -396,10 +475,13 @@ Respond ONLY with JSON."""
         """
         if symbol in self._verified_symbols:
             return True
+        if symbol in self._unknown_symbols:
+            return False
         if self._market_data_unreachable:
             return None
 
         try:
+            market_data.throttle(symbol)
             info = yf.Ticker(symbol).info
         except Exception as exc:
             self._transport_failures += 1
@@ -417,13 +499,71 @@ Respond ONLY with JSON."""
                 )
             return None
 
-        if info and info.get('symbol'):
+        # Delisted symbols come back with the quote type NONE
+        if info and info.get('symbol') and info.get('quoteType') != 'NONE':
+            self._symbol_owners[symbol] = (
+                info.get('longName') or info.get('shortName') or '', info.get('quoteType') or ''
+            )
             self._verified_symbols.add(symbol)
             return True
 
         # A reachable provider that returns nothing usable is a real "no such
         # ticker" answer.
+        self._unknown_symbols.add(symbol)
         return False
+
+    def _belongs_to(self, symbol: str, company_name: str) -> bool:
+        """Whether a verified symbol that merely repeats the name is that company.
+
+        BYD is listed, but as Boyd Gaming and not as the carmaker, and IMF and RAM
+        are funds. Symbols that differ from the name are knowledge of the model.
+        """
+        words = re.findall(r'\w+', company_name.lower())
+        if not words or words[0] != symbol.lower():
+            return True
+        owner, quote_type = self._symbol_owners.get(symbol, ('', ''))
+        owner_words = re.findall(r'\w+', owner.lower())
+        if words[0] in owner_words:
+            return True
+        # BBVA is Banco Bilbao Vizcaya Argentaria
+        initials = ''.join(word[0] for word in owner_words)
+        return quote_type == 'EQUITY' and initials.startswith(words[0])
+
+    def _names_owner(self, symbol: str, company_name: str) -> bool:
+        """Whether the listed owner of a symbol bears the name of the company."""
+        words = [word for word in re.findall(r'\w+', company_name.lower()) if word != 'the']
+        owner = re.findall(r'\w+', self._symbol_owners.get(symbol, ('', ''))[0].lower())
+        return bool(words) and words[0] in owner
+
+    def _home_listing(self, symbol: str, company_name: str) -> str | None:
+        """The listing abroad that a symbol without its exchange stands for.
+
+        Airbus is AIR in Paris, but AIR in New York is AAR Corp. Names often differ
+        for good reasons (Google is Alphabet), so only a match abroad counts.
+        """
+        if '.' in symbol or '-' in symbol or self._names_owner(symbol, company_name):
+            return None
+        for exchange in HOME_EXCHANGES:
+            listing = symbol + exchange
+            if self._verify_ticker_online(listing) and self._names_owner(listing, company_name):
+                return listing
+        return None
+
+    def _verify_suggested_tickers(self, extractions: list) -> None:
+        """Look up all suggested tickers in parallel, ahead of the mapping.
+
+        The mapping asks for one ticker after the other with a transaction open.
+        It then finds the answers in the sets of known and unknown symbols.
+        """
+        symbols = {
+            normalize_ticker_symbol(entity.get('ticker'))
+            for extraction in extractions if isinstance(extraction, dict)
+            for entity in extraction['entities']
+            if isinstance(entity, dict) and entity.get('type') == 'company'
+            and isinstance(entity.get('ticker'), str)
+        }
+        symbols -= {None} | self.KNOWN_TICKERS | self._verified_symbols
+        map_llm_calls(self._verify_ticker_online, symbols, WARM_UP_WORKERS)
 
     def _normalize_ticker(self, company_name: str, suggested_ticker: str | None = None) -> str | None:
         """
@@ -438,33 +578,39 @@ Respond ONLY with JSON."""
         """
         # Check cache (negative results are cached as None, so a name that
         # already failed does not pay for another round of lookups)
-        if company_name in self._ticker_cache:
-            return self._ticker_cache[company_name]
-
+        # The suggestion is part of the key: "Meta" with the outdated "FB"
+        # must not rule out "Meta" with "META" in a later article.
         candidate = normalize_ticker_symbol(suggested_ticker)
+        cache_key = (company_name, candidate)
+        if cache_key in self._ticker_cache:
+            return self._ticker_cache[cache_key]
 
         # Offline fast path: index constituents are known-good, so the common
         # case needs no network call and cannot be broken by an outage.
         if candidate and candidate in self.KNOWN_TICKERS:
-            self._ticker_cache[company_name] = candidate
+            self._ticker_cache[cache_key] = candidate
             return candidate
 
         if candidate:
             verified = self._verify_ticker_online(candidate)
-            if verified:
-                self._ticker_cache[company_name] = candidate
+            if verified is not None and (listing := self._home_listing(candidate, company_name)):
+                self._ticker_cache[cache_key] = listing
+                return listing
+            if verified and self._belongs_to(candidate, company_name):
+                self._ticker_cache[cache_key] = candidate
                 return candidate
-            if verified is None:
+            if verified is None and self._belongs_to(candidate, company_name):
                 # Provider unreachable. The symbol is well-formed and came
                 # from the extractor, so keep it rather than lose the entity;
                 # anything bogus drops out later when no price can be fetched.
+                # A mere repetition of the name is no such knowledge.
                 logger.warning(
                     "Could not verify ticker '%s' for '%s' (market data unreachable) - "
                     "keeping it unverified",
                     candidate,
                     company_name,
                 )
-                self._ticker_cache[company_name] = candidate
+                self._ticker_cache[cache_key] = candidate
                 return candidate
 
         # Suggested ticker was missing or definitively wrong: try the company
@@ -473,12 +619,14 @@ Respond ONLY with JSON."""
             company_name.replace(' Inc.', '').replace(' Corp.', '').replace(',', '').strip()
         )
         if clean_name and clean_name != candidate:
-            if clean_name in self.KNOWN_TICKERS or self._verify_ticker_online(clean_name):
-                self._ticker_cache[company_name] = clean_name
+            if clean_name in self.KNOWN_TICKERS or (
+                self._verify_ticker_online(clean_name) and self._belongs_to(clean_name, company_name)
+            ):
+                self._ticker_cache[cache_key] = clean_name
                 return clean_name
 
         logger.debug(f"Could not validate ticker for: {company_name}")
-        self._ticker_cache[company_name] = None
+        self._ticker_cache[cache_key] = None
         return None
 
     def process_batch(self, limit: int = 20, offset: int = 0) -> dict:
@@ -511,7 +659,11 @@ Respond ONLY with JSON."""
 
         with get_scoped_session() as db:
             articles = self._find_articles_without_mappings(db, limit, offset)
-            prompts = [self._build_extraction_prompt(db, article) for article in articles]
+            stored = self._stored_extractions(db, articles)
+            prompts = {
+                article.news_id: self._build_extraction_prompt(db, article)
+                for article in articles if article.news_id not in stored
+            }
             db.expunge_all()  # keep the loaded articles usable after the commit
 
         if not articles:
@@ -521,13 +673,25 @@ Respond ONLY with JSON."""
         logger.info(f"Processing batch of {len(articles)} articles for entity mapping")
 
         # The LLM calls run in parallel and with no transaction open
-        extractions = map_llm_calls(self._request_extraction, prompts, self.llm.concurrency)
+        # Writing the cache costs as much as two prompts, and these calls are rare
+        prefix = shared_prefix(self.prompt_template) if len(prompts) > 2 else None
+        replies = map_llm_calls(
+            lambda prompt: self._request_extraction(prompt, prefix),
+            prompts.values(), self.llm.concurrency, first_alone=True,
+        )
+        found = stored | dict(zip(prompts, replies, strict=True))
+        extractions = [found[article.news_id] for article in articles]
+        self._verify_suggested_tickers(extractions)
 
         with get_scoped_session() as db:
             all_entities = []
             all_mappings = []
 
+            unchanged = lock_unchanged(db, articles)
             for article, extraction in zip(articles, extractions, strict=True):
+                if str(article.news_id) not in unchanged:
+                    logger.info("Article %s changed during its entity mapping", article.news_id)
+                    continue
                 if isinstance(extraction, Exception):
                     # The provider failed, which says nothing about the article
                     logger.error(f"❌ Error processing article {article.news_id}: {extraction}")
@@ -563,6 +727,18 @@ Respond ONLY with JSON."""
 
         logger.info(f"Entity mapping complete. Stats: {stats}")
         return stats
+
+    @staticmethod
+    def _stored_extractions(db: Session, articles: list[RawNews]) -> dict:
+        """Entities that the content analysis already found, by article id.
+
+        Missing for failed analyses and for those made before both shared a call.
+        """
+        entities = ProcessedNews.llm_metadata[ENTITIES_KEY]
+        rows = db.execute(select(ProcessedNews.news_id, entities).where(
+            ProcessedNews.news_id.in_([article.news_id for article in articles])
+        ))
+        return {news_id: {'entities': found} for news_id, found in rows if isinstance(found, list)}
 
     @staticmethod
     def _record_attempt(db: Session, article: RawNews, conclusive: bool) -> None:
@@ -643,7 +819,10 @@ Respond ONLY with JSON."""
             mappings = []
             mapped_ids: set[str] = set()
 
-            def add_mapping(entity_id: str, exposure: str, confidence: float, mentions: int) -> None:
+            def add_mapping(
+                entity_id: str, exposure: str, confidence: float, mentions: int,
+                sentiment: float | None = None,
+            ) -> None:
                 # "Apple" and "Apple Inc." resolve to the same ticker. A second
                 # mapping would duplicate the impact score and every prediction.
                 if entity_id in mapped_ids:
@@ -655,16 +834,23 @@ Respond ONLY with JSON."""
                     exposure_type=exposure,
                     confidence=confidence,
                     mention_count=mentions,
+                    sentiment=sentiment,
                     created_at=datetime.now(UTC)
                 ))
 
+            article_text = f"{article.title}\n{article.full_text or ''}".lower()
             for ent in entities_data:
-                entity_text = ent.get('text', '')
+                # A malformed entry must not cost the article its other entities
+                if not isinstance(ent, dict) or not ent.get('text'):
+                    continue
+                entity_text = plain_text(ent['text'])
                 entity_type = ent.get('type', 'unknown')
                 suggested_ticker = ent.get('ticker')
-                confidence = ent.get('confidence', 0.5)
-                exposure_type = ent.get('exposure_type', 'direct')
-                mention_count = ent.get('mention_count', 1)
+                confidence = bounded_number(ent.get('confidence'), 0.0, 1.0, 0.5)
+                exposure_type = plain_text(ent.get('exposure_type')) or 'direct'
+                mention_count = int(bounded_number(
+                    ent.get('mention_count'), 1, 10_000, max(1, article_text.count(entity_text.lower()))
+                ))
 
                 # Handle companies
                 if entity_type == 'company':
@@ -674,7 +860,8 @@ Respond ONLY with JSON."""
                         continue
 
                     # FILTER OUT NON-TRADEABLE ENTITIES
-                    if entity_text in self.EXCLUDE_ENTITIES or entity_text.upper() in self.EXCLUDE_ENTITIES:
+                    # The list is in mixed case ("Fed", "Bitcoin"), so compare without it
+                    if entity_text.casefold() in {name.casefold() for name in self.EXCLUDE_ENTITIES}:
                         logger.debug(f"Skipping non-tradeable entity: {entity_text}")
                         continue
 
@@ -711,7 +898,10 @@ Respond ONLY with JSON."""
                         # still has to be mapped to it.
                         if entity:
                             new_entities.append(entity)
-                        add_mapping(ticker, exposure_type, confidence, mention_count)
+                        add_mapping(
+                            ticker, exposure_type, confidence, mention_count,
+                            self._valid_sentiment(ent.get('sentiment')),
+                        )
 
                 # Handle sectors
                 elif entity_type == 'sector':
@@ -835,11 +1025,12 @@ Respond ONLY with JSON."""
         ).limit(1))
 
         # Build content from available sources
-        if processed and processed.key_facts:
+        facts = ensure_list(processed.key_facts) if processed else []
+        if facts:
             # Use key facts from processed article (much richer content)
             facts_text = "\n".join([
-                f.get('fact', '') if isinstance(f, dict) else str(f)
-                for f in processed.key_facts[:10]  # Use top 10 facts
+                str(f.get('fact') or '') if isinstance(f, dict) else str(f)
+                for f in facts[:10]  # Use top 10 facts
             ])
             content = facts_text
         else:
@@ -854,14 +1045,21 @@ Respond ONLY with JSON."""
             content=truncate_for_prompt(content, EXTRACTION_CONTENT_TOKENS),
         )
 
-    def _request_extraction(self, prompt: str) -> dict | None:
+    @staticmethod
+    def _valid_sentiment(value) -> float | None:
+        """Sentiment from the LLM within [-1, 1], or None if it is not a number."""
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            return None
+        return max(-1.0, min(1.0, float(value)))
+
+    def _request_extraction(self, prompt: str, cached_prefix: str | None = None) -> dict | None:
         """Ask the LLM for entities. Needs no database, so it can run on a worker thread.
 
         Returns:
             The extraction, or None if the reply was unusable
         """
         try:
-            result = self.llm.generate_json(prompt, temperature=0.1)
+            result = self.llm.generate_json(prompt, temperature=0.1, cached_prefix=cached_prefix)
         except ValueError as e:
             # JSON parsing failed
             logger.error(f"Error extracting entities: {e}")

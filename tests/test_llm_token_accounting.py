@@ -42,6 +42,7 @@ class TestTokenUsage:
             'prompt_tokens': 10,
             'completion_tokens': 3,
             'calls': 1,
+            'cached_tokens': 0,
             'total_tokens': 13,
         }
 

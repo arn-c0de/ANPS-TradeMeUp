@@ -8,6 +8,8 @@ from src.models.chart_overlays import ChartOverlay
 from src.models.data_quality import DataQualityScore
 from src.models.database import Base, get_db
 from src.models.entities import Entity, EntityRelationship, NewsEntityMapping
+from src.models.news_fingerprint import NewsFingerprint
+from src.models.portfolio import PortfolioAsset, PortfolioCash, PortfolioTransaction
 from src.models.predictions import Prediction, PredictionOutcome
 from src.models.processed_news import ProcessedNews
 
@@ -20,6 +22,7 @@ __all__ = [
     "Base",
     "get_db",
     "RawNews",
+    "NewsFingerprint",
     "Entity",
     "NewsEntityMapping",
     "EntityRelationship",
@@ -32,6 +35,9 @@ __all__ = [
     "PredictionOutcome",
     "TradingSimulation",
     "ChartOverlay",
+    "PortfolioAsset",
+    "PortfolioCash",
+    "PortfolioTransaction",
     "SystemLog",
 ]
 

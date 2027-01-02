@@ -85,6 +85,10 @@ def register_record_browser(
         require_active_tab(active_tab, "databases")
         page = page or 0
         rows, total = fetch_page(page)
+        if not rows and page > 0 and total > 0:
+            # The last row of the last page was deleted: show the new last page
+            page = (total - 1) // page_size
+            rows, total = fetch_page(page)
         if not rows:
             table = html.P(empty_text, className="text-muted")
         else:

@@ -1,5 +1,6 @@
 """Agent 13: A/B Testing Framework - Test and compare model variants."""
 import logging
+import math
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import Row, select
@@ -187,6 +188,9 @@ class ABTestingAgent:
         try:
             # Two-sample t-test
             t_stat, p_value = stats.ttest_ind(sample_a, sample_b)
+            if math.isnan(p_value):
+                # Two constant samples have no variance to test against
+                t_stat, p_value = 0.0, 1.0
 
             is_significant = bool(p_value < alpha)
             confidence_level = (1 - p_value) * 100

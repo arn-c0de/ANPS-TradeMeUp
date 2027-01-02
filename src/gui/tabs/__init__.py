@@ -8,6 +8,7 @@ from . import (
     dashboard,
     databases,
     news,
+    portfolio,
     predictions,
     settings,
     simulations,
@@ -16,4 +17,4 @@ from . import (
     testing,
 )
 
-__all__ = ['dashboard', 'predictions', 'news', 'statistics', 'charts', 'simulations', 'system', 'control', 'testing', 'settings', 'databases']
+__all__ = ['dashboard', 'predictions', 'news', 'statistics', 'charts', 'simulations', 'portfolio', 'system', 'control', 'testing', 'settings', 'databases']

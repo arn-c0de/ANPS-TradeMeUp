@@ -12,6 +12,7 @@ from src.models.database import get_scoped_session
 from src.models.entities import Entity
 from src.models.predictions import Prediction, PredictionOutcome
 from src.models.trading_simulation import TradingSimulation
+from src.services.entity_queries import priced_entity_ids
 from src.services.market_data import MarketDataProvider
 from src.services.prediction_performance_service import PredictionPerformanceService
 from src.simulations.exit_strategy import ExitStrategyCalculator
@@ -743,8 +744,20 @@ class TradingSimulationEngine:
             regime_confidence = (regime.regime_probabilities or {}).get("current_regime_confidence")
 
         market_snapshot = self._get_market_snapshot(entity.entity_id)
-        price = market_snapshot.get("price") if market_snapshot else 0.0
-        daily_volume = market_snapshot.get("volume") if market_snapshot else None
+        if market_snapshot is None and existing and existing.decision:
+            # A failed download says nothing about the price. Treating it as an
+            # invalid price replaced a stored trade with an empty "hold".
+            existing.actual_return_pct = actual_return_pct
+            if actual_return_pct is not None and existing.expected_return_pct is not None:
+                existing.divergence_pct = existing.expected_return_pct - actual_return_pct
+            return existing
+
+        price = (market_snapshot.get("price") or 0.0) if market_snapshot else 0.0
+        # Today's volume grows during the session. Minutes after the open it
+        # made every stock look illiquid, so the average comes first.
+        daily_volume = (
+            market_snapshot.get("average_volume") or market_snapshot.get("volume")
+        ) if market_snapshot else None
 
         # Calculate dynamic share count based on price (higher shares for ultra-pennies)
         shares = self._calculate_dynamic_shares(price)
@@ -1004,7 +1017,8 @@ class TradingSimulationEngine:
 
         with get_scoped_session() as db:
             predictions = db.scalars(select(Prediction).where(
-                Prediction.created_at >= cutoff
+                Prediction.created_at >= cutoff,
+                Prediction.entity_id.in_(priced_entity_ids()),
             ).order_by(Prediction.created_at.desc()).limit(limit)).all()
 
             if not predictions:

@@ -78,16 +78,3 @@ def get_toggle_button_config(is_fullscreen: bool) -> tuple:
     if is_fullscreen:
         return icon_text("minimize", "Exit"), "danger"
     return icon("maximize"), "info"
-
-
-def get_exit_button_style(is_fullscreen: bool) -> dict:
-    """
-    Get exit button style based on fullscreen state.
-
-    Args:
-        is_fullscreen: Boolean indicating fullscreen state
-
-    Returns:
-        Dictionary with CSS style properties
-    """
-    return {'display': 'inline-block' if is_fullscreen else 'none'}

@@ -20,6 +20,7 @@ from src.models.predictions import Prediction
 from src.models.processed_news import ProcessedNews
 from src.models.raw_news import RawNews
 from src.services.auto_prediction_processor import AutoPredictionProcessor
+from src.services.market_data import market_data
 
 ARTICLES = 6
 ENTITIES = 3
@@ -82,7 +83,9 @@ def test_impact_and_prediction_batches_load_their_rows_at_once(mapped_articles, 
     assert (len(processed), len(entities), len(regimes)) == (1, 1, 1)
 
     predictor = PredictionAgent()
-    predictor.model = None
+    predictor.models = {}
+    monkeypatch.setattr(market_data, "get_live_price", lambda _: None)
+    monkeypatch.setattr(market_data, "get_historical_data", lambda *_, **__: None)
     monkeypatch.setattr(predictor, "_find_impact_without_predictions", lambda db, _: list(
         db.scalars(select(ImpactScore).where(ImpactScore.news_id.in_(mapped_articles.ids)))
     ))
@@ -95,7 +98,7 @@ def test_impact_and_prediction_batches_load_their_rows_at_once(mapped_articles, 
 def test_auto_processing_keeps_rows_loaded_and_restores_the_session(monkeypatch):
     processor = AutoPredictionProcessor()
     predictions = [
-        SimpleNamespace(prediction_id=n, entity=SimpleNamespace(entity_name="E"), horizon="1d", outcome=[])
+        SimpleNamespace(prediction_id=n, entity=SimpleNamespace(entity_id="E", entity_name="E"), horizon="1d", outcome=[])
         for n in (1, 2)
     ]
     db = MagicMock(expire_on_commit=True)
@@ -109,7 +112,10 @@ def test_auto_processing_keeps_rows_loaded_and_restores_the_session(monkeypatch)
     monkeypatch.setattr(
         processor, "_create_simulation", lambda _, pred, *__: simulations.append(pred.prediction_id)
     )
+    warmed = []
+    monkeypatch.setattr(processor.performance_service.market_data, "warm_up", lambda symbols: warmed.extend(symbols))
     processor.process_new_predictions(db)
+    assert set(warmed) == {"E"}
     assert outcomes == [(1, False), (2, False)]
     assert simulations == [2]
     assert db.expire_on_commit is True

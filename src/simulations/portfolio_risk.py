@@ -96,7 +96,12 @@ class PortfolioRiskCalculator:
         max_risk = max(risk_scores) if risk_scores else 0.0
 
         # Expected returns for VaR calculation
-        expected_returns = [s.expected_return_pct for s in simulations if s.expected_return_pct is not None]
+        # Seen from the position: a short gains what the price is expected to
+        # lose. Unsigned, the most promising shorts formed the loss tail.
+        expected_returns = [
+            -s.expected_return_pct if s.decision == "sell" else s.expected_return_pct
+            for s in simulations if s.expected_return_pct is not None
+        ]
         var_95, cvar_95 = self._calculate_var_cvar(expected_returns)
 
         # Exposure and leverage

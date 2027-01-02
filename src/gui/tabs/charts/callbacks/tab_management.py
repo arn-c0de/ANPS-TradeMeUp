@@ -1,119 +1,62 @@
 """Chart tab callbacks: tab management (open/close/switch, new-tab modal, overlay jump)."""
 
 import copy
+import re
 import uuid
 
 import dash
-from dash import ALL, Input, Output, State, callback_context
+from dash import ALL, ClientsideFunction, Input, Output, State, callback_context
 
-from src.gui.tabs.charts.overlay_utils import (
-    normalize_overlay_store,
-)
+from src.gui.tabs.charts.chart_options import view_with_level
+from src.gui.tabs.charts.overlay_utils import resolve_overlay_chart
 from src.gui.utils.triggers import parse_component_id
 
-# The shared provider singleton, not a per-module instance.
-from src.services.market_data import market_data
-
 from ._shared import _search_entity_symbols
+
+TICKER = re.compile(r"[A-Z0-9^][A-Z0-9.=^-]{0,9}")
+
+
+def open_chart(tabs_data: dict, tab_id: str, symbol: str, timeframe: str) -> tuple[dict, dict]:
+    """Activate the chart with this id, or else one of the symbol; adds it if none is open."""
+    updated = copy.deepcopy(tabs_data)
+    tabs = updated["tabs"]
+    tab = next((tab for tab in tabs if tab["id"] == tab_id), None) or next(
+        (tab for tab in tabs if tab["symbol"] == symbol), None)
+    if tab is None:
+        tab = {"id": f"tab-{symbol}-{uuid.uuid4().hex[:8]}", "symbol": symbol, "timeframe": timeframe,
+               "chart_type": "candlestick"}
+        tabs.append(tab)
+    updated["active_tab"] = tab["id"]
+    return updated, tab
 
 
 def register_tab_management_callbacks(app):
     """Tab switching/closing, the new-tab modal, and jumping to charts from overlay lists."""
 
     @app.callback(
-        Output("chart-tabs-store", "data", allow_duplicate=True),
+        [Output("chart-tabs-store", "data", allow_duplicate=True),
+         Output("chart-view-state", "data", allow_duplicate=True),
+         Output("chart-redraw", "data", allow_duplicate=True),
+         Output("trading-overlay-modal", "is_open", allow_duplicate=True)],
         Input({"type": "overlay-jump-btn", "group": ALL, "tab": ALL, "index": ALL}, "n_clicks"),
-        [State({"type": "overlay-jump-btn", "group": ALL, "tab": ALL, "index": ALL}, "id"),
+        [State({"type": "overlay-item-price", "group": ALL, "tab": ALL, "index": ALL}, "id"),
+         State({"type": "overlay-item-price", "group": ALL, "tab": ALL, "index": ALL}, "value"),
          State("chart-tabs-store", "data"),
-         State("chart-overlays-store", "data")],
+         State("chart-view-state", "data"),
+         State("chart-redraw", "data")],
         prevent_initial_call=True
     )
-    def jump_to_overlay_chart(n_clicks, button_ids, tabs_data, overlays_data):
-        """Jump to chart tab from overlay list and adjust timeframe if needed."""
-        if not callback_context.triggered or not any(n_clicks or []):
-            return dash.no_update
-
-        try:
-            trigger_id = parse_component_id(callback_context.triggered[0]["prop_id"])
-        except ValueError:
-            return dash.no_update
-
-        tab_id = trigger_id.get("tab")
-        group = trigger_id.get("group")
-        item_id = trigger_id.get("index")
-
-        if not tab_id or group not in ("brackets", "breaks") or not item_id:
-            return dash.no_update
-
-        if not isinstance(tabs_data, dict):
-            return dash.no_update
-
-        tabs = tabs_data.get("tabs", [])
-        target_tab = next((tab for tab in tabs if tab.get("id") == tab_id), None)
-        if not target_tab:
-            return dash.no_update
-
-        overlays = normalize_overlay_store(overlays_data)
-        tab_overlays = overlays.get("tabs", {}).get(tab_id, {})
-        items = tab_overlays.get(group, []) or []
-        overlay_item = next((item for item in items if item.get("id") == item_id), None)
-        if not overlay_item:
-            return dash.no_update
-
-        price = overlay_item.get("price")
-        if price is None:
-            tabs_data["active_tab"] = tab_id
-            return tabs_data
-
-        def fetch_df(symbol, timeframe):
-            if timeframe == "1d_1m":
-                return market_data.get_intraday_data(symbol, days=1)
-            if timeframe == "5d_5m":
-                return market_data.get_historical_data(symbol, period="5d", interval="5m")
-            return market_data.get_historical_data(symbol, period=timeframe)
-
-        def price_in_range(symbol, timeframe, price_value):
-            df = fetch_df(symbol, timeframe)
-            if df is None or df.empty:
-                return False
-            if "Low" in df.columns and "High" in df.columns:
-                low = df["Low"].min()
-                high = df["High"].max()
-            else:
-                low = df["Close"].min()
-                high = df["Close"].max()
-            try:
-                return float(low) <= float(price_value) <= float(high)
-            except (TypeError, ValueError):
-                return False
-
-        timeframes = ["1d_1m", "5d_5m", "1mo", "3mo", "6mo", "1y", "2y", "5y"]
-        current_tf = target_tab.get("timeframe", "1mo")
-        if current_tf not in timeframes:
-            current_tf = "1mo"
-
-        symbol = target_tab.get("symbol")
-        new_tf = current_tf
-        try:
-            if not price_in_range(symbol, current_tf, price):
-                start_idx = timeframes.index(current_tf)
-                for tf in timeframes[start_idx + 1:]:
-                    if price_in_range(symbol, tf, price):
-                        new_tf = tf
-                        break
-                else:
-                    new_tf = timeframes[-1]
-        except Exception:
-            new_tf = current_tf
-
-        tabs_data = copy.deepcopy(tabs_data)
-        tabs_data["active_tab"] = tab_id
-        for tab in tabs_data.get("tabs", []):
-            if tab.get("id") == tab_id:
-                tab["timeframe"] = new_tf
-                break
-
-        return tabs_data
+    def jump_to_overlay_chart(n_clicks, price_ids, prices, tabs_data, view_data, redraws):
+        """Show the chart of a line from the list, with the line in view."""
+        button = callback_context.triggered_id
+        chart = resolve_overlay_chart(button["tab"], tabs_data) if button and any(n_clicks) else None
+        if chart is None:
+            return (dash.no_update,) * 4
+        price = next((price for item, price in zip(price_ids, prices)
+                      if (item["group"], item["index"]) == (button["group"], button["index"])), None)
+        tabs_data, tab = open_chart(tabs_data, button["tab"], *chart)
+        views = view_data if price is None else view_with_level(view_data, tab, price)
+        return tabs_data, views, (redraws or 0) + 1, False
 
     @app.callback(
         Output("chart-tabs-store", "data", allow_duplicate=True),
@@ -161,12 +104,13 @@ def register_tab_management_callbacks(app):
 
         # Return a copy to avoid reference issues
         updated_data = copy.deepcopy(tabs_data)
+        position = next((i for i, t in enumerate(updated_data['tabs']) if t['id'] == tab_id_to_close), 0)
         updated_data['tabs'] = [t for t in updated_data['tabs'] if t['id'] != tab_id_to_close]
 
-        # If we closed the active tab, switch to the first remaining tab
+        # If we closed the active tab, switch to its neighbor
         if updated_data['active_tab'] == tab_id_to_close:
             if updated_data['tabs']:
-                updated_data['active_tab'] = updated_data['tabs'][0]['id']
+                updated_data['active_tab'] = updated_data['tabs'][max(0, position - 1)]['id']
             else:
                 updated_data['active_tab'] = None
 
@@ -222,6 +166,20 @@ def register_tab_management_callbacks(app):
 
         return tabs_data
 
+    app.clientside_callback(
+        ClientsideFunction("charts", "onTabOrder"),
+        Output("chart-tabs-store", "data", allow_duplicate=True),
+        Input("chart-tab-order", "data"),
+        State("chart-tabs-store", "data"),
+        prevent_initial_call=True,
+    )
+
+    app.clientside_callback(
+        "symbol => !symbol",
+        Output("new-tab-add-btn", "disabled"),
+        Input("new-tab-symbol-input", "value"),
+    )
+
     @app.callback(
         Output("new-tab-symbol-input", "options"),
         Input("new-tab-symbol-input", "search_value"),
@@ -232,4 +190,9 @@ def register_tab_management_callbacks(app):
         # Don't clear options when search_value is empty - this prevents resetting the selected value
         if not search_value or len(search_value) < 1:
             return dash.no_update
-        return _search_entity_symbols(search_value)
+        options = _search_entity_symbols(search_value)
+        # Charts also work for symbols that no article has mentioned yet
+        symbol = search_value.strip().upper()
+        if TICKER.fullmatch(symbol) and all(option["value"] != symbol for option in options):
+            options.append({"label": f"{symbol} - open this ticker", "value": symbol})
+        return options

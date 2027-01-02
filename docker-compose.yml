@@ -17,15 +17,18 @@ x-app-env: &app-env
   OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
   OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
   ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-haiku-5-5}
+  ANTHROPIC_EFFORT: ${ANTHROPIC_EFFORT:-low}
   MODEL_PATH: ${MODEL_PATH:-./models}
   DEFAULT_TEMPERATURE: ${DEFAULT_TEMPERATURE:-0.1}
   MAX_TOKENS: ${MAX_TOKENS:-4096}
   LLM_CONCURRENCY: ${LLM_CONCURRENCY:-0}
   ENABLE_FACT_CHECKING: ${ENABLE_FACT_CHECKING:-true}
+  ENABLE_EMBEDDINGS: ${ENABLE_EMBEDDINGS:-true}
   ENABLE_CALIBRATION: ${ENABLE_CALIBRATION:-true}
   ENABLE_META_STRATEGY: ${ENABLE_META_STRATEGY:-true}
   ENABLE_SCENARIOS: ${ENABLE_SCENARIOS:-true}
   MIN_PREDICTION_IMPACT_THRESHOLD: ${MIN_PREDICTION_IMPACT_THRESHOLD:-0.4}
+  MAX_NEWS_AGE_DAYS: ${MAX_NEWS_AGE_DAYS:-7}
   PIPELINE_INTERVAL_MINUTES: ${PIPELINE_INTERVAL_MINUTES:-5}
 
 x-provider-keys: &provider-keys
@@ -48,6 +51,9 @@ x-app-common: &app-common
   restart: unless-stopped
   security_opt:
     - no-new-privileges:true
+  # Unprivileged processes on high ports need no Linux capabilities.
+  cap_drop:
+    - ALL
 
 services:
   postgres:
@@ -56,6 +62,8 @@ services:
       dockerfile: scripts/docker/Dockerfile.services
       target: postgres
     container_name: trademeup_postgres
+    security_opt:
+      - no-new-privileges:true
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-trademeup_user}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
@@ -85,6 +93,8 @@ services:
       dockerfile: scripts/docker/Dockerfile.services
       target: redis
     container_name: trademeup_redis
+    security_opt:
+      - no-new-privileges:true
     # Cache only: bounded memory, evict the coldest keys rather than erroring,
     # and no persistence to restore - a cold cache just refills itself.
     command: >

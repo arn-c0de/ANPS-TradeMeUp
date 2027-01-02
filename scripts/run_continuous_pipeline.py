@@ -46,15 +46,18 @@ from src.agents.prediction_agent import PredictionAgent
 from src.agents.regime_detection_agent import RegimeDetectionAgent
 from src.agents.scenario_generation_agent import ScenarioGenerationAgent
 from src.agents.signal_decay_agent import SignalDecayAgent
-from src.agents.surprise_quantification_agent import SurpriseQuantificationAgent
+from src.agents.surprise_quantification_agent import SurpriseQuantificationAgent, surprise_pending
 from src.agents.trading_simulation_agent import TradingSimulationAgent
 from src.config.settings import settings
 from src.models.database import SessionLocal
 from src.models.processed_news import ProcessedNews
 from src.models.raw_news import RawNews
 from src.models.system_logs import SystemLog
+from src.services.entity_queries import predictable_entity_ids
 from src.services.llm_service import llm_service
+from src.services.news_records import is_recent
 from src.utils.activity_logger import activity_logger
+from src.utils.pipeline_control import is_pipeline_paused
 from src.utils.pipeline_lock import (
     PipelineLock,
     PipelineLockLostError,
@@ -71,7 +74,7 @@ logger = logging.getLogger(__name__)
 INITIAL_BATCH_SIZES = {
     'quality': 50,
     'content': 30,
-    'entity': 20,
+    'entity': 30,        # Same as content, so that no backlog builds up between them
     'surprise': 30,
     'impact': 30,
     'decay': 50,
@@ -87,7 +90,7 @@ INITIAL_BATCH_SIZES = {
 MAX_BATCH_SIZES = {
     'quality': 100,
     'content': 50,
-    'entity': 30,
+    'entity': 50,
     'surprise': 50,
     'impact': 50,
     'decay': 100,
@@ -108,7 +111,6 @@ MIN_BATCH_SIZE = 5
 # Selection criteria of the agents, mirrored by the pending-work count. Rows an
 # agent never picks up must not count as a backlog.
 MIN_QUALITY_FOR_CONTENT = 0.6
-SURPRISE_EVENT_TYPES = ('earnings', 'guidance')
 PREDICTION_LOOKBACK_DAYS = 7
 PREDICTION_HORIZONS = ('1d', '5d', '20d')
 
@@ -116,8 +118,14 @@ FEED_FETCH_METHOD = 'fetch_all_rss_feeds'
 
 RESOLVE_INTERVAL_SECONDS = 3600
 
+# Correlations rest on daily closes, which change once a day.
+CORRELATION_INTERVAL_SECONDS = 3600
+
 # Brief pause between iterations while a backlog is still being worked off.
 BACKLOG_PAUSE_SECONDS = 2
+
+# How often a paused worker checks whether it was resumed.
+PAUSE_CHECK_SECONDS = 5
 
 # An iteration slower than this shrinks batches; faster than SPEEDUP_SECONDS
 # (with no recent errors) grows them.
@@ -143,6 +151,7 @@ class PipelinePhase:
     setting: str | None = None                  # settings flag gating this phase
     handler: str | None = None                  # ContinuousPipeline method instead of an agent
     optional: bool = False                      # failure warns instead of aborting
+    min_interval: int = 0                       # seconds between two successful runs
 
 
 # Ordered pipeline. `process_batch` is what actually writes records; a phase
@@ -161,7 +170,7 @@ PHASES: tuple[PipelinePhase, ...] = (
     # pipeline, so both counts stayed at zero forever.
     PipelinePhase(8, 'Signal Decay Modeling', SignalDecayAgent, batch_key='decay'),
     PipelinePhase(9, 'Correlation Analysis', CorrelationAnalysisAgent,
-                  batch_key='correlation'),
+                  batch_key='correlation', min_interval=CORRELATION_INTERVAL_SECONDS),
     PipelinePhase(10, 'Predictions', PredictionAgent, batch_key='prediction'),
     PipelinePhase(10.5, 'Auto-Processing Predictions',
                   handler='_auto_process_predictions', optional=True),
@@ -191,6 +200,10 @@ except Exception:
     pass
 
 
+class PhasesFailedError(RuntimeError):
+    """Some phases of an iteration failed; the others were completed."""
+
+
 class ContinuousPipeline:
     """Continuously running pipeline for production mode with performance optimization"""
 
@@ -206,6 +219,7 @@ class ContinuousPipeline:
         self.max_memory_mb = max_memory_mb
         self.running = False
         self._stop_requested = False
+        self._paused = False
         self._last_pending: dict[str, int] = {}
         self._last_fetch: float | None = None  # monotonic time of the last feed fetch
         self._last_resolve: float | None = None  # the same for horizon outcomes
@@ -213,6 +227,8 @@ class ContinuousPipeline:
         self.started_at_utc: datetime | None = None
 
         # Performance metrics
+        self._last_run: dict[str, float] = {}  # monotonic time, for phases with a min_interval
+        self._phase_seconds: dict[str, float] = {}  # of the current iteration
         self.iteration_times = deque(maxlen=20)  # Last 20 iteration times
         self.error_count = 0
         self.consecutive_errors = 0
@@ -336,6 +352,20 @@ class ContinuousPipeline:
             activity_logger.log_activity("Continuous Pipeline stop request acknowledged", "INFO")
             raise KeyboardInterrupt
 
+    def _is_paused(self) -> bool:
+        """Whether the GUI paused the pipeline. Keeps the last known state if the check fails."""
+        try:
+            paused = is_pipeline_paused()
+        except Exception as exc:
+            logger.warning("Could not read the pause state (%s)", type(exc).__name__)
+            return self._paused
+        if paused != self._paused:
+            self._paused = paused
+            activity_logger.log_activity(
+                f"Continuous Pipeline {'PAUSED' if paused else 'RESUMED'}", "INFO"
+            )
+        return paused
+
     def _sleep_with_stop_check(self, seconds: int):
         """Sleep in short chunks so stop requests are handled quickly."""
         remaining = max(0, int(seconds))
@@ -371,6 +401,9 @@ class ContinuousPipeline:
             try:
                 self._check_for_external_stop()
                 verify_pipeline_lock(singleton)
+                if self._is_paused():
+                    self._sleep_with_stop_check(PAUSE_CHECK_SECONDS)
+                    continue
                 with try_pipeline_lock(PipelineLock.WORK) as work:
                     if work is not None:
                         iteration += 1
@@ -421,6 +454,7 @@ class ContinuousPipeline:
                 # rather than inferred from the provider's monthly bill.
                 tokens_before = llm_service.get_usage()
 
+                self._phase_seconds = {}
                 self._run_pipeline_iteration(singleton, work)
                 self._check_for_external_stop()
 
@@ -437,21 +471,22 @@ class ContinuousPipeline:
                 tokens_after = llm_service.get_usage()
                 iteration_tokens = {
                     key: tokens_after[key] - tokens_before[key]
-                    for key in ('prompt_tokens', 'completion_tokens', 'total_tokens', 'calls')
+                    for key in ('prompt_tokens', 'cached_tokens', 'completion_tokens', 'total_tokens', 'calls')
                 }
 
                 logger.info(f"Iteration #{iteration} completed in {duration:.1f}s (avg: {self._get_avg_iteration_time():.1f}s)")
                 logger.info(f"Memory delta: {memory_delta:+.1f}MB (now: {memory_after:.1f}MB)")
                 logger.info(
-                    "LLM tokens this iteration: %d prompt + %d completion = %d over %d calls "
+                    "LLM tokens this iteration: %d prompt (%d from cache) + %d completion = %d over %d calls "
                     "(process total: %d)",
                     iteration_tokens['prompt_tokens'],
+                    iteration_tokens['cached_tokens'],
                     iteration_tokens['completion_tokens'],
                     iteration_tokens['total_tokens'],
                     iteration_tokens['calls'],
                     tokens_after['total_tokens'],
                 )
-                activity_logger.log_activity(f"Iteration #{iteration} completed in {duration:.1f}s", "SUCCESS")
+                activity_logger.log_activity(f"Iteration #{iteration} completed in {duration:.1f}s{self._slowest_phases()}{self._token_summary(iteration_tokens)}", "SUCCESS")
 
                 # Adjust batch sizes based on performance
                 self._adjust_batch_sizes(duration)
@@ -459,6 +494,20 @@ class ContinuousPipeline:
                 return self._count_pending_work()
             finally:
                 self.db = None
+
+    def _slowest_phases(self) -> str:
+        """The phases worth optimizing, e.g. ' (Content Analysis 26s, Entity Mapping 14s)'."""
+        slowest = sorted(self._phase_seconds.items(), key=lambda item: -item[1])[:4]
+        named = ", ".join(f"{name} {seconds:.0f}s" for name, seconds in slowest if seconds >= 1)
+        return f" ({named})" if named else ""
+
+    @staticmethod
+    def _token_summary(tokens: dict[str, int]) -> str:
+        """Token use for the activity log, e.g. ', 9,000 tokens in 10 calls (5,000 cached)'."""
+        if not tokens['calls']:
+            return ""
+        return (f", {tokens['total_tokens']:,} tokens in {tokens['calls']} calls "
+                f"({tokens['cached_tokens']:,} cached)")
 
     def _backlog_is_shrinking(self, pending: dict[str, int]) -> bool:
         """Whether another iteration right away is likely to get work done.
@@ -502,7 +551,8 @@ class ContinuousPipeline:
                 unanalyzed = db.scalar(select(func.count()).select_from(select(RawNews).where(
                     RawNews.quality_score.any(
                         DataQualityScore.quality_score >= MIN_QUALITY_FOR_CONTENT
-                    )
+                    ),
+                    is_recent(),
                 ).outerjoin(
                     ProcessedNews, RawNews.news_id == ProcessedNews.news_id
                 ).where(ProcessedNews.news_id.is_(None)).subquery()))
@@ -514,12 +564,14 @@ class ContinuousPipeline:
                 high_impact = db.scalar(select(func.count()).select_from(ImpactScore).where(
                     ImpactScore.impact_score >= settings.min_prediction_impact_threshold,
                     ImpactScore.created_at >= cutoff,
+                    ImpactScore.entity_id.in_(predictable_entity_ids()),
                 ))
                 # Predictions carry the impact score's time as `timestamp`;
                 # ensembles are derived and answer no impact score.
                 existing_predictions = db.scalar(select(func.count()).select_from(Prediction).where(
                     Prediction.timestamp >= cutoff,
                     Prediction.model_version != ENSEMBLE_MODEL_VERSION,
+                    Prediction.entity_id.in_(predictable_entity_ids()),
                 ))
                 unpredicted = max(
                     0, high_impact * len(PREDICTION_HORIZONS) - existing_predictions
@@ -530,7 +582,7 @@ class ContinuousPipeline:
                     'analyzed': unanalyzed,
                     'mapped': missing_for(db, NewsEntityMapping, entity_attempts_left()),
                     'surprised': missing_for(
-                        db, SurpriseScore, ProcessedNews.event_type.in_(SURPRISE_EVENT_TYPES)
+                        db, SurpriseScore, surprise_pending()
                     ),
                     'scored': missing_for(
                         db, ImpactScore, ProcessedNews.news_id.in_(select(NewsEntityMapping.news_id))
@@ -585,8 +637,9 @@ class ContinuousPipeline:
 
         from src.services.horizon_outcomes import resolve_horizon_outcomes
 
-        self._last_resolve = started
         stats = resolve_horizon_outcomes(self.db)
+        # Only a run that finished counts; a failed one is tried again next time
+        self._last_resolve = started
         if stats['resolved'] or stats['errors']:
             logger.info(f"Horizon outcomes: {stats}")
         return stats
@@ -603,6 +656,10 @@ class ContinuousPipeline:
         is_fetch = phase.method == FEED_FETCH_METHOD
         if is_fetch and not self._feeds_are_due():
             logger.debug("Feeds were fetched less than %ss ago, skipping", self.check_interval)
+            return None
+
+        last_run = self._last_run.get(phase.name)
+        if last_run is not None and time.monotonic() - last_run < phase.min_interval:
             return None
 
         self._check_for_external_stop()
@@ -625,7 +682,10 @@ class ContinuousPipeline:
             # An optional phase must not take the whole iteration down.
             logger.warning(f"Phase {phase.number} ({phase.name}) failed: {e}")
             return None
+        finally:
+            self._phase_seconds[phase.name] = time.monotonic() - started
 
+        self._last_run[phase.name] = started
         if is_fetch:
             self._last_fetch = started
 
@@ -640,21 +700,42 @@ class ContinuousPipeline:
         Returns:
             Number of new articles ingested
 
+        Raises:
+            PhasesFailedError: After the last phase, if any of them failed
+
         NOTE: Agents now create their own scoped sessions for isolation.
         No shared session is passed to agents.
         """
         try:
             new_articles = 0
+            failed = []
 
             for phase in PHASES:
                 verify_pipeline_lock(singleton)
                 verify_pipeline_lock(work)
-                result = self._run_phase(phase)
+                # Ending the iteration releases the work lock, so manual runs are
+                # possible during a pause. Unprocessed articles stay pending.
+                if self._is_paused():
+                    break
+                # Every phase has a backlog of its own, so a failure in one must
+                # not keep the others from working theirs off. A lost database
+                # still ends the iteration, in the lock check above.
+                try:
+                    result = self._run_phase(phase)
+                except Exception as e:
+                    logger.error(f"Phase {phase.number:g} ({phase.name}) failed: {e}", exc_info=True)
+                    failed.append(f"{phase.name}: {str(e).partition(chr(10))[0]}")
+                    if self.db is not None:
+                        self.db.rollback()
+                    continue
 
                 # Ingestion reports {feed: count}; the caller wants the total.
                 if phase.method == FEED_FETCH_METHOD and result:
                     new_articles = sum(result.values())
 
+            # Reported at the end, so that the caller still backs off
+            if failed:
+                raise PhasesFailedError("; ".join(failed))
             return new_articles
 
         except Exception as e:
@@ -686,8 +767,9 @@ class ContinuousPipeline:
 
         total_usage = llm_service.get_usage()
         logger.info(
-            "  - LLM Tokens: %d prompt + %d completion = %d over %d calls",
+            "  - LLM Tokens: %d prompt (%d from cache) + %d completion = %d over %d calls",
             total_usage['prompt_tokens'],
+            total_usage['cached_tokens'],
             total_usage['completion_tokens'],
             total_usage['total_tokens'],
             total_usage['calls'],

@@ -8,7 +8,10 @@ from sqlalchemy.orm import Session, joinedload
 from src.config.settings import settings
 from src.models.analysis import FactVerification, ImpactScore
 from src.models.processed_news import ProcessedNews
-from src.services.llm_service import llm_service, map_llm_calls
+from src.services.entity_queries import predictable_entity_ids
+from src.services.llm_service import is_provider_failure, llm_service, map_llm_calls
+from src.services.news_records import lock_unchanged
+from src.utils.json_helpers import bounded_number, ensure_list, plain_text
 
 logger = logging.getLogger(__name__)
 
@@ -16,11 +19,12 @@ logger = logging.getLogger(__name__)
 def worth_verifying():
     """SQL criterion: the article matters enough to have its facts checked.
 
-    Uses the threshold that decides whether an article leads to predictions.
+    Uses the conditions that decide whether an article leads to predictions.
     All other articles cost an LLM call whose result nobody acts on.
     """
     return ProcessedNews.news_id.in_(select(ImpactScore.news_id).where(
-        ImpactScore.impact_score >= settings.min_prediction_impact_threshold
+        ImpactScore.impact_score >= settings.min_prediction_impact_threshold,
+        ImpactScore.entity_id.in_(predictable_entity_ids()),
     ))
 
 
@@ -59,6 +63,28 @@ class FactVerificationAgent:
         if not isinstance(key_facts, list):
             return []
         return key_facts
+
+    def _claim_texts(self, article: ProcessedNews) -> list[str]:
+        """The claims sent to the model, in the order of their numbers."""
+        return [
+            str(claim.get('fact', '')) if isinstance(claim, dict) else str(claim)
+            for claim in self._claims_of(article)[:self.MAX_CLAIMS_PER_CALL]
+        ]
+
+    def _with_claim_text(self, article: ProcessedNews, verdicts: list) -> list:
+        """Replace the claim numbers of a reply with the claims themselves.
+
+        Having the model repeat every claim made up most of its answer.
+        """
+        texts = self._claim_texts(article)
+        resolved = []
+        for verdict in verdicts:
+            number = verdict.get('number') if isinstance(verdict, dict) else None
+            if isinstance(number, int) and 1 <= number <= len(texts):
+                details = {key: value for key, value in verdict.items() if key != 'number'}
+                verdict = {'claim': texts[number - 1], **details}
+            resolved.append(verdict)
+        return resolved
 
     def _verify_article_no_commit(self, db: Session, news_id: str) -> FactVerification:
         """
@@ -114,10 +140,14 @@ class FactVerificationAgent:
             result = self.llm.generate_json(prompt, temperature=0.1)
 
             # Extract verification results
-            claims_verified = result.get('claims_verified', [])
-            contradictions = result.get('contradictions', [])
-            credibility_score = result.get('overall_credibility', 0.75)
-            verification_notes = result.get('notes', '')
+            claims_verified = self._with_claim_text(
+                article, ensure_list(result.get('claims_verified'))
+            )
+            contradictions = ensure_list(result.get('contradictions'))
+            credibility_score = bounded_number(
+                result.get('overall_credibility'), 0.0, 1.0, 0.75
+            )
+            verification_notes = plain_text(result.get('notes')) or ''
 
             # Create verification record
             verification = FactVerification(
@@ -139,6 +169,9 @@ class FactVerificationAgent:
             return verification
 
         except Exception as e:
+            # Nothing was checked: left open, the article is verified later
+            if is_provider_failure(e):
+                raise
             logger.error(f"Error verifying article {news_id}: {e}")
             # Create fallback verification with default values
             verification = FactVerification(
@@ -174,10 +207,9 @@ class FactVerificationAgent:
 
     def _build_verification_prompt(self, article: ProcessedNews) -> str:
         """Build fact verification prompt."""
-        facts_text = "\n".join([
-            f"- {f.get('fact', '') if isinstance(f, dict) else str(f)}"
-            for f in self._claims_of(article)[:self.MAX_CLAIMS_PER_CALL]
-        ])
+        facts_text = "\n".join(
+            f"{number}. {claim}" for number, claim in enumerate(self._claim_texts(article), 1)
+        )
 
         # Get title from news relationship (correct name in model)
         article_title = 'N/A'
@@ -189,10 +221,10 @@ class FactVerificationAgent:
 {{
   "claims_verified": [
     {{
-      "claim": "<the claim>",
+      "number": <number of the claim>,
       "verdict": "<verified, unverifiable or false>",
       "confidence": <certainty of the verdict, 0.0-1.0>,
-      "reasoning": "<why, in at most 10 words>"
+      "reasoning": "<why, in at most 10 words; leave this field out if verified>"
     }}
   ],
   "contradictions": [
@@ -220,9 +252,8 @@ Key Facts Claimed:
 {facts_text}
 
 Event Type: {article.event_type}
-Sentiment: {article.sentiment}
 
-Respond ONLY with JSON."""
+Respond ONLY with JSON, on one line without indentation."""
 
         return prompt
 
@@ -276,8 +307,16 @@ Respond ONLY with JSON."""
                 stats['errors'] += 1
                 logger.error(f"Error verifying article {article.news_id}: {verification}")
                 continue
-
             verifications.append(verification)
+
+        with get_scoped_session() as db:
+            unchanged = lock_unchanged(db, [article.news for article in articles])
+            # Articles that changed meanwhile are verified again later
+            verifications = [v for v in verifications if str(v.news_id) in unchanged]
+            db.bulk_save_objects(verifications)
+
+        # Count what was stored
+        for verification in verifications:
             stats['processed'] += 1
 
             # Categorize by credibility
@@ -290,9 +329,6 @@ Respond ONLY with JSON."""
 
             if verification.contradictions_found:
                 stats['contradictions_found'] += 1
-
-        with get_scoped_session() as db:
-            db.bulk_save_objects(verifications)
 
         logger.info(f"Fact verification complete. Stats: {stats}")
         return stats

@@ -4,13 +4,14 @@ import dash
 from dash import Input, Output, State, callback_context
 from dash.exceptions import PreventUpdate
 
+from src.gui.tabs.charts.chart_options import CHART_TOGGLES, chart_timeframe, chart_type, is_shown
 from src.gui.utils.triggers import parse_component_id
 
 # The shared provider singleton, not a per-module instance.
 
 
 def register_panel_settings_callbacks(app):
-    """Panel settings modal, quad panel focus, market overview toggle, refresh bridge."""
+    """Panel settings modal, quad panel focus, refresh bridge."""
 
     @app.callback(
         [Output("panel-settings-modal", "is_open"),
@@ -46,19 +47,8 @@ def register_panel_settings_callbacks(app):
             tab = next((t for t in tabs if t['id'] == tab_id), None)
 
             if tab:
-                # Load current settings
-                timeframe = tab.get('timeframe', '1mo')
-                chart_type = tab.get('chart_type', 'candlestick')
-
-                options = []
-                if tab.get('show_volume', True):
-                    options.append('volume')
-                if tab.get('show_ma', False):
-                    options.append('ma')
-                # Stats is always shown for now
-                options.append('stats')
-
-                return True, tab_id, timeframe, chart_type, options
+                options = [name for name in CHART_TOGGLES if is_shown(tab, name)]
+                return True, tab_id, chart_timeframe(tab), chart_type(tab), options
 
         return dash.no_update, dash.no_update, dash.no_update, dash.no_update, dash.no_update
 
@@ -72,7 +62,7 @@ def register_panel_settings_callbacks(app):
          State("chart-tabs-store", "data")],
         prevent_initial_call=True
     )
-    def apply_panel_settings(n_clicks, tab_id, timeframe, chart_type, options, tabs_data):
+    def apply_panel_settings(n_clicks, tab_id, timeframe, kind, options, tabs_data):
         """Apply settings to the selected panel/tab."""
         if not n_clicks or not tab_id:
             return dash.no_update
@@ -83,9 +73,9 @@ def register_panel_settings_callbacks(app):
         for tab in tabs:
             if tab['id'] == tab_id:
                 tab['timeframe'] = timeframe
-                tab['chart_type'] = chart_type
-                tab['show_volume'] = 'volume' in (options or [])
-                tab['show_ma'] = 'ma' in (options or [])
+                tab['chart_type'] = kind
+                for name in CHART_TOGGLES:
+                    tab[f'show_{name}'] = name in (options or [])
                 break
 
         tabs_data['tabs'] = tabs
@@ -110,6 +100,8 @@ def register_panel_settings_callbacks(app):
             try:
                 trigger_dict = parse_component_id(trigger)
                 clicked_tab_id = trigger_dict['index']
+                if tabs_data.get('active_tab') == clicked_tab_id:
+                    return dash.no_update
 
                 # Update active tab
                 tabs_data['active_tab'] = clicked_tab_id
@@ -118,16 +110,6 @@ def register_panel_settings_callbacks(app):
                 return dash.no_update
 
         return dash.no_update
-
-    @app.callback(
-        Output("market-overview-collapse", "is_open"),
-        Input("toggle-market-overview", "n_clicks"),
-        State("market-overview-collapse", "is_open"),
-        prevent_initial_call=True
-    )
-    def toggle_market_overview(n_clicks, is_open):
-        """Toggle market overview section."""
-        return not is_open
 
     @app.callback(
         Output("refresh-all-panels", "n_clicks"),

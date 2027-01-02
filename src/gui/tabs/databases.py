@@ -40,10 +40,12 @@ from src.models.chart_overlays import ChartOverlay
 from src.models.data_quality import DataQualityScore
 from src.models.database import engine as _engine
 from src.models.entities import Entity, EntityRelationship, NewsEntityMapping
+from src.models.news_fingerprint import NewsFingerprint
 from src.models.predictions import BacktestResult, MarketData, Prediction, PredictionOutcome
 from src.models.processed_news import ProcessedNews
 from src.models.raw_news import RawNews
 from src.models.trading_simulation import TradingSimulation
+from src.services.news_records import delete_news, processing_state
 from src.utils.cache import cached_query
 
 logger = logging.getLogger(__name__)
@@ -67,7 +69,7 @@ _UUID_RE = re.compile(
 
 # FK-safe insertion order (parents before children)
 _TABLE_ORDER_EXPORT = [
-    "raw_news", "entities",
+    "raw_news", "news_fingerprints", "entities",
     "market_regimes", "backtest_results", "market_data", "chart_overlays",
     "processed_news", "data_quality_scores",
     "news_entity_mapping", "entity_relationships",
@@ -77,6 +79,7 @@ _TABLE_ORDER_EXPORT = [
 
 _MODEL_MAP = {
     "raw_news": RawNews,
+    "news_fingerprints": NewsFingerprint,
     "entities": Entity,
     "market_regimes": MarketRegime,
     "backtest_results": BacktestResult,
@@ -234,12 +237,14 @@ def _get_news_page(page: int) -> tuple[list, int]:
                 ).all()
             )
             news_ids = [str(r.news_id) for r in rows]
-            processed_set = set()
-            if news_ids:
-                processed = db.execute(select(ProcessedNews.news_id).where(
-                    ProcessedNews.news_id.in_(news_ids)
-                )).all()
-                processed_set = {str(p[0]) for p in processed}
+            states = {
+                str(news_id): state for news_id, state in db.execute(
+                    select(RawNews.news_id, processing_state())
+                    .outerjoin(ProcessedNews, ProcessedNews.news_id == RawNews.news_id)
+                    .outerjoin(DataQualityScore, DataQualityScore.news_id == RawNews.news_id)
+                    .where(RawNews.news_id.in_(news_ids))
+                )
+            }
             pred_counts = {}
             if news_ids:
                 for nid in news_ids:
@@ -255,7 +260,7 @@ def _get_news_page(page: int) -> tuple[list, int]:
                     "title": (r.title or "")[:80],
                     "source": r.source or "",
                     "published_at": r.published_at.strftime("%Y-%m-%d %H:%M") if r.published_at else "",
-                    "processed": nid in processed_set,
+                    "state": states.get(nid, "waiting"),
                     "predictions": pred_counts.get(nid, 0),
                 })
             return data, total
@@ -357,16 +362,9 @@ def _delete_news_cascade(news_id: str, also_delete_predictions: bool) -> tuple[i
                         "DELETE FROM predictions WHERE prediction_id = ANY(:ids)"
                     ), {"ids": pred_ids})
                     pred_count = len(pred_ids)
-            db.execute(text("DELETE FROM fact_verifications WHERE news_id = :id"), {"id": news_id})
-            db.execute(text("DELETE FROM surprise_scores WHERE news_id = :id"), {"id": news_id})
-            db.execute(text("DELETE FROM signal_decay_models WHERE news_id = :id"), {"id": news_id})
-            db.execute(text("DELETE FROM impact_scores WHERE news_id = :id"), {"id": news_id})
-            db.execute(text("DELETE FROM data_quality_scores WHERE news_id = :id"), {"id": news_id})
-            db.execute(text("DELETE FROM news_entity_mapping WHERE news_id = :id"), {"id": news_id})
-            db.execute(text("DELETE FROM processed_news WHERE news_id = :id"), {"id": news_id})
-            db.execute(text("DELETE FROM raw_news WHERE news_id = :id"), {"id": news_id})
+            deleted, _ = delete_news(db, RawNews.news_id == news_id)
             db.commit()
-        return 1, pred_count
+        return deleted, pred_count
     except Exception:
         return 0, 0
 
@@ -392,13 +390,15 @@ def _delete_prediction(pred_id: str) -> int:
 
 # ── export / import ───────────────────────────────────────────────────────────
 _DATE_COLS = {
-    "raw_news": "created_at", "processed_news": "processing_timestamp",
+    "raw_news": "created_at", "news_fingerprints": "first_seen_at",
+    "processed_news": "processing_timestamp",
     "predictions": "created_at", "prediction_outcomes": "created_at",
     "trading_simulations": "created_at", "impact_scores": "created_at",
     "surprise_scores": "created_at", "fact_verifications": "verified_at",
     "signal_decay_models": "created_at", "data_quality_scores": "created_at",
     "news_entity_mapping": "created_at", "entity_relationships": "created_at",
     "entities": "created_at", "market_regimes": "created_at",
+    "market_data": "timestamp",
     "backtest_results": "created_at", "chart_overlays": "created_at",
 }
 
@@ -660,6 +660,10 @@ def _execute_import(obj: dict, mode: str,
             return {"results": {}, "errors": ["Replace mode requires the full date range."]}
         try:
             with Session(_engine) as db, db.begin():
+                if "raw_news" in data and "news_fingerprints" not in data:
+                    # Exported before fingerprints existed: the current ones
+                    # would block articles that the restored data lacks
+                    db.execute(delete(NewsFingerprint))
                 for table in reversed(tables):
                     db.execute(delete(_MODEL_MAP[table]))
                 for table in tables:
@@ -720,8 +724,8 @@ def _news_cells(r: dict) -> list[html.Td]:
         html.Td(r["title"] + ("…" if len(r["title"]) == 80 else ""), className="small"),
         html.Td(r["source"], className="small"),
         html.Td(r["published_at"], className="small text-muted"),
-        html.Td(icon("check") if r["processed"] else "–",
-                className="text-success" if r["processed"] else "text-muted"),
+        html.Td(r["state"].capitalize(),
+                className="small " + ("text-success" if r["state"] == "analyzed" else "text-muted")),
         html.Td(str(r["predictions"]),
                 className="text-warning" if r["predictions"] else "text-muted"),
     ]
@@ -731,7 +735,7 @@ def _news_delete_body(news_id: str) -> html.Div:
     return html.Div([
         html.P(f"Article ID: {news_id[:18]}…", className="text-muted small"),
         html.P("This will permanently delete the article and all directly related records "
-               "(processed data, entity mappings, impact scores, etc.).",
+               "(processed data, entity mappings, impact scores, etc.). It is not fetched again.",
                className="small"),
     ])
 
@@ -1062,7 +1066,7 @@ def register_callbacks(app) -> None:
         app, "news",
         fetch_page=_get_news_page,
         page_size=PAGE_SIZE,
-        headers=["Title", "Source", "Published", "Processed", "Predictions"],
+        headers=["Title", "Source", "Published", "Status", "Predictions"],
         row_cells=_news_cells,
         id_field="news_id",
         empty_text="No news articles found.",

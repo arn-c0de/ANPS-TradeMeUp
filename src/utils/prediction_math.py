@@ -22,6 +22,10 @@ DECIMAL_FORMAT_LIMIT = 0.50
 # impossible to get right.
 FLAT_RETURN_TOLERANCE_PCT = 1.0
 
+# Quantiles of the standard normal distribution
+Z_P75 = 0.674
+Z_P95 = 1.645
+
 
 def get_predicted_direction(prediction, default: str = "flat") -> str:
     """Return the most likely direction ('up' / 'down' / 'flat').
@@ -80,7 +84,36 @@ def direction_was_correct(prediction, actual_return_pct: float | None) -> bool:
         return actual_return_pct > 0
     if predicted == "down":
         return actual_return_pct < 0
-    return abs(actual_return_pct) < FLAT_RETURN_TOLERANCE_PCT
+    # Inclusive, as in get_actual_direction: exactly 1% is still flat
+    return abs(actual_return_pct) <= FLAT_RETURN_TOLERANCE_PCT
+
+
+def normal_return_distribution(mean: float, sigma: float, is_percentage: bool) -> dict:
+    """Payload of ``Prediction.expected_return`` for a normal distribution.
+
+    The unit is stated explicitly; readers otherwise have to infer it from the
+    magnitude.
+    """
+    return {
+        'mean': float(mean),
+        'median': float(mean),
+        'p05': float(mean - Z_P95 * sigma),
+        'p25': float(mean - Z_P75 * sigma),
+        'p75': float(mean + Z_P75 * sigma),
+        'p95': float(mean + Z_P95 * sigma),
+        'sigma': float(sigma),
+        'is_percentage': is_percentage,
+    }
+
+
+def get_return_sigma_pct(prediction) -> float | None:
+    """Standard deviation implied by the stored p05-p95 interval, in percent."""
+    expected_return = ensure_dict(getattr(prediction, "expected_return", None), {})
+    low, high = expected_return.get("p05"), expected_return.get("p95")
+    if not all(isinstance(bound, (int, float)) for bound in (low, high)):
+        return None
+    scale = 1.0 if expected_return.get("is_percentage") else 100.0
+    return abs(high - low) * scale / (2 * Z_P95)
 
 
 def is_within_return_interval(prediction, actual_return_pct: float) -> bool | None:

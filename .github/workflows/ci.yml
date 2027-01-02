@@ -25,13 +25,32 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: "pip"
+
+      - name: Cache downloaded packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/uv
+          key: uv-${{ runner.os }}-${{ hashFiles('requirements.txt') }}
+          restore-keys: uv-${{ runner.os }}-
 
       - name: Install dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install "pytest>=8.1.0" "ruff==0.16.9"
+          pip install "uv==0.14.0"
+          uv pip install --system --torch-backend cpu -r requirements.txt "ruff==0.16.9" pip-audit
+
+      - name: Check the Docker lockfile
+        run: |
+          uv pip compile requirements-docker.txt --universal --python-version 3.11.15 \
+            --generate-hashes --no-header -q \
+            --no-emit-package nvidia-nccl-cu12 -o requirements-docker.lock
+          git diff --exit-code requirements-docker.lock
+
+      - name: Audit dependencies
+        run: |
+          pip-audit --require-hashes --disable-pip -r requirements-docker.lock
+          # Audit PyPI versions: pip-audit skips the "+cpu" build of torch.
+          uv pip compile requirements.txt --python-version 3.11.15 --no-header -q -o /tmp/requirements-all.txt
+          pip-audit --no-deps --disable-pip -r /tmp/requirements-all.txt
 
       - name: Lint
         run: |

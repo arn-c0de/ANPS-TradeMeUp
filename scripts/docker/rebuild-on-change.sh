@@ -94,7 +94,7 @@ classify_services() {
         targets[worker]=1
         has_relevant=1
         ;;
-      Dockerfile|docker-compose.yml|docker-compose.yaml|compose.yml|compose.yaml|requirements.txt|requirements-docker.txt|pyproject.toml|alembic.ini|.env|.env.local|.env.example|migrations/*|migrations/**/*|scripts/docker/*|scripts/setup/*|scripts/db/*|src/*)
+      Dockerfile|.dockerignore|docker-compose.yml|docker-compose.yaml|compose.yml|compose.yaml|requirements.txt|requirements-docker.txt|requirements-docker.lock|pyproject.toml|alembic.ini|.env|.env.local|.env.example|migrations/*|migrations/**/*|scripts/docker/*|scripts/setup/*|scripts/db/*|src/*)
         targets[api]=1
         targets[gui]=1
         targets[worker]=1
@@ -156,6 +156,8 @@ run_rebuild() {
     return
   fi
 
+  # The Dockerfile needs BuildKit, which v1 does not use by default.
+  export DOCKER_BUILDKIT=1 COMPOSE_DOCKER_CLI_BUILD=1
   local build_cmd=(docker-compose build "${services[@]}")
   local rm_cmd=(docker-compose rm -f -s "${services[@]}")
   local up_cmd=(docker-compose up -d "${services[@]}")

@@ -31,6 +31,8 @@ def init_database():
             chart_overlays,
             data_quality,
             entities,
+            news_fingerprint,
+            portfolio,
             predictions,
             processed_news,
             raw_news,

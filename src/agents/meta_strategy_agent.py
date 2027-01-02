@@ -1,5 +1,6 @@
 """Agent 7: Meta-Strategy Agent - Ensemble predictions from multiple models."""
 import logging
+import math
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 
@@ -9,7 +10,12 @@ from src.models.database import SessionLocal
 from src.models.predictions import Prediction, PredictionOutcome
 from src.services.entity_queries import most_mentioned_companies
 from src.services.outcome_queries import predictions_with_outcomes
-from src.utils.prediction_math import direction_was_correct
+from src.utils.json_helpers import ensure_dict
+from src.utils.prediction_math import (
+    direction_was_correct,
+    get_return_sigma_pct,
+    normal_return_distribution,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +26,10 @@ DEFAULT_MODEL_WEIGHTS = {'xgboost_baseline': 1.0}
 ENSEMBLE_LOOKBACK_HOURS = 24
 
 ENSEMBLE_MODEL_VERSION = 'meta_ensemble'
+
+# An ensemble of one is a copy, which counts the same call twice in the simulation
+# and in every statistic.
+MIN_ENSEMBLE_INPUTS = 2
 
 
 class MetaStrategyAgent:
@@ -104,8 +114,13 @@ class MetaStrategyAgent:
     @staticmethod
     def _aggregate(
         model_predictions: list[Prediction], weights: dict[str, float]
-    ) -> tuple[float, float, dict[str, float]]:
-        """Combine per-model predictions into (return, confidence, direction probabilities)."""
+    ) -> tuple[dict, float, dict[str, float]]:
+        """Combine predictions into (return distribution in %, confidence, direction probabilities).
+
+        Probabilities are averaged, not counted as votes: a single 45% "up" call
+        used to become a 100% one. The variance is that of the mixture, so the
+        interval widens when the inputs disagree.
+        """
         # A model with no measured history still gets a say, at the weight it
         # would have if every prediction here were equally trusted.
         fallback_weight = 1.0 / len(model_predictions)
@@ -124,25 +139,32 @@ class MetaStrategyAgent:
 
         ensemble_return = 0.0
         ensemble_confidence = 0.0
-        direction_votes = {'up': 0.0, 'down': 0.0, 'flat': 0.0}
+        second_moment = 0.0
+        probabilities = {'up': 0.0, 'down': 0.0, 'flat': 0.0}
 
         for pred, weight in zip(model_predictions, normalized, strict=True):
             ensemble_return += pred.predicted_return * weight
             ensemble_confidence += pred.confidence * weight
 
+            sigma = get_return_sigma_pct(pred) or 0.0
+            second_moment += (sigma ** 2 + pred.predicted_return ** 2) * weight
+
             # Unknown directions are ignored rather than raising: the stored
             # probabilities are free-form JSON and may carry other keys.
-            if pred.predicted_direction in direction_votes:
-                direction_votes[pred.predicted_direction] += weight
+            stored = ensure_dict(pred.direction_probabilities, {})
+            for direction in probabilities:
+                probabilities[direction] += (stored.get(direction) or 0.0) * weight
 
-        total_votes = sum(direction_votes.values())
-        if total_votes > 0:
-            probabilities = {d: v / total_votes for d, v in direction_votes.items()}
+        total = sum(probabilities.values())
+        if total > 0:
+            probabilities = {d: p / total for d, p in probabilities.items()}
         else:
             # No usable direction anywhere - say so instead of dividing by zero.
             probabilities = {'up': 1 / 3, 'down': 1 / 3, 'flat': 1 / 3}
 
-        return ensemble_return, ensemble_confidence, probabilities
+        sigma = math.sqrt(max(0.0, second_moment - ensemble_return ** 2))
+        distribution = normal_return_distribution(ensemble_return, sigma, is_percentage=True)
+        return distribution, ensemble_confidence, probabilities
 
     def create_ensemble_prediction(
         self,
@@ -161,7 +183,7 @@ class MetaStrategyAgent:
                 re-scans the full lookback window every single time.
 
         Returns:
-            Ensemble prediction
+            Ensemble prediction, or None if there is nothing new to combine
         """
         if weights is None:
             weights = self.calculate_model_weights()
@@ -177,8 +199,8 @@ class MetaStrategyAgent:
                     Prediction.model_version != ENSEMBLE_MODEL_VERSION,
                 )).all()
 
-                if not model_predictions:
-                    logger.warning(f"No predictions found for {entity_id}")
+                if len(model_predictions) < MIN_ENSEMBLE_INPUTS:
+                    logger.debug(f"Too few predictions to combine for {entity_id} ({horizon})")
                     return None
 
                 # The pipeline runs every few minutes over a 24h window. Only
@@ -193,31 +215,18 @@ class MetaStrategyAgent:
                     logger.debug(f"Ensemble for {entity_id} ({horizon}) is up to date")
                     return None
 
-                ensemble_return, ensemble_confidence, probabilities = self._aggregate(
+                expected_return, ensemble_confidence, probabilities = self._aggregate(
                     model_predictions, weights
                 )
 
                 now = datetime.now(UTC)
-                # Magnitude only: scaling the signed return put p25 above p75
-                # for every negative ensemble.
-                spread = abs(ensemble_return)
                 ensemble = Prediction(
                     entity_id=entity_id,
                     horizon=horizon,
                     timestamp=now,
                     model_version=ENSEMBLE_MODEL_VERSION,
                     direction_probabilities=probabilities,
-                    expected_return={
-                        'mean': ensemble_return,
-                        'median': ensemble_return,
-                        'p05': ensemble_return - spread * 0.5,
-                        'p25': ensemble_return - spread * 0.2,
-                        'p75': ensemble_return + spread * 0.2,
-                        'p95': ensemble_return + spread * 0.5,
-                        # predicted_return is already a percentage, so record
-                        # that rather than leaving it to the format heuristic.
-                        'is_percentage': True,
-                    },
+                    expected_return=expected_return,
                     confidence=ensemble_confidence,
                     model_contributions={'model_weights': weights},
                     created_at=now
@@ -230,7 +239,7 @@ class MetaStrategyAgent:
 
             logger.info(
                 f"Created ensemble prediction for {entity_id}: "
-                f"{max(probabilities, key=probabilities.get)} ({ensemble_return:.4f})"
+                f"{max(probabilities, key=probabilities.get)} ({expected_return['mean']:.4f}%)"
             )
             return ensemble
         except Exception as e:

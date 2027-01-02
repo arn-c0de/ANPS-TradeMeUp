@@ -1,5 +1,6 @@
 """Feature engineering for prediction models."""
 import logging
+import math
 from datetime import datetime
 
 import pandas as pd
@@ -7,8 +8,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from src.models.analysis import ImpactScore, MarketRegime, SurpriseScore
+from src.models.entities import NewsEntityMapping
 from src.models.processed_news import ProcessedNews
-from src.services.horizon_outcomes import forward_return, normalize_daily_bars
+from src.services.entity_queries import predictable_entity_ids
+from src.services.horizon_outcomes import completed_bars, forward_return, normalize_daily_bars
 from src.services.market_data import market_data
 from src.utils.prediction_math import FLAT_RETURN_TOLERANCE_PCT
 
@@ -22,8 +25,15 @@ class FeatureEngineer:
     # below which the training script calls a model unreliable.
     MAX_TRAINING_SAMPLES = 1000
 
-    # History window fetched per ticker when labelling training samples.
-    TRAINING_HISTORY_PERIOD = "1y"
+    # History window fetched per ticker, for price features and training labels.
+    PRICE_HISTORY_PERIOD = "1y"
+
+    # Decay of the volatility estimate. Of several windows and decays, this one
+    # described the returns of 26 stocks and ETFs over two years best.
+    VOLATILITY_DECAY = 0.97
+
+    # Price features need this many returns to mean anything.
+    MIN_RETURNS_FOR_PRICE_FEATURES = 20
 
     def __init__(self, db: Session):
         """
@@ -33,6 +43,8 @@ class FeatureEngineer:
             db: Database session
         """
         self.db = db
+        # One price history per ticker, for as long as this instance lives
+        self._price_history: dict[str, pd.DataFrame | None] = {}
 
     def extract_features_for_prediction(
         self,
@@ -94,6 +106,11 @@ class FeatureEngineer:
                 features['sentiment_overall'] = 0.0
                 features['sentiment_confidence'] = 0.5
 
+            # One article can be good news for one company and bad for another
+            entity_sentiment = ((impact.impact_breakdown or {}) if impact else {}).get('entity_sentiment')
+            if entity_sentiment is not None:
+                features['sentiment_overall'] = entity_sentiment
+
             # Event type (one-hot encoding)
             if processed:
                 event_type = processed.event_type or 'other'
@@ -108,8 +125,13 @@ class FeatureEngineer:
                 features['event_macro'] = 0
 
             # 3. Surprise features
-            surprise = self.db.scalar(select(SurpriseScore).where(
-                SurpriseScore.news_id == news_id
+            # It belongs to the company that reported, not to others in the article
+            surprise = self.db.scalar(select(SurpriseScore).join(
+                NewsEntityMapping, NewsEntityMapping.news_id == SurpriseScore.news_id
+            ).where(
+                SurpriseScore.news_id == news_id,
+                NewsEntityMapping.entity_id == entity_id,
+                NewsEntityMapping.exposure_type == 'direct',
             ).limit(1))
 
             if surprise and surprise.surprise_normalized is not None:
@@ -143,8 +165,10 @@ class FeatureEngineer:
                 features['regime_risk_off'] = 0
                 features['vix_level'] = 20.0
 
-            # 5. Technical features (if market data available)
-            # For MVP, use simple heuristics
+            # 5. Price features
+            features.update(self._price_features(entity_id, as_of_date))
+
+            # 6. Time features
             features['hour_of_day'] = as_of_date.hour
             features['day_of_week'] = as_of_date.weekday()
 
@@ -154,6 +178,35 @@ class FeatureEngineer:
             logger.error(f"Error extracting features: {e}")
             # Return default features
             return self._get_default_features()
+
+    def _price_features(self, ticker: str, as_of: datetime) -> dict:
+        """Volatility and momentum from the sessions completed before ``as_of``.
+
+        ``daily_volatility`` is a decimal fraction. Momentum is measured in
+        standard deviations, so that a bond fund and a chip maker are comparable.
+        All values are 0.0 when the history is missing or too short.
+        """
+        features = {'daily_volatility': 0.0, 'momentum_5d': 0.0, 'momentum_20d': 0.0}
+        bars = self._get_price_history(ticker, self._price_history)
+        if bars is None:
+            return features
+
+        closes = completed_bars(bars, as_of)['Close']
+        closes = closes[closes > 0]
+        returns = closes.pct_change().dropna()
+        if len(returns) < self.MIN_RETURNS_FOR_PRICE_FEATURES:
+            return features
+
+        variance = (returns ** 2).ewm(alpha=1 - self.VOLATILITY_DECAY).mean().iloc[-1]
+        volatility = math.sqrt(variance)
+        if volatility <= 0:
+            return features
+
+        features['daily_volatility'] = volatility
+        for sessions in (5, 20):
+            move = closes.iloc[-1] / closes.iloc[-1 - sessions] - 1
+            features[f'momentum_{sessions}d'] = float(move / (volatility * math.sqrt(sessions)))
+        return features
 
     def _get_default_features(self) -> dict:
         """Get default feature values."""
@@ -178,6 +231,9 @@ class FeatureEngineer:
             'regime_trend_bear': 0,
             'regime_risk_off': 0,
             'vix_level': 20.0,
+            'daily_volatility': 0.0,
+            'momentum_5d': 0.0,
+            'momentum_20d': 0.0,
             'hour_of_day': 12,
             'day_of_week': 2
         }
@@ -207,14 +263,11 @@ class FeatureEngineer:
         # Get all impact scores in date range
         impact_scores = self.db.scalars(select(ImpactScore).where(
             ImpactScore.created_at >= start_date,
-            ImpactScore.created_at <= end_date
+            ImpactScore.created_at <= end_date,
+            ImpactScore.entity_id.in_(predictable_entity_ids())
         ).order_by(ImpactScore.created_at.desc())).all()
 
         logger.info(f"Found {len(impact_scores)} impact scores to process")
-
-        # One price history per ticker for the whole build, rather than one
-        # lookup per sample.
-        price_history: dict[str, pd.DataFrame | None] = {}
 
         # Newest first. Impacts whose horizon is still open have no label and must
         # not use up the limit.
@@ -233,7 +286,7 @@ class FeatureEngineer:
                     ticker=impact.entity_id,
                     as_of_date=impact.created_at,
                     horizon_days=horizon_days,
-                    price_history=price_history,
+                    price_history=self._price_history,
                 )
                 if target_return is None:
                     skipped_no_label += 1
@@ -297,7 +350,7 @@ class FeatureEngineer:
         frame = None
         try:
             frame = normalize_daily_bars(market_data.get_historical_data(
-                ticker, period=self.TRAINING_HISTORY_PERIOD, interval="1d"
+                ticker, period=self.PRICE_HISTORY_PERIOD, interval="1d"
             ))
         except Exception as e:
             logger.debug(f"No price history for {ticker}: {e}")
@@ -327,7 +380,8 @@ class FeatureEngineer:
         result = forward_return(bars, as_of_date, horizon_days)
         return result.fraction if result else None
 
-    def get_feature_names(self) -> list[str]:
+    @staticmethod
+    def get_feature_names() -> list[str]:
         """Get list of feature names for models."""
         return [
             'impact_score',
@@ -350,6 +404,9 @@ class FeatureEngineer:
             'regime_trend_bear',
             'regime_risk_off',
             'vix_level',
+            'daily_volatility',
+            'momentum_5d',
+            'momentum_20d',
             'hour_of_day',
             'day_of_week'
         ]

@@ -5,8 +5,91 @@ Charts Tab - Layout Definition
 import dash_bootstrap_components as dbc
 from dash import dcc, html
 
+from src.gui.tabs.charts.chart_options import CHART_TOGGLES, CHART_TYPES, TIMEFRAME_LABELS
 from src.gui.utils.icons import icon, icon_text
-from src.gui.utils.options import CHART_TIMEFRAME_OPTIONS, CHART_TYPE_OPTIONS
+from src.gui.utils.options import CHART_TIMEFRAME_OPTIONS
+
+CHART_TYPE_CHOICES = [{"label": label, "value": kind} for kind, (label, _, _) in CHART_TYPES.items()]
+
+
+def _setting_button(key, value, content, title):
+    """Toolbar button that changes the active chart."""
+    return dbc.Button(content, id={"type": "chart-setting", "key": key, "value": value}, color="secondary",
+                      outline=True, size="sm", title=title)
+
+
+SHORTCUTS = (
+    ("1 - 8", "Timeframe"), ("J / K", "Next / previous chart"), ("N", "New chart"), ("F", "Fullscreen"),
+    ("Left / Right", "Move in time"), ("+ / -", "Zoom"), ("0", "Back to the timeframe"),
+    ("M", "Measure: then drag from one point to another"), ("Esc", "Remove the measurement, leave fullscreen"),
+    ("Wheel", "Zoom; with Shift move in time"), ("Double-click", "Back to the timeframe"),
+    ("Shift + click", "Add a level at this price"), ("Drag a tab", "Change the order of the charts"),
+)
+
+
+def _shortcut_help():
+    rows = [html.Tr([html.Td(html.Kbd(keys)), html.Td(text)]) for keys, text in SHORTCUTS]
+    return dbc.Popover(
+        [dbc.PopoverHeader("Keys and mouse"), dbc.PopoverBody(html.Table(html.Tbody(rows), className="chart-shortcuts"))],
+        target="chart-help-btn", trigger="legacy", placement="bottom-end", className="chart-help",
+    )
+
+
+def _toolbar():
+    """Timeframe, chart type and indicators of the active chart."""
+    timeframes = [
+        _setting_button("timeframe", option["value"], TIMEFRAME_LABELS[option["value"]],
+                        f"{option['label']} (key {number})")
+        for number, option in enumerate(CHART_TIMEFRAME_OPTIONS, start=1)
+    ]
+    types = [
+        _setting_button("chart_type", kind, icon_text(icon_name, label), title)
+        for kind, (label, icon_name, title) in CHART_TYPES.items()
+    ]
+    toggles = [_setting_button("toggle", name, label, title) for name, (label, title, _) in CHART_TOGGLES.items()]
+    return html.Div([
+        dbc.ButtonGroup(timeframes, size="sm", className="chart-timeframes"),
+        dbc.ButtonGroup(types, size="sm"),
+        html.Div(toggles, className="chart-toggles"),
+    ], className="chart-toolbar")
+
+
+def _view_tools():
+    """Arrangement of all charts, and actions that are no setting of a chart."""
+    views = [
+        dbc.Button(icon(icon_name), id=f"layout-{mode}", color="secondary", outline=True, size="sm", title=title)
+        for mode, icon_name, title in (
+            ("single", "square", "One chart"), ("split-h", "columns-2", "Two charts side by side"),
+            ("split-v", "rows-2", "Two charts stacked"), ("quad", "grid-2x2", "Four charts"),
+        )
+    ]
+    return html.Div([
+        html.Div(
+            dcc.Dropdown(
+                id="layout-preset-dropdown",
+                options=[
+                    {"label": "Equal columns", "value": "equal"},
+                    {"label": "Wide left", "value": "left-focus"},
+                    {"label": "Wide right", "value": "right-focus"},
+                ],
+                value="equal", clearable=False, searchable=False,
+            ),
+            id="layout-preset", className="d-none",
+        ),
+        dbc.ButtonGroup(views, size="sm"),
+        dbc.Button(icon("ruler"), id="chart-measure-btn", color="secondary", outline=True, size="sm",
+                   title="Measure change, percent and bars between two points (key M)"),
+        dbc.Button(icon("download"), id="chart-csv-btn", color="secondary", outline=True, size="sm",
+                   title="Download the bars of the active chart as CSV"),
+        dbc.Button(icon("refresh-cw"), id="refresh-all-panels-btn", color="secondary", outline=True, size="sm",
+                   title="Load current prices"),
+        dbc.Button(icon("maximize"), id="toggle-fullscreen-btn", color="info", size="sm", outline=True,
+                   title="Fullscreen (key F, Esc to leave)"),
+        dbc.Button(icon("circle-question-mark"), id="chart-help-btn", color="secondary", outline=True, size="sm",
+                   title="Keys and mouse"),
+        _shortcut_help(),
+        dcc.Download(id="chart-csv-download"),
+    ], className="chart-view-tools")
 
 
 def create_layout():
@@ -14,7 +97,7 @@ def create_layout():
     return dbc.Container([
         # Auto-refresh interval for price updates
         dcc.Interval(id='chart-price-update-interval', interval=30000, n_intervals=0),  # 30 seconds
-        dcc.Interval(id='chart-update-interval', interval=60000, n_intervals=0, disabled=True),  # 60 seconds, disabled by default
+        dcc.Interval(id='chart-update-interval', interval=300000, n_intervals=0),  # set by choose_refresh_interval
 
         # Store for cached price data (non-blocking)
         dcc.Store(id='chart-price-cache-store', storage_type='memory', data={}),
@@ -34,46 +117,38 @@ def create_layout():
             'tabs': {}
         }),
 
-        # Store for chart interaction modes (zoom/pan) per chart
-        dcc.Store(id='chart-interaction-modes', storage_type='memory', data={
-            'tabs': {}  # {tab_id: {'dragmode': 'zoom'|'pan', 'auto_scroll': True|False}}
-        }),
-
         # Store for chart zoom/pan state (persisted in browser localStorage)
         dcc.Store(id='chart-view-state', storage_type='local', data={
-            'tabs': {}  # {tab_id: {'xaxis_range': [min, max], 'yaxis_range': [min, max], ...}}
+            'tabs': {}  # {tab_id: {'timeframe', 'bar', 'offset', 'span', 'follow', 'right_gap', 'level'}}
         }),
 
         # Store for loaded chart data metadata (for infinite scroll)
         dcc.Store(id='chart-loaded-data-store', storage_type='memory', data={
-            'tabs': {}  # {tab_id: {'symbol': str, 'timeframe': str, 'earliest_date': str, 'latest_date': str, 'data_points': int}}
+            'tabs': {}  # {tab_id: {'symbol': str, 'timeframe': str, 'data_points': int, 'complete': bool}}
         }),
 
-        # Store for scroll state (prevents race conditions)
-        dcc.Store(id='chart-scroll-state-store', storage_type='memory', data={
-            'tabs': {}  # {tab_id: {'loading': bool, 'last_load_time': float, 'last_threshold_check': float}}
-        }),
+        # Written by price_charts.js when the first loaded bar comes into view
+        dcc.Store(id='chart-scroll-request', storage_type='memory', data=None),
 
-        # Hidden inputs for scroll triggers (one per chart, created dynamically in JS)
-        # These will be created by JavaScript and referenced in callbacks
+        # Written by price_charts.js: clicked prediction marker, price of a Shift+click, dragged line
+        dcc.Store(id='chart-clicked-prediction', storage_type='memory', data=None),
+        dcc.Store(id='chart-clicked-level', storage_type='memory', data=None),
+        dcc.Store(id='chart-moved-line', storage_type='memory', data=None),
 
-        # Store for panel-based chart configuration (for multi-panel layouts)
-        dcc.Store(id='chart-panels-config', storage_type='session', data={
-            'layout': 'single',
-            'panels': {}
-        }),
+        # Order of the chart tabs after dragging one of them
+        dcc.Store(id='chart-tab-order', storage_type='memory', data=None),
 
-        # Store for quad mode selection
-        dcc.Store(id='quad-mode-store', storage_type='session', data={
-            'enabled': False,
-            'selected_tabs': ['tab-1', 'tab-2', 'tab-3', 'tab-1']  # 4 tabs for quad panels
-        }),
+        # What the display area currently shows, see callbacks/render.py
+        dcc.Store(id='chart-drawn', storage_type='memory', data=None),
+
+        # Counter that redraws the charts without changing their settings
+        dcc.Store(id='chart-redraw', storage_type='memory', data=0),
+
+        # Selected view: single, split-h, split-v or quad
+        dcc.Store(id='quad-mode-store', storage_type='session', data={'mode': 'single'}),
 
         # Store for fullscreen state
         dcc.Store(id='chart-fullscreen-state', storage_type='memory', data={'fullscreen': False}),
-
-        # Store for panel sizes (for resizable layouts)
-        dcc.Store(id='panel-sizes-store', storage_type='session', data={'sizes': [50, 50]}),  # percentage widths
 
         # Track which chart opened the overlay modal
         dcc.Store(id='overlay-modal-tab-id', storage_type='session', data=None),
@@ -81,81 +156,21 @@ def create_layout():
         # ESC key listener for fullscreen
         dcc.Input(id='esc-key-listener', type='text', style={'display': 'none'}),
 
-        # Hidden button for ESC key triggering (clicked programmatically)
-        html.Button(id='esc-trigger-btn', style={'display': 'none'}),
-
-        # Browser-style Tab Bar
-        dbc.Row([
-            dbc.Col([
-                dbc.Card([
-                    dbc.CardBody([
-                        html.Div([
-                            # Tab buttons container
-                            html.Div(id='chart-tab-buttons', className='chart-tab-bar'),
-                            # Add new tab button
-                            dbc.Button(icon_text("plus", "New"),
-                                      id="add-chart-tab-btn",
-                                      color="success",
-                                      size="sm",
-                                      outline=True,
-                                      className="ms-2 chart-tab-add-btn")
-                        ], className='d-flex align-items-center')
-                    ], className="chart-tabs-row"),
-
-                    # Layout Control Bar with Chart Options
-                    dbc.CardBody([
-                        dbc.Row([
-                            dbc.Col([
-                                dbc.Label("View", className="me-2 mb-0"),
-                                dbc.ButtonGroup([
-                                    dbc.Button(icon_text("square", "Single"), id="layout-single", color="primary", size="sm", outline=False),
-                                    dbc.Button(icon_text("columns-2", "Split"), id="layout-split-h", color="primary", size="sm", outline=True),
-                                    dbc.Button(icon_text("rows-2", "Split"), id="layout-split-v", color="primary", size="sm", outline=True),
-                                    dbc.Button(icon_text("grid-2x2", "Quad"), id="layout-quad", color="primary", size="sm", outline=True)
-                                ], size="sm"),
-                                dbc.Label("Layout", className="me-2 ms-3 mb-0"),
-                                dcc.Dropdown(
-                                    id="layout-preset-dropdown",
-                                    options=[
-                                        {'label': 'Equal (50/50)', 'value': 'equal'},
-                                        {'label': 'Left Focus (70/30)', 'value': 'left-focus'},
-                                        {'label': 'Right Focus (30/70)', 'value': 'right-focus'},
-                                        {'label': 'Grid (Auto)', 'value': 'grid'}
-                                    ],
-                                    value='equal',
-                                    clearable=False,
-                                    style={'width': '160px'}
-                                ),
-                                dbc.Label("Options", className="me-2 mb-0 ms-3"),
-                                dbc.Checklist(
-                                    id="chart-options-checklist",
-                                    options=[
-                                        {"label": " Volume", "value": "volume"},
-                                        {"label": " MA", "value": "ma"},
-                                        {"label": " Trading Overlay", "value": "stats"}
-                                    ],
-                                    value=["volume", "stats"],
-                                    inline=True,
-                                    switch=True
-                                )
-                            ], md=10, className="chart-toolbar"),
-                            dbc.Col([
-                                dbc.Button(icon("refresh-cw"), id="refresh-all-panels-btn", color="secondary", outline=True, size="sm", className="me-2", title="Refresh Charts (Ctrl+R)"),
-                                dbc.Button(icon("maximize"), id="toggle-fullscreen-btn", color="info", size="sm", outline=True, title="Toggle Fullscreen (ESC to exit)"),
-                                # Exit fullscreen button (hidden by default, shown in fullscreen mode via callback)
-                                dbc.Button(icon_text("minimize", "Exit Fullscreen"), id="exit-fullscreen-btn", color="danger", size="sm", style={'display': 'none'})
-                            ], md=2, className="text-end")
-                        ], className="align-items-center")
-                    ], className="py-2 px-3")
-                ], className="mb-2")
-            ], width=12)
-        ]),
-
-        # Chart Display Area with fullscreen support
-        html.Div(id='chart-display-area', className='chart-container-normal'),
-
-        # Multi-panel chart area (for panel-based layouts)
-        html.Div(id='multi-panel-chart-area', className='chart-container-normal', style={'display': 'none'}),
+        # Everything that is shown in fullscreen mode
+        html.Div([
+            # Filled by price_charts.js when a price crosses a level
+            html.Div(id="chart-alerts", role="status"),
+            dbc.Card([
+                html.Div([
+                    html.Div(id='chart-tab-buttons', className='chart-tab-bar'),
+                    dbc.Button(icon_text("plus", "New"), id="add-chart-tab-btn", color="success", size="sm",
+                               outline=True, className="ms-2 chart-tab-add-btn"),
+                    _view_tools(),
+                ], className="chart-tabs-row d-flex align-items-center px-3"),
+                _toolbar(),
+            ], className="mb-2"),
+            html.Div(id='chart-display-area', className="load-area"),
+        ], id="chart-workspace", className="chart-container-normal"),
 
         # Add New Tab Modal
         dbc.Modal([
@@ -183,7 +198,7 @@ def create_layout():
                 dbc.Label("Chart Type", className="mb-1"),
                 dcc.Dropdown(
                     id="new-tab-chart-type-selector",
-                    options=CHART_TYPE_OPTIONS,
+                    options=CHART_TYPE_CHOICES,
                     value='candlestick',
                     clearable=False,
                     className="mb-3"
@@ -191,7 +206,7 @@ def create_layout():
             ]),
             dbc.ModalFooter([
                 dbc.Button("Cancel", id="new-tab-cancel-btn", color="secondary", className="me-2"),
-                dbc.Button("Add Chart", id="new-tab-add-btn", color="primary")
+                dbc.Button("Add Chart", id="new-tab-add-btn", color="primary", disabled=True)
             ])
         ], id="new-tab-modal", size="md", is_open=False),
 
@@ -212,7 +227,7 @@ def create_layout():
                 dbc.Label("Chart Type", className="mb-1"),
                 dcc.Dropdown(
                     id="panel-settings-chart-type",
-                    options=CHART_TYPE_OPTIONS,
+                    options=CHART_TYPE_CHOICES,
                     clearable=False,
                     className="mb-3"
                 ),
@@ -220,12 +235,8 @@ def create_layout():
                 dbc.Label("Options", className="mb-1"),
                 dbc.Checklist(
                     id="panel-settings-options",
-                    options=[
-                        {"label": " Show Volume", "value": "volume"},
-                        {"label": " Show Moving Averages", "value": "ma"},
-                        {"label": " Show Trading Overlay", "value": "stats"}
-                    ],
-                    value=["volume", "stats"],
+                    options=[{"label": f" {label}", "value": name} for name, (label, _, _) in CHART_TOGGLES.items()],
+                    value=[],
                     inline=False,
                     switch=True
                 )
@@ -235,53 +246,6 @@ def create_layout():
                 dbc.Button("Apply", id="panel-settings-apply-btn", color="primary")
             ])
         ], id="panel-settings-modal", size="md", is_open=False, className="panel-settings-modal"),
-
-        # Config Panel Modal (for panel-based chart configuration)
-        dbc.Modal([
-            dbc.ModalHeader(dbc.ModalTitle(icon_text("settings", "Chart Configuration"))),
-            dbc.ModalBody([
-                dcc.Store(id="current-config-panel", data=None),
-
-                dbc.Label("Stock Symbol", className="mb-1"),
-                dcc.Dropdown(
-                    id="config-symbol-input",
-                    placeholder="Type to search symbol or company name...",
-                    options=[],
-                    searchable=True,
-                    clearable=True,
-                    className="mb-3"
-                ),
-
-                dbc.Label("Timeframe", className="mb-1"),
-                dcc.Dropdown(
-                    id="config-timeframe-selector",
-                    options=CHART_TIMEFRAME_OPTIONS,
-                    value='1mo',
-                    clearable=False,
-                    className="mb-3"
-                ),
-
-                dbc.Label("Chart Type", className="mb-1"),
-                dcc.Dropdown(
-                    id="config-chart-type-selector",
-                    options=CHART_TYPE_OPTIONS,
-                    value='candlestick',
-                    clearable=False,
-                    className="mb-3"
-                ),
-
-                dbc.Checklist(
-                    id="config-favorite-checkbox",
-                    options=[{"label": " Mark as Favorite", "value": "favorite"}],
-                    value=[],
-                    switch=True
-                )
-            ]),
-            dbc.ModalFooter([
-                dbc.Button("Cancel", id="config-cancel-btn", color="secondary", className="me-2"),
-                dbc.Button("Apply", id="config-apply-btn", color="primary")
-            ])
-        ], id="config-panel-modal", size="md", is_open=False),
 
         # Trading Overlay Modal (Brackets / Breaks)
         dbc.Modal([
@@ -299,19 +263,6 @@ def create_layout():
             dbc.ModalFooter([
                 dbc.Button("Close", id="overlay-modal-close-btn", color="secondary")
             ])
-        ], id="trading-overlay-modal", size="lg", is_open=False, className="overlay-modal"),
-
-        # Quad Mode Selection Modal
-        dbc.Modal([
-            dbc.ModalHeader(dbc.ModalTitle(icon_text("grid-2x2", "Select Charts for Quad View"))),
-            dbc.ModalBody([
-                html.P("Select 4 charts to display in quad view:", className="mb-3"),
-                html.Div(id="quad-mode-selectors")
-            ]),
-            dbc.ModalFooter([
-                dbc.Button("Cancel", id="quad-cancel-btn", color="secondary", className="me-2"),
-                dbc.Button("Apply", id="quad-apply-btn", color="primary")
-            ])
-        ], id="quad-mode-modal", size="md", is_open=False)
+        ], id="trading-overlay-modal", size="lg", is_open=False, className="overlay-modal")
 
     ], fluid=True)

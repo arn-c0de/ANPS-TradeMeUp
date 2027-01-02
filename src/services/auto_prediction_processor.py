@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session, joinedload
 from src.models.entities import Entity
 from src.models.predictions import Prediction
 from src.models.trading_simulation import TradingSimulation
+from src.services.entity_queries import priced_entity_ids
 from src.services.prediction_performance_service import PredictionPerformanceService
 from src.simulations.trading_simulator import TradingSimulationEngine
 from src.utils.activity_logger import activity_logger
@@ -183,7 +184,8 @@ class AutoPredictionProcessor:
 
         # Find recent predictions
         stmt = select(Prediction).where(
-            Prediction.created_at >= cutoff_time
+            Prediction.created_at >= cutoff_time,
+            Prediction.entity_id.in_(priced_entity_ids()),
         ).options(
             joinedload(Prediction.entity),
             joinedload(Prediction.outcome)
@@ -206,6 +208,13 @@ class AutoPredictionProcessor:
         simulated = set(db.scalars(select(TradingSimulation.prediction_id).where(
             TradingSimulation.prediction_id.in_([pred.prediction_id for pred in predictions])
         )))
+
+        self.performance_service.market_data.warm_up(
+            pred.entity.entity_id for pred in predictions
+            if pred.entity and (
+                force_recalculate or not pred.outcome or pred.prediction_id not in simulated
+            )
+        )
 
         # Every outcome and simulation is committed on its own. Expiring all
         # loaded rows each time reloaded them one by one.

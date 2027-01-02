@@ -7,8 +7,9 @@ readme = "README.md"
 requires-python = ">=3.11.5"
 
 # Runtime dependencies live in requirements.txt, which is the single source of
-# truth: the Docker image installs requirements-docker.txt and there is no
-# lockfile. Declaring them a second time here only let the two drift apart.
+# truth: the Docker image installs requirements-docker.lock, which is generated
+# from requirements-docker.txt. Declaring them a second time here only let the
+# lists drift apart.
 dynamic = ["dependencies"]
 
 [tool.setuptools.dynamic]

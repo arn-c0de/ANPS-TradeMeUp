@@ -17,7 +17,13 @@ from sqlalchemy.orm import Session, joinedload
 from src.gui.components import metric_card
 from src.gui.utils.callbacks import safe_callback
 from src.gui.utils.icons import icon, icon_text, strip_emoji
-from src.gui.utils.plot_theme import ACCENT, apply_dark_theme, loading_figure, message_figure
+from src.gui.utils.plot_theme import (
+    ACCENT,
+    OVERVIEW_CONFIG,
+    apply_dark_theme,
+    loading_figure,
+    message_figure,
+)
 from src.gui.utils.ticks import live_callback, tab_tick
 from src.gui.utils.time_format import format_time_ago, format_time_left
 from src.gui.utils.triggers import parse_component_id
@@ -176,7 +182,7 @@ def create_layout():
                     ]),
                     dbc.CardBody([
                         html.Div(id="horizon-accuracy", className="load-area mb-2"),
-                        dcc.Graph(id="performance-chart", figure=loading_figure(), style={"height": "220px"}),
+                        dcc.Graph(id="performance-chart", figure=loading_figure(), config=OVERVIEW_CONFIG, style={"height": "220px"}),
                     ], className="py-2"),
                 ], className="h-100"),
                 lg=8,
@@ -618,7 +624,7 @@ def get_top_performers(engine, timeframe='24h', limit=10):
                         dbc.Badge(sim.decision.upper(), color=decision_color, className="ms-2")
                     ]),
                     html.Strong(
-                        f"{sim.expected_return_pct:+.2f}%" if sim.expected_return_pct else "N/A",
+                        f"{sim.expected_return_pct:+.2f}%" if sim.expected_return_pct is not None else "N/A",
                         className=return_color,
                         title="Expected return"
                     ),
@@ -732,8 +738,8 @@ def _format_server_logs(lines: list) -> str:
     return strip_emoji("\n".join(redact_text(line) for line in lines)) + "\n"
 
 
-def get_daily_accuracy(db_engine, days: int = 30) -> tuple[list, list[float]]:
-    """Share of correct directions by the day the horizon ended, oldest first."""
+def get_daily_accuracy(db_engine, days: int = 30) -> list[tuple]:
+    """(day, correct, total) by the day the horizon ended, oldest first."""
     day = func.date(PredictionOutcome.horizon_resolved_at)
     stmt = select(
         day,
@@ -745,11 +751,40 @@ def get_daily_accuracy(db_engine, days: int = 30) -> tuple[list, list[float]]:
     ).group_by(day).order_by(day)
     try:
         with Session(db_engine) as db:
-            rows = db.execute(stmt).all()
+            return [tuple(row) for row in db.execute(stmt)]
     except Exception as e:
         logger.error(f"Error loading prediction accuracy: {e}", exc_info=True)
-        return [], []
-    return [row[0] for row in rows], [row[1] / row[2] for row in rows]
+        return []
+
+
+def build_accuracy_figure(daily: list[tuple]) -> go.Figure:
+    """Accuracy per day, sized by the number of predictions, and over the last 7 days.
+
+    A day with two predictions is easily at 0% or 100%. The line weighs every
+    prediction the same, so such days hardly move it.
+    """
+    days = [day for day, _, _ in daily]
+    week = []
+    for day in days:
+        recent = [(correct, total) for other, correct, total in daily if timedelta(0) <= day - other < timedelta(days=7)]
+        week.append(sum(correct for correct, _ in recent) / sum(total for _, total in recent))
+    most = max(total for _, _, total in daily)
+    fig = go.Figure([
+        go.Scatter(
+            x=days, y=[correct / total for _, correct, total in daily], mode="markers", name="One day",
+            marker={"color": "#8f9bb0", "opacity": 0.6, "size": [6 + 12 * (total / most) ** 0.5 for _, _, total in daily]},
+            customdata=[(correct, total) for _, correct, total in daily],
+            hovertemplate="%{y:.0%} (%{customdata[0]:,} of %{customdata[1]:,} correct)<extra>Day</extra>",
+        ),
+        go.Scatter(x=days, y=week, mode="lines+markers", name="Last 7 days", line={"color": ACCENT, "width": 2},
+                   marker={"size": 4}, hovertemplate="%{y:.0%}<extra>Last 7 days</extra>"),
+    ])
+    apply_dark_theme(
+        fig, yaxis={"range": [-0.04, 1.06], "tickformat": ".0%", "dtick": 0.25}, hovermode="x unified", dragmode=False,
+        margin={"l": 44, "r": 12, "t": 24, "b": 28},
+        legend={"orientation": "h", "x": 0, "xanchor": "left", "y": 1.02, "yanchor": "bottom", "itemsizing": "constant"},
+    )
+    return fig.update_xaxes(showgrid=False, hoverformat="%a, %d %b %Y")
 
 
 def get_horizon_accuracy(db_engine, days: int = 30) -> dict[str, dict]:
@@ -763,8 +798,12 @@ def get_horizon_accuracy(db_engine, days: int = 30) -> dict[str, dict]:
         Prediction.horizon,
         func.count().label("total"),
         func.count().filter(PredictionOutcome.horizon_correct.is_(True)).label("correct"),
-        func.count().filter(change > FLAT_RETURN_TOLERANCE_PCT).label("up"),
-        func.count().filter(change < -FLAT_RETURN_TOLERANCE_PCT).label("down"),
+        # The same rules as direction_was_correct(). With the flat band applied
+        # to "up" and "down" too, the baseline was scored more strictly than
+        # the model and looked easier to beat than it is.
+        func.count().filter(change > 0).label("up"),
+        func.count().filter(change < 0).label("down"),
+        func.count().filter(func.abs(change) <= FLAT_RETURN_TOLERANCE_PCT).label("flat"),
     ).join(
         Prediction, PredictionOutcome.prediction_id == Prediction.prediction_id
     ).where(
@@ -781,7 +820,7 @@ def get_horizon_accuracy(db_engine, days: int = 30) -> dict[str, dict]:
         row.horizon: {
             "total": row.total,
             "correct": row.correct,
-            "baseline": max(row.up, row.down, row.total - row.up - row.down) / row.total,
+            "baseline": max(row.up, row.down, row.flat) / row.total,
         }
         for row in rows
     }
@@ -917,29 +956,10 @@ def register_callbacks(app):
         tab_tick("dashboard"),
     )
     def update_performance_chart(n):
-        dates, accuracy = get_daily_accuracy(engine)
-        if not dates:
+        daily = get_daily_accuracy(engine)
+        if not daily:
             return message_figure("No finished predictions in the last 30 days")
-        fig = go.Figure()
-        fig.add_trace(
-            go.Scatter(
-                x=dates,
-                y=accuracy,
-                mode="lines+markers",
-                name="Accuracy",
-                line=dict(color=ACCENT, width=2),
-                marker=dict(size=8),
-                hovertemplate="%{x|%Y-%m-%d}: %{y:.0%}<extra></extra>",
-            )
-        )
-        apply_dark_theme(
-            fig,
-            xaxis_title="Day the horizon ended",
-            yaxis_title="Accuracy",
-            yaxis=dict(range=[0, 1.05], tickformat=".0%"),
-            margin=dict(l=40, r=40, t=10, b=40),
-        )
-        return fig
+        return build_accuracy_figure(daily)
 
     @live_callback(
         app,

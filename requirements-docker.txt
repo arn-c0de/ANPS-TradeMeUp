@@ -1,50 +1,54 @@
 # Runtime dependencies for containerized ANPS services.
 # Intentionally excludes heavyweight local embedding/training extras such as
 # sentence-transformers to keep first-run Docker setup fast and reliable.
+#
+# The image installs requirements-docker.lock. Regenerate it after every change
+# (add --upgrade to also move the transitive dependencies). It leaves out
+# nvidia-nccl-cu12, 400 MB that xgboost only needs for training on several GPUs:
+#   uv pip compile requirements-docker.txt --universal --python-version 3.11.15 \
+#     --generate-hashes --no-header --no-emit-package nvidia-nccl-cu12 \
+#     -o requirements-docker.lock
 
-fastapi==0.136.1
-uvicorn[standard]==0.46.0
-python-multipart>=0.0.31
+fastapi==0.170.9
+uvicorn[standard]==0.58.0
 
-sqlalchemy==2.0.49
-alembic==1.18.4
-psycopg==3.3.3
+sqlalchemy==2.0.59
+alembic==1.20.1
+psycopg==3.3.11
 pgvector>=0.4.2
 
-pydantic==2.13.3
-pydantic-settings==2.14.2
-python-dotenv==1.2.2
+pydantic==2.14.4
+pydantic-settings==2.17.0
+python-dotenv==1.2.5
 
-pandas==3.0.2
-numpy==2.4.4
-scikit-learn==1.8.0
+pandas==3.1.2
+numpy==2.4.6
+scikit-learn==1.9.1
 xgboost==3.2.0
 
-anthropic==0.97.0
-openai==2.33.0
+anthropic==0.125.0
+openai==2.54.0
 langdetect==1.0.9
 
-feedparser==6.0.12
-beautifulsoup4==4.14.3
+feedparser==6.0.14
+beautifulsoup4==4.15.0
 soupsieve>=4.0.0
-requests==2.33.1
-aiohttp==3.14.5
-yfinance==1.3.0
+requests==2.34.2
+yfinance==1.9.0
 
-redis==7.4.0
-celery==5.6.3
+redis==7.4.1
 
-plotly==6.7.0
-dash==4.1.0
+plotly==6.9.0
+dash==4.5.2
 dash-bootstrap-components==2.0.4
 
 httpx==0.28.1
-tenacity==9.1.4
+tenacity==9.2.1
 psutil==7.2.2
 
 # `./run.sh smoke` runs the suite inside the container, against the code that
 # is actually deployed there. Small enough not to weigh the image down.
-pytest==9.0.3
+pytest==9.2.0
 
 # Security floors for transitive dependencies. The direct pins above allow
 # ranges that still include vulnerable releases (dash allows Werkzeug<3.2 with

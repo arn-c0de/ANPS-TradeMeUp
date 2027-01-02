@@ -33,7 +33,7 @@ from src.agents.fact_verification_agent import FactVerificationAgent, worth_veri
 from src.agents.impact_scoring_agent import ImpactScoringAgent
 from src.agents.prediction_agent import PredictionAgent
 from src.agents.regime_detection_agent import RegimeDetectionAgent
-from src.agents.surprise_quantification_agent import SurpriseQuantificationAgent
+from src.agents.surprise_quantification_agent import SurpriseQuantificationAgent, surprise_pending
 from src.config.settings import settings
 from src.models.analysis import FactVerification, ImpactScore, SurpriseScore
 from src.models.data_quality import DataQualityScore
@@ -41,6 +41,8 @@ from src.models.database import SessionLocal
 from src.models.entities import NewsEntityMapping
 from src.models.processed_news import ProcessedNews
 from src.models.raw_news import RawNews
+from src.services.entity_queries import predictable_entity_ids
+from src.services.news_records import is_recent
 from src.utils.pipeline_lock import exclusive_pipeline_work, verify_pipeline_lock
 from src.utils.redact import redact_url, set_status
 from src.utils.script_logging import configure_script_logging
@@ -99,7 +101,8 @@ def _count_without_content(db: Session) -> int:
     return db.scalar(select(func.count()).select_from(select(RawNews).join(
         DataQualityScore, RawNews.news_id == DataQualityScore.news_id
     ).where(
-        DataQualityScore.quality_score >= MIN_QUALITY_FOR_CONTENT
+        DataQualityScore.quality_score >= MIN_QUALITY_FOR_CONTENT,
+        is_recent(),
     ).outerjoin(
         ProcessedNews, RawNews.news_id == ProcessedNews.news_id
     ).where(ProcessedNews.news_id.is_(None)).subquery()))
@@ -120,7 +123,8 @@ def _count_predictable_impacts(db: Session) -> int:
     handled. The number is used for progress display and the iteration cap.
     """
     return db.scalar(select(func.count()).select_from(ImpactScore).where(
-        ImpactScore.impact_score >= settings.min_prediction_impact_threshold
+        ImpactScore.impact_score >= settings.min_prediction_impact_threshold,
+        ImpactScore.entity_id.in_(predictable_entity_ids()),
     ))
 
 
@@ -182,7 +186,7 @@ PHASES: list[BackfillPhase] = [
         noun='articles scored',
         agent_class=SurpriseQuantificationAgent,
         count_pending=lambda db: _count_missing(
-            db, SurpriseScore, ProcessedNews.event_type.in_(('earnings', 'guidance'))
+            db, SurpriseScore, surprise_pending()
         ),
         extra=('surprises_found', 'surprises found'),
     ),
@@ -251,7 +255,9 @@ def run_phase(phase: BackfillPhase, db: Session, default_batch_size: int, work: 
         result = agent.process_batch(limit=batch_size)
 
         batch_processed = result.get('processed', 0)
-        if batch_processed == 0:
+        # Where the queue is counted, a batch may retire rows without storing
+        # anything; the count below then decides whether it still moves.
+        if batch_processed == 0 and not phase.count_shrinks:
             break
 
         processed += batch_processed
