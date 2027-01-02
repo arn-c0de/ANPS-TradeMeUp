@@ -32,7 +32,7 @@ langdetect==1.0.9
 
 feedparser==6.0.14
 beautifulsoup4==4.15.0
-soupsieve>=4.0.0
+soupsieve>=4.1.6
 requests==2.34.2
 yfinance==1.9.0
 
