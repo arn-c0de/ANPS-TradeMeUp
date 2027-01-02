@@ -176,6 +176,7 @@ def docker(tmp_path):
         '  *pg_dump*) echo "dump$DUMP" ;;\n'
         f'  *_incoming*) cat >> "{tmp_path}/restored" ;;\n'
         '  *pg_restore*) cat >/dev/null ;;\n'
+        '  *classid*) echo "${PIPELINE:-off}" ;;\n'
         '  *pg_locks*) echo f ;;\n'
         '  *_backtest*) echo 1 ;;\n'
         'esac\n')
@@ -212,3 +213,71 @@ def test_restart_stays_active_and_sync_off_is_replaced_later(computers, docker):
     assert "active on desktop" in laptop.sync("acquire", ok=False)
     laptop.run("bash", ROOT / "run.sh", "start", **docker, SYNC="off")
     laptop.sync("owns", ok=False)
+
+
+def test_the_pipeline_continues_on_the_next_computer(computers, docker, tmp_path):
+    desktop, laptop = computers
+    calls = tmp_path / "calls"
+    desktop.run("bash", ROOT / "run.sh", "stop", **docker, PIPELINE="on")
+    calls.write_text("")
+    assert "continues here" in laptop.run("bash", ROOT / "run.sh", "start", **docker)
+    assert "not running" not in laptop.run("bash", ROOT / "run.sh", "start", **docker, COMPOSE_PROFILES="worker")
+    # A restart of the active computer leaves the pipeline as it is
+    assert "continues here" not in laptop.run("bash", ROOT / "run.sh", "restart", **docker)
+    laptop.run("bash", ROOT / "run.sh", "stop", **docker, PIPELINE="off")
+    assert "continues here" not in desktop.run("bash", ROOT / "run.sh", "start", **docker)
+
+
+def test_after_a_crash_the_hourly_note_tells_whether_the_pipeline_ran(computers):
+    desktop, laptop = computers
+    (desktop.directory / "outbox/pipeline").write_text("on\n")
+    desktop.dump("hourly")
+    desktop.sync("tick")
+    assert laptop.sync("acquire", "--takeover").startswith("restore pipeline\n")
+    assert laptop.sync("acquire").startswith("restore pipeline\n")  # the first restore was interrupted
+
+
+def test_the_short_status_names_the_active_computer(computers):
+    desktop, laptop = computers
+    assert desktop.sync("status", "--short").startswith("Active: desktop (this computer), last saved 20")
+    assert laptop.sync("status", "--short").startswith("Active: desktop, last saved 20")
+
+
+def test_the_dashboard_shows_the_state_of_the_sync(computers, monkeypatch, tmp_path):
+    import time
+
+    from src.gui.utils.sync_pill import sync_pill
+    from src.services import sync_status
+
+    desktop, laptop = computers
+    monkeypatch.setattr(sync_status, "STATUS_FILE", tmp_path / "missing.json")
+    assert sync_pill(sync_status.read_sync_status()) is None
+
+    monkeypatch.setattr(sync_status, "STATUS_FILE", desktop.directory / "sync-status.json")
+    status = sync_status.read_sync_status()
+    assert (status.name, status.saved_by, status.problem) == ("desktop", "desktop", "")
+    assert "desktop active · Saved" in str(sync_pill(status))
+    assert "timer" in sync_status.read_sync_status(time.time() + 3600).problem
+
+    laptop.sync("acquire", "--takeover")
+    desktop.dump("old")
+    desktop.sync("push", ok=False)
+    status = sync_status.read_sync_status()
+    assert "laptop has taken over" in status.problem and "text-danger" in str(sync_pill(status))
+
+
+def test_the_settings_file_is_closed_for_other_users(tmp_path):
+    from tests.test_logic_fixes_operations import _STUBS, _shell
+
+    (tmp_path / ".env").write_text("KEY=x")
+    (tmp_path / ".env").chmod(0o777)
+    result = _shell("protect_env_file", _STUBS + f"ROOT_DIR={tmp_path}; warn() {{ echo warn; }}")
+    assert result.returncode == 0 and "warn" not in result.stdout
+    assert (tmp_path / ".env").stat().st_mode & 0o777 == 0o600
+
+
+def test_a_fresh_clone_gets_its_log_directory(tmp_path):
+    from tests.test_logic_fixes_operations import _STUBS, _shell
+
+    assert _shell("ensure_mounted_directories", _STUBS + f"ROOT_DIR={tmp_path}").returncode == 0
+    assert (tmp_path / "logs").is_dir() and (tmp_path / "models").is_dir()

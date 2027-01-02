@@ -2,6 +2,7 @@
 # Saves the live database every hour for scripts/sync.py, which uploads the file
 # from the host: this container does not have the SSH key.
 #   /outbox/alive   written every minute, tells that the stack is running
+#   /outbox/pipeline  "on" or "off", whether the pipeline runs
 #   /outbox/fenced  written by sync.py when another computer has taken over
 set -u
 umask 077
@@ -14,6 +15,15 @@ pause_pipeline() {
         INSERT INTO system_logs (timestamp, level, source, component, message)
         SELECT now(), 'WARNING', 'control', 'pipeline_pause', 'Paused: another computer has taken over'
         WHERE NOT EXISTS (SELECT 1 FROM system_logs WHERE component = 'pipeline_pause')"
+}
+
+# The lock that a running pipeline holds, see src/utils/pipeline_lock.py
+note_pipeline() {
+    running=$(psql -X -At -c "
+        SELECT CASE WHEN count(*) > 0 THEN 'on' ELSE 'off' END FROM pg_locks
+        WHERE locktype = 'advisory' AND granted AND classid = 1414354256 AND objid = 1 AND objsubid = 2
+          AND database = (SELECT oid FROM pg_database WHERE datname = current_database())") || return 0
+    echo "$running" >/outbox/pipeline
 }
 
 dump() {
@@ -34,6 +44,7 @@ dump() {
 minutes=0
 while :; do
     touch /outbox/alive
+    note_pipeline
     if [ -e /outbox/fenced ]; then
         pause_pipeline
     elif [ "$minutes" -ge "${SYNC_INTERVAL_MINUTES:-60}" ]; then

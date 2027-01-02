@@ -101,6 +101,7 @@ def create_navbar():
         html.Div([
             html.Div(id="continuous-status"),
             html.Div(id="live-status"),
+            html.Div(id="sync-status"),
         ], className="app-status"),
         html.Div([
             _action("rss", "Fetch RSS", "btn-fetch-rss-only", "secondary", outline=True,

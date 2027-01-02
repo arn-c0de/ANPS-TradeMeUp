@@ -35,6 +35,10 @@ python3 scripts/sync.py setup laptop --remote ssh://git@SERVER/USER/trademeup-da
 | `./run.sh sync takeover` | Starts here although another computer is active, for example after a crash |
 | `SYNC=off ./run.sh start` | Starts without the repository. What you do then is replaced at the next normal start |
 
+If the pipeline ran when the other computer stopped or last saved, it continues after the start here. A paused one stays
+paused. The desktop icon shows which computer is active and can save or take over, and the top bar of the dashboard
+shows the last save, in red if there is a problem.
+
 While TradeMeUp runs, a container saves the database every hour, and a systemd timer of your user uploads the file.
 The backtest database is larger and is saved by `stop` and `sync push` only.
 

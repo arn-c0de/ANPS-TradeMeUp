@@ -171,6 +171,27 @@ ensure_env_file() (
     fi
 )
 
+# Docker would create a missing one for root, and the containers could not write to it
+ensure_mounted_directories() {
+    local dir
+    for dir in logs models; do
+        mkdir -p "$ROOT_DIR/$dir" || die "cannot create $dir"
+        # Also one that an earlier start left to root
+        [ -z "${SUDO_UID:-}" ] || [ "$(stat -c %u "$ROOT_DIR/$dir")" != 0 ] || chown "$SUDO_UID:${SUDO_GID:-$SUDO_UID}" "$ROOT_DIR/$dir"
+    done
+}
+
+# It holds the API keys and passwords
+protect_env_file() {
+    [ -f "$ROOT_DIR/.env" ] || return 0
+    [ "$(stat -c %a "$ROOT_DIR/.env" 2>/dev/null)" != 600 ] || return 0
+    if chmod 600 "$ROOT_DIR/.env" 2>/dev/null; then
+        ok ".env is now readable for you only"
+    else
+        warn "other users of this computer can read .env"
+    fi
+}
+
 check_port_conflicts() {
     command -v ss >/dev/null 2>&1 || return 0
     stack_running && return 0  # our own containers would show up as conflicts
@@ -278,6 +299,13 @@ sync_tool() {
     fi
 }
 
+# "on" if a pipeline runs, in whatever container: it holds this lock, see src/utils/pipeline_lock.py
+pipeline_state() {
+    pg_query "select case when count(*) > 0 then 'on' else 'off' end from pg_locks
+        where locktype = 'advisory' and granted and classid = 1414354256 and objid = 1 and objsubid = 2
+        and database = (select oid from pg_database where datname = current_database())" 2>/dev/null || echo off
+}
+
 sync_dump() {
     ( BACKUP_DIR="$SYNC_DIR/outbox" cmd_backup ) || return 1
     local found
@@ -296,7 +324,11 @@ sync_acquire() {
     info "checking which computer is active"
     local action
     action="$(sync_tool acquire "$@")" || die "not started"
-    if [ "$action" = current ]; then
+    if [[ "$action" == *" pipeline" ]] && [[ ",${COMPOSE_PROFILES:-}," != *,worker,* ]]; then
+        export COMPOSE_PROFILES="${COMPOSE_PROFILES:+$COMPOSE_PROFILES,}worker"
+        ok "the pipeline ran on the other computer and continues here"
+    fi
+    if [ "${action%% *}" = current ]; then
         ok "the newest data is already here"
         return
     fi
@@ -323,11 +355,13 @@ sync_release() {
         warn "postgres is not running - this computer stays the active one"
         return 0
     }
+    local pipeline
+    pipeline="$(pipeline_state)"  # before its container stops
     # Nothing may be written after the dump
     docker compose --profile worker stop proxy gui worker api sync
     if ! sync_dump; then
         warn "the data was not saved - this computer stays the active one"
-    elif ! sync_tool push --release; then
+    elif ! sync_tool push --release --pipeline "$pipeline"; then
         warn "not uploaded; the timer tries again while this computer is on and online"
     fi
 }
@@ -340,7 +374,7 @@ cmd_sync() {
             sync_configured || die "not set up: python3 scripts/sync.py setup NAME --remote URL"
             stack_running || die "the stack is not running - start it first with ./run.sh start"
             sync_dump || die "the data was not saved"
-            sync_tool push || die "the data was not uploaded"
+            sync_tool push --pipeline "$(pipeline_state)" || die "the data was not uploaded"
             docker compose --profile sync up -d --build --no-deps sync
             ;;
         takeover)
@@ -388,6 +422,8 @@ cmd_start() {
 # The initialization container migrates the database before the API starts.
 start_stack() {
     check_port_conflicts
+    protect_env_file
+    ensure_mounted_directories
     ensure_certificates
     info "starting stack"
     if ! docker compose up -d --wait --wait-timeout "$COMPOSE_TIMEOUT"; then

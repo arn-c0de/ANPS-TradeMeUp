@@ -3,6 +3,7 @@
 #   launcher.sh            dialog with the state and the actions that fit it
 #   launcher.sh open       open the dashboard; starts the stack first if it is down
 #   launcher.sh start|restart|stop
+#   launcher.sh save       save the data for the other computer now
 #   launcher.sh takeover   start here although another computer is active, see scripts/sync.py
 # The work is done by run.sh, in a terminal: it asks for the sudo password where
 # Docker needs one, and updating the images can take minutes.
@@ -29,7 +30,7 @@ in_terminal() {
 # Inside the terminal. "open" is a start that ends in the browser.
 run_action() {
     local action="$1" code=0 sudo=()
-    case "$action" in open|start|restart|stop|takeover) ;; *) echo "unknown action: $action" >&2; exit 2 ;; esac
+    case "$action" in open|start|restart|stop|save|takeover) ;; *) echo "unknown action: $action" >&2; exit 2 ;; esac
 
     exec 9<"$SELF"
     if ! flock -n 9; then
@@ -41,7 +42,10 @@ run_action() {
     # sudo and not pkexec: run.sh builds the images for the user in SUDO_UID
     [ -w /var/run/docker.sock ] || sudo=(sudo)
     local command=("${action/open/start}")
-    [ "$action" != takeover ] || command=(sync takeover)
+    case "$action" in
+        takeover) command=(sync takeover) ;;
+        save)     command=(sync push) ;;
+    esac
     "${sudo[@]}" "$ROOT/run.sh" "${command[@]}" || code=$?
     exec 9<&-
 
@@ -55,18 +59,22 @@ run_action() {
 }
 
 choose() {
-    local state rows
+    local state rows shared=""
+    if [ -f "$ROOT/data/sync/config.json" ]; then
+        shared="$(timeout 8 python3 "$ROOT/scripts/sync.py" status --short 2>/dev/null)" \
+            || shared="The sync repository cannot be reached"
+    fi
     if running; then
         state="● Running – $URL"
         rows=(open "Open the dashboard" restart "Restart (after updates)" stop "Stop")
+        [ -z "$shared" ] || rows+=(save "Save now for the other computer")
     else
         state="○ Not running"
         rows=(open "Start and open the dashboard" start "Start in the background only")
-        [ ! -f "$ROOT/data/sync/config.json" ] \
-            || rows+=(takeover "Take over from the other computer, if it cannot be stopped")
+        [ -z "$shared" ] || rows+=(takeover "Take over from the other computer, if it cannot be stopped")
     fi
-    zenity --list --title="TradeMeUp" --window-icon="$ICON" --text="<b>$state</b>" \
-        --width=420 --height=280 --column=id --column=Action \
+    zenity --list --title="TradeMeUp" --window-icon="$ICON" --text="<b>$state</b>${shared:+\n$shared}" \
+        --width=420 --height=320 --column=id --column=Action \
         --hide-column=1 --print-column=1 --hide-header "${rows[@]}" 2>/dev/null
 }
 
@@ -76,7 +84,7 @@ action="${1:-}"
 
 case "$action" in
     open)               if running; then open_browser; else in_terminal open; fi ;;
-    start|restart|stop|takeover) in_terminal "$action" ;;
+    start|restart|stop|save|takeover) in_terminal "$action" ;;
     "")                 ;;  # dialog closed without a choice
-    *)                  sed -n '2,8p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+    *)                  sed -n '2,9p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac

@@ -11,9 +11,11 @@ from src.gui.components import market_schedule_json
 from src.gui.tabs.charts.callbacks.tab_management import open_chart
 from src.gui.tabs.charts.chart_options import INTRADAY_TIMEFRAMES
 from src.gui.utils.routing import VALID_MAIN_TAB_IDS
+from src.gui.utils.sync_pill import sync_pill
 from src.models.database import utc_now
 from src.services.market_hours import EXCHANGES
 from src.services.market_indices import index_quotes
+from src.services.sync_status import read_sync_status
 
 
 def register_common_callbacks(app):
@@ -50,6 +52,7 @@ def register_common_callbacks(app):
 
     @app.callback(
         Output("live-status", "children"),
+        Output("sync-status", "children"),
         Input("interval-component", "n_intervals"),
     )
     def update_live_status(n):
@@ -58,7 +61,7 @@ def register_common_callbacks(app):
             html.Span(className="status-dot"),
             html.Span("Live", className="when-online"),
             html.Span("Offline", className="when-offline"),
-        ], className="status-pill", title="Connection to the dashboard server", **{"data-answer": str(n)})
+        ], className="status-pill", title="Connection to the dashboard server", **{"data-answer": str(n)}), sync_pill(read_sync_status())
 
     @app.callback(
         Output("market-schedule", "children"),

@@ -10,6 +10,9 @@ All notable changes to this project will be documented in this file.
 - `./run.sh sync`: several computers use the same database, one at a time, through a private Git repository. A start
   loads the newest data, a stop saves it, and a start is refused while another computer is active. See
   `docs/setup/TWO_COMPUTERS.md`
+- The pipeline continues on the next computer if it ran on the one before. The desktop icon and the top bar of the
+  dashboard show the active computer and the last save
+- `run.sh` makes `.env` readable for its owner only
 
 ### Changed (HTTPS only)
 - Docker publishes the dashboard and the API over HTTPS only, and plain HTTP is redirected. `run.sh` creates a

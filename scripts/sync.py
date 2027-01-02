@@ -32,6 +32,9 @@ DIR = Path(os.environ.get("TRADEMEUP_SYNC_DIR") or ROOT / "data" / "sync")
 CONFIG, LOCAL, REPO = DIR / "config.json", DIR / "local.json", DIR / "repo.git"
 OUTBOX, INBOX = DIR / "outbox", DIR / "inbox"
 ALIVE, FENCED = OUTBOX / "alive", OUTBOX / "fenced"  # shared with scripts/docker/sync-dump.sh
+PIPELINE = OUTBOX / "pipeline"  # "on" or "off", also written by sync-dump.sh
+# The dashboard reads it, see src/services/sync_status.py; its container sees logs/ but not DIR
+STATUS = (ROOT / "logs" if DIR.resolve() == ROOT / "data" / "sync" else DIR) / "sync-status.json"
 MIGRATIONS = ROOT / "migrations" / "versions"
 
 BRANCH = "refs/heads/state"
@@ -79,11 +82,26 @@ def config() -> dict:
 
 def local() -> dict:
     return {"generation": 0, "active": False, "in_sync": False, "release_pending": False, "pushed": 0,
+            "pipeline": False,
             **load(LOCAL, {})}
 
 
 def update_local(**changes) -> None:
     save(LOCAL, {**local(), **changes})
+
+
+def publish_status(remote: "Remote | None" = None, error: str = "") -> None:
+    """Write what the dashboard shows. Without ``remote``, the last known values stay."""
+    known = load(STATUS, {})
+    if remote is not None:
+        known = {"active": remote.active_name(), "mine": remote.is_mine(), "saved": remote.state.get("saved"),
+                 "saved_by": remote.state.get("saved_by")}
+    try:
+        STATUS.parent.mkdir(exist_ok=True)
+        save(STATUS, {**known, "name": config()["name"], "since": local()["pushed"], "checked": time.time(),
+                      "error": error})
+    except OSError as problem:
+        say(f"could not write {STATUS}: {problem}")
 
 
 def now_text() -> str:
@@ -199,15 +217,21 @@ def schema_revisions() -> tuple[set[str], str | None]:
 # ----- Commands for run.sh -----
 
 def acquire(takeover: bool = False) -> str:
-    """Make this computer the active one. Returns what run.sh has to do: ``current`` or ``restore``."""
+    """Make this computer the active one.
+
+    Returns what run.sh has to do: ``current`` or ``restore``, followed by ``pipeline`` if the pipeline ran on
+    the computer that was active before.
+    """
     me, mine = config(), local()
     try:
         remote = Remote()
     except Unreachable as error:
         if mine["active"] and mine["in_sync"] and not takeover:
             say(f"{error}\nThis computer was the active one, so it starts with its own data.")
+            resume = mine["release_pending"] and mine["pipeline"]
             update_local(release_pending=False)
-            return "current"
+            publish_status(error="The sync repository could not be reached")
+            return "current pipeline" if resume else "current"
         raise Unreachable(f"{error}\nWithout it the latest data is missing. To start anyway with the old data of this "
                           "computer, which the next sync replaces: SYNC=off ./run.sh start") from None
     state = remote.state
@@ -222,6 +246,8 @@ def acquire(takeover: bool = False) -> str:
         raise SyncError("the saved database comes from a newer version of TradeMeUp - run git pull first")
 
     current = mine["in_sync"] and mine["generation"] == state["generation"]
+    # A restart of the active computer is no change of computers and leaves the pipeline as it is
+    resume = " pipeline" if state.get("pipeline") and not remote.is_mine() else ""
     if not remote.is_mine():
         generation = state["generation"] + 1
         remote.publish({"active": {"id": me["id"], "name": me["name"]}, "generation": generation})
@@ -230,20 +256,22 @@ def acquire(takeover: bool = False) -> str:
     if not current:
         clear_outbox()
     FENCED.unlink(missing_ok=True)
-    update_local(generation=generation, active=True, in_sync=current, release_pending=False, pushed=time.time())
+    update_local(generation=generation, active=True, in_sync=current, release_pending=False, pushed=time.time(),
+                 warned=False, resume=bool(resume) or (not current and mine.get("resume", False)))
+    publish_status(remote)
     if current:
-        return "current"
+        return "current" + resume
     say(f"loading the data of {state['saved_by']} from {local_text(state.get('saved'))}")
     shutil.rmtree(INBOX, ignore_errors=True)
     INBOX.mkdir(mode=0o700)
     for name, target in ((state["dump"], "live.backup"), (BACKTEST, BACKTEST)):
         if name in remote.files:
             (INBOX / target).write_bytes(git("cat-file", "blob", remote.files[name]))
-    return "restore"
+    return "restore" + (" pipeline" if local()["resume"] else "")
 
 
 def restored() -> None:
-    update_local(in_sync=True)
+    update_local(in_sync=True, resume=False)
     shutil.rmtree(INBOX, ignore_errors=True)
 
 
@@ -262,9 +290,13 @@ def clear_outbox() -> None:
         path.unlink()
 
 
-def push(release: bool = False) -> None:
+def push(release: bool = False, pipeline: str | None = None) -> None:
     """Upload the newest dump. The first one makes this computer the active one."""
     me = config()
+    if pipeline is None and PIPELINE.exists() and not local()["release_pending"]:
+        pipeline = PIPELINE.read_text(encoding="utf-8").strip()
+    if pipeline is not None:
+        update_local(pipeline=pipeline == "on")
     if release:
         update_local(release_pending=True)
     remote = Remote()
@@ -273,6 +305,7 @@ def push(release: bool = False) -> None:
         if not remote.is_mine() or not mine["in_sync"] or mine["generation"] != remote.state["generation"]:
             FENCED.touch()
             update_local(active=False, in_sync=False, release_pending=False)
+            publish_status(remote)
             raise SyncError(f"{remote.active_name()} has taken over, so the data of this computer was not uploaded. "
                             "Stop TradeMeUp here: ./run.sh stop")
         changes: dict = {}
@@ -295,11 +328,13 @@ def push(release: bool = False) -> None:
         changes["active"] = None
     elif not dumps:
         return
+    changes["pipeline"] = local()["pipeline"]
     remote.publish(changes, dumps)
     for path in live + backtest:
         path.unlink(missing_ok=True)
     update_local(generation=remote.state["generation"], active=not release, in_sync=True,
                  release_pending=False, pushed=time.time(), warned=False)
+    publish_status(remote)
     git("gc", "--quiet", "--prune=now")
     say(f"saved to the sync repository{', this computer is no longer active' if release else ''}")
 
@@ -308,6 +343,7 @@ def diverge() -> None:
     """The stack starts without the sync. Its data is then not the shared one, unless it was before."""
     if not owns():
         update_local(active=False, in_sync=False)
+        publish_status(error="Started without the sync. This data is replaced at the next normal start")
 
 
 # ----- Timer -----
@@ -331,8 +367,11 @@ def tick() -> None:
             push()
         elif remote.state and (not remote.is_mine() or remote.state["generation"] != mine["generation"]):
             push()  # reports that another computer took over
+        else:
+            publish_status(remote)
     except (Unreachable, Conflict) as error:
         say(str(error))
+        publish_status(error="The data could not be uploaded")
         if time.time() - mine["pushed"] > LATE_SECONDS and not mine.get("warned"):
             notify("The data has not been saved to GitLab for hours. See: python3 scripts/sync.py status")
             update_local(warned=True)
@@ -398,8 +437,13 @@ def install_timer() -> None:
         subprocess.run(["systemctl", "--user", *command], check=True)
 
 
-def status() -> None:
+def status(short: bool = False) -> None:
     me, mine = config(), local()
+    if short:
+        remote = Remote()
+        active = f"{remote.active_name()}{' (this computer)' if remote.is_mine() else ''}"
+        print(f"Active: {active}, last saved {local_text(remote.state.get('saved'))}" if remote.state else "No data saved yet")
+        return
     print(f"this computer  {me['name']}")
     print(f"repository     {me['remote']}")
     if mine["release_pending"]:
@@ -410,6 +454,7 @@ def status() -> None:
         return
     print(f"active         {remote.active_name()}{' (this computer)' if remote.is_mine() else ''}")
     print(f"last saved     {local_text(remote.state.get('saved'))} by {remote.state.get('saved_by')}")
+    print(f"pipeline       {'runs' if remote.state.get('pipeline') else 'does not run'} on the active computer")
     print(f"kept dumps     {sum(name.startswith('live-') for name in remote.files)}")
 
 
@@ -424,12 +469,14 @@ def main() -> int:
     command.add_argument("name")
     command.add_argument("--remote", required=True)
     command.add_argument("--no-timer", action="store_true")
-    commands.add_parser("status", help="which computer is active, and the last saved state")
+    command = commands.add_parser("status", help="which computer is active, and the last saved state")
+    command.add_argument("--short", action="store_true", help="one line")
     commands.add_parser("tick", help="called by the timer")
     command = commands.add_parser("acquire", help="called by run.sh")
     command.add_argument("--takeover", action="store_true")
     command = commands.add_parser("push", help="called by run.sh")
     command.add_argument("--release", action="store_true")
+    command.add_argument("--pipeline", choices=("on", "off"), help="whether the pipeline runs")
     for name in ("restored", "owns", "diverge"):
         commands.add_parser(name, help="called by run.sh")
     args = parser.parse_args()
@@ -444,11 +491,13 @@ def main() -> int:
             if args.command == "acquire":
                 print(acquire(args.takeover))
             elif args.command == "push":
-                push(args.release)
+                push(args.release, args.pipeline)
+            elif args.command == "status":
+                status(args.short)
             elif args.command == "owns":
                 return 0 if owns() else 1
             else:
-                {"status": status, "tick": tick, "restored": restored, "diverge": diverge}[args.command]()
+                {"tick": tick, "restored": restored, "diverge": diverge}[args.command]()
     except SyncError as error:
         say(f"sync: {error}")
         return 1
