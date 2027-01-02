@@ -12,8 +12,8 @@ DARK_THEME = {
     "template": "plotly_dark",
     "paper_bgcolor": "rgba(0,0,0,0)",
     "plot_bgcolor": "rgba(0,0,0,0)",
-    "font": {"color": "#929aa1", "size": 11, "family": "Archivo, system-ui, sans-serif"},
-    "modebar": {"bgcolor": "rgba(0,0,0,0)", "color": "#6d757c", "activecolor": "#d3d7da"},
+    "font": {"color": "#8ea1ac", "size": 11, "family": "Archivo, system-ui, sans-serif"},
+    "modebar": {"bgcolor": "rgba(0,0,0,0)", "color": "#657a86", "activecolor": "#cfdae0"},
     "margin": {"l": 48, "r": 20, "t": 16, "b": 40},
     "colorway": [ACCENT, "#45c97c", "#e5b04a", "#ff6a5e", "#7f9cf5", "#a78bfa"],
 }
@@ -25,8 +25,8 @@ OVERVIEW_CONFIG = {"displaylogo": False, "modeBarButtons": [["toImage"]]}
 def apply_dark_theme(fig: go.Figure, **layout) -> go.Figure:
     """Give a figure the transparent dark look plus any extra layout options."""
     fig.update_layout(**{**DARK_THEME, **layout})
-    return fig.update_xaxes(gridcolor="#25292d", zerolinecolor="#3d444a").update_yaxes(
-        gridcolor="#25292d", zerolinecolor="#3d444a")
+    return fig.update_xaxes(gridcolor="#1f313b", zerolinecolor="#3a515e").update_yaxes(
+        gridcolor="#1f313b", zerolinecolor="#3a515e")
 
 
 @functools.cache

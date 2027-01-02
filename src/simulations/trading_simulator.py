@@ -1,11 +1,7 @@
 """Trading simulation engine that converts predictions into trade decisions."""
-import json
 import logging
-from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
-import pandas as pd
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -16,29 +12,18 @@ from src.models.predictions import Prediction, PredictionOutcome
 from src.models.processed_news import ProcessedNews
 from src.models.trading_simulation import TradingSimulation
 from src.services.entity_queries import priced_entity_ids
-from src.services.horizon_outcomes import (
-    HORIZON_SESSIONS,
-    SESSION_CLOSE,
-    entry_position,
-    forward_return,
-    naive_utc,
-    normalize_daily_bars,
-)
-from src.services.market_data import MINOR_UNITS, MarketDataProvider, period_covering
+from src.services.market_data import MarketDataProvider
 from src.services.market_regime import latest_regime
 from src.services.prediction_performance_service import PredictionPerformanceService
+from src.simulations.entry_quotes import EntryQuotes
 from src.simulations.exit_strategy import ATR_HISTORY_PERIOD, ExitStrategyCalculator
-from src.simulations.penny_stocks import (
-    DEFAULT_MIN_VALID_PRICE_USD,
-    DEFAULT_PENNY_THRESHOLD_USD,
-    DEFAULT_ULTRA_PENNY_THRESHOLD_USD,
-)
 from src.simulations.risk_calculations import (
     RiskCalculator,
     RiskInputs,
     configured_weights,
     risk_position_factor,
 )
+from src.simulations.simulation_config import load_simulation_config
 from src.simulations.transaction_costs import TransactionCostModel
 from src.utils.json_helpers import clean_numpy_types, ensure_dict, ensure_list, to_python_type
 from src.utils.prediction_math import (
@@ -59,23 +44,7 @@ LONGER_HORIZON_EVENT_TYPES = ("earnings", "guidance")
 ASSUMED_PORTFOLIO_USD = 5000
 BASELINE_POSITION_USD = 250
 
-# Sessions of an average volume, as in the quotes of Yahoo, and calendar days that surely contain them
-VOLUME_SESSIONS = 63
-DAYS_BEFORE_ENTRY = 110
-
-
-@dataclass(frozen=True)
-class PastEntry:
-    """What was known when a trade that has ended meanwhile was opened."""
-    snapshot: dict  # like a live quote, with the exchange rate of that day as "usd_rate"
-    bars: pd.DataFrame  # the sessions before the entry
-
-    def get_historical_data(self, ticker: str, period: str = "", interval: str = "1d") -> pd.DataFrame:
-        """Takes the place of the provider for the exit levels, which need the volatility before the entry."""
-        return self.bars
-
-
-class TradingSimulationEngine(TransactionCostModel):
+class TradingSimulationEngine(EntryQuotes, TransactionCostModel):
     """Simulate trades based on predictions and risk framework."""
 
     MIN_CONFIDENCE = 0.55
@@ -90,77 +59,19 @@ class TradingSimulationEngine(TransactionCostModel):
         risk_calculator: RiskCalculator | None = None,
         config_path: str | None = None,
     ):
+        super().__init__()
         # Use shared market_data instance by default to centralize rate limiting
         from src.services.market_data import market_data as _global_market_data
         self.market_data_provider = market_data_provider or _global_market_data
         self.performance_service = performance_service or PredictionPerformanceService()
-        self._market_cache: dict[str, dict] = {}
-        self._market_cache_ttl = timedelta(minutes=10)
 
         # Load simulation parameters from config
-        self.config = self._load_config(config_path)
+        self.config = load_simulation_config(config_path)
         self._update_thresholds_from_config()
         self.risk_calculator = risk_calculator or RiskCalculator(weights=configured_weights(self.config))
 
         # Initialize exit strategy calculator
         self.exit_calculator = ExitStrategyCalculator(config=self.config)
-
-    def _load_config(self, config_path: str | None = None) -> dict:
-        """Load simulation parameters from JSON config file."""
-        if config_path is None:
-            # Default path relative to project root
-            config_path = Path(__file__).parent.parent.parent / "config" / "simulation_params.json"
-        else:
-            config_path = Path(config_path)
-
-        try:
-            with open(config_path) as f:
-                config = json.load(f)
-                logger.info(f"Loaded simulation config from {config_path}")
-                return config
-        except FileNotFoundError:
-            logger.warning(f"Config file not found at {config_path}, using defaults")
-            return self._get_default_config()
-        except json.JSONDecodeError as e:
-            logger.error(f"Invalid JSON in config file: {e}, using defaults")
-            return self._get_default_config()
-
-    def _get_default_config(self) -> dict:
-        """Fallback default configuration if file not found."""
-        return {
-            "cost_parameters": {
-                "commission": {"per_share": 0.005},
-                "spread_bps": {"low_volatility": 4.0, "medium_volatility": 8.0, "high_volatility": 12.0},
-                "slippage_bps": {"normal": 5.0, "high_volatility": 9.0},
-                "market_impact_bps": {"small_order": 6.0, "medium_order": 12.0},
-                "overnight_financing": {"long_position_bps_per_day": 1.1, "short_position_bps_per_day": 1.4},
-                "short_borrow_costs": {"easy_to_borrow_annual_pct": 0.5},
-                "regulatory_fees": {"sec_fee_bps": 0.278}
-            },
-            "position_constraints": {
-                "max_position_size_pct": 10.0,
-                "max_daily_volume_participation_pct": 5.0
-            },
-            "decision_thresholds": {
-                "min_confidence": 0.55,
-                "min_expected_return_pct": 0.75,
-                "max_risk_score": 0.65,
-                "max_cost_ratio": 0.70
-            },
-            # Penny-stock handling. This block used to be missing here while a
-            # stray top-level "min_valid_price_usd" sat outside it - a key
-            # nothing reads, since every lookup goes through
-            # penny_stock_handling. Falling back to the shipped config's
-            # values keeps the fallback path behaving like the real one.
-            "penny_stock_handling": {
-                "enabled": True,
-                "price_threshold_usd": DEFAULT_PENNY_THRESHOLD_USD,
-                "ultra_penny_threshold_usd": DEFAULT_ULTRA_PENNY_THRESHOLD_USD,
-                "min_valid_price_usd": DEFAULT_MIN_VALID_PRICE_USD,
-                "cost_method": "per_share_only",
-                "max_cost_bps_cap": 1000,
-            },
-        }
 
     def _update_thresholds_from_config(self):
         """Update decision thresholds from loaded config."""
@@ -200,85 +111,6 @@ class TradingSimulationEngine(TransactionCostModel):
         if liquidity == "abundant":
             return 0.2
         return 0.5
-
-    def _get_market_snapshot(self, ticker: str) -> dict | None:
-        now = datetime.now(UTC)
-        cached = self._market_cache.get(ticker)
-        if cached and now - cached["timestamp"] <= self._market_cache_ttl:
-            return cached["data"]
-
-        data = self.market_data_provider.get_live_price(ticker)
-        if not data:
-            return None
-
-        self._market_cache[ticker] = {"timestamp": now, "data": data}
-        return data
-
-    def _daily_bars(self, symbol: str, since: datetime) -> pd.DataFrame | None:
-        """Daily bars that begin long enough before ``since`` for averages."""
-        days = (datetime.now(UTC) - since).days + DAYS_BEFORE_ENTRY
-        return normalize_daily_bars(self.market_data_provider.get_historical_data(
-            symbol, period=period_covering(days), interval="1d"))
-
-    def _past_entry(self, prediction: Prediction, known_to_have_ended: bool) -> tuple[bool, PastEntry | None]:
-        """Whether the horizon of a prediction is over, and then the entry its return counts from.
-
-        The entry is None if prices are missing. Such a trade must not be opened at
-        today's price, which has nothing to do with its result.
-        """
-        sessions, made_at = HORIZON_SESSIONS.get(prediction.horizon), getattr(prediction, "created_at", None)
-        if sessions is None or made_at is None:
-            return known_to_have_ended, None
-        made_at = made_at if made_at.tzinfo else made_at.replace(tzinfo=UTC)
-        # A session never takes less than a calendar day, so new predictions need no download
-        if not known_to_have_ended and datetime.now(UTC) - made_at < timedelta(days=sessions):
-            return False, None
-
-        bars = self._daily_bars(prediction.entity_id, made_at)
-        if bars is None:
-            return True, None  # it may be over, so today's price could be the wrong one
-        position = entry_position(bars, made_at)
-        last = position + sessions
-        if last >= len(bars) or bars.index[last] + SESSION_CLOSE > naive_utc(datetime.now(UTC)):
-            return known_to_have_ended, None
-        if forward_return(bars, made_at, sessions) is None:
-            return True, None  # the last session has closed, but its price is not final yet
-        quote = self._get_market_snapshot(prediction.entity_id)  # only it knows the currency
-        if position == 0 or not quote:
-            return True, None
-
-        before, entered_at = bars.iloc[:position], bars.index[position] + SESSION_CLOSE
-        price, previous = float(bars["Close"].iloc[position]), float(before["Close"].iloc[-1])
-        volume = before["Volume"].tail(VOLUME_SESSIONS).mean() if "Volume" in before else None
-        currency = quote.get("currency") or "USD"
-        return True, PastEntry({
-            "price": price,
-            "currency": quote.get("currency"),
-            "usd_rate": self._past_usd_rate(MINOR_UNITS.get(currency, currency), made_at),
-            "change_percent": (price / previous - 1) * 100 if previous > 0 else None,
-            "average_volume": None if volume is None or pd.isna(volume) else float(volume),
-            "timestamp": entered_at.to_pydatetime().replace(tzinfo=UTC),
-        }, before)
-
-    def _past_usd_rate(self, currency: str, at: datetime) -> float | None:
-        if currency == "USD":
-            return 1.0
-        rates = self._daily_bars(f"{currency}USD=X", at)
-        position = 0 if rates is None else entry_position(rates, at)
-        return float(rates["Close"].iloc[position - 1]) if position else None
-
-    def _price_in_usd(self, snapshot: dict | None) -> float | None:
-        """Price of a quote in USD, in which the costs and limits are; None without an exchange rate."""
-        price, currency = (snapshot or {}).get("price") or 0.0, (snapshot or {}).get("currency") or "USD"
-        if currency in MINOR_UNITS:
-            price, currency = price / 100, MINOR_UNITS[currency]
-        if currency == "USD":
-            return price
-        if "usd_rate" in snapshot:
-            rate = snapshot["usd_rate"]
-        else:
-            rate = (self._get_market_snapshot(f"{currency}USD=X") or {}).get("price")
-        return price * rate if rate else None
 
     def _calculate_decision(
         self,
@@ -465,10 +297,7 @@ class TradingSimulationEngine(TransactionCostModel):
 
         predicted_direction = self._get_predicted_direction(prediction)
         expected_return_pct = self._get_expected_return_pct(prediction)
-        # A calibrated confidence of 0.0 is a verdict, not a missing value
-        confidence = prediction.calibrated_confidence
-        if confidence is None:
-            confidence = prediction.confidence or 0.0
+        confidence = self._confidence(prediction)
 
         performance, actual_return_pct = self._resolve_actual_return(db, prediction, entity)
 
@@ -498,11 +327,7 @@ class TradingSimulationEngine(TransactionCostModel):
         confidence = to_python_type(confidence)
 
         regime = self._get_latest_regime(db, prediction.created_at) if past else self._get_latest_regime(db)
-        volatility_regime = None
-        regime_confidence = None
-        if regime:
-            volatility_regime = (regime.regime or {}).get("volatility")
-            regime_confidence = (regime.regime_probabilities or {}).get("current_regime_confidence")
+        volatility_regime = (regime.regime or {}).get("volatility") if regime else None
 
         market_snapshot = past.snapshot if past else self._get_market_snapshot(entity.entity_id)
         if market_snapshot is None and existing and existing.decision:
@@ -529,13 +354,7 @@ class TradingSimulationEngine(TransactionCostModel):
         converted = self._price_in_usd(market_snapshot)
         price_usd = price if converted is None else converted
 
-        # Calculate dynamic share count based on price (higher shares for ultra-pennies)
-        shares = self._calculate_dynamic_shares(price_usd)
-        if price_usd > 0 and not self._is_penny_stock(price_usd):
-            # Costs belong to the position that is taken. A fixed share count
-            # spread the minimum commission over 50,000 USD at 500 USD a share.
-            shares = self.baseline_position_usd / price_usd
-
+        shares = self._shares_for_costs(price_usd)
         total_cost_bps, cost_breakdown = self._estimate_costs_bps(
             price=price_usd,
             volatility_regime=volatility_regime,
@@ -559,22 +378,9 @@ class TradingSimulationEngine(TransactionCostModel):
         # Calculate daily volume and initial metrics for risk calculation
         daily_volume_usd = daily_volume * converted if daily_volume and converted else 0
 
-        # Risk of the unreduced position: a FIXED DOLLAR AMOUNT baseline (not fixed shares!)
         baseline_position_size_pct = (self.baseline_position_usd / self.portfolio_usd) * 100
-        risk_result = self.risk_calculator.calculate(RiskInputs(
-            model_uncertainty=1.0 - min(max(confidence, 0.0), 1.0),
-            # Known only afterwards. Feeding it in let the outcome decide
-            # position size, exit levels and the trade itself.
-            divergence_pct=None,
-            volatility_regime=volatility_regime,
-            liquidity_stress=self._regime_liquidity_stress(regime),
-            regime_confidence=regime_confidence,
-            transaction_cost_ratio=min(max(cost_ratio, 0.0), 1.0),
-            market_impact_bps=cost_breakdown.get("market_impact_bps", 0.0),
-            correlation_breakdown=None,
-            position_size_pct=baseline_position_size_pct,
-            daily_volume_usd=daily_volume_usd,
-        ))
+        risk_result = self._assess_risk(regime, confidence, cost_ratio, cost_breakdown,
+                                        baseline_position_size_pct, daily_volume_usd)
         position_size_pct = self._risk_adjusted_size_pct(baseline_position_size_pct, risk_result["risk_score"])
         position_value = (self.portfolio_usd * position_size_pct) / 100
 
@@ -619,15 +425,8 @@ class TradingSimulationEngine(TransactionCostModel):
             "predicted_direction": predicted_direction,
             "actual_direction": performance.get("actual_direction") if performance else None,
             "strategy_result": performance.get("strategy_result") if performance else None,
-            "market_snapshot": {
-                "price": price,
-                "price_usd": price_usd if converted is not None else None,
-                "currency": market_snapshot.get("currency") if market_snapshot else None,
-                "change_percent": market_snapshot.get("change_percent") if market_snapshot else None,
-                "timestamp": market_snapshot.get("timestamp").isoformat() if market_snapshot else None,
-                "volume": daily_volume,
-                "volume_usd": daily_volume_usd,
-            },
+            "market_snapshot": self._stored_snapshot(market_snapshot, price, converted, daily_volume,
+                                                     daily_volume_usd),
             "position_info": {
                 "shares": shares,
                 "shares_base": self.DEFAULT_SHARES,
@@ -665,6 +464,54 @@ class TradingSimulationEngine(TransactionCostModel):
             "simulation_metadata": clean_numpy_types(simulation_payload),
             "created_at": existing.created_at if opened else datetime.now(UTC),
         })
+
+    @staticmethod
+    def _confidence(prediction: Prediction) -> float:
+        """Calibrated confidence; 0.0 is a verdict there, not a missing value."""
+        if prediction.calibrated_confidence is not None:
+            return prediction.calibrated_confidence
+        return prediction.confidence or 0.0
+
+    def _shares_for_costs(self, price_usd: float) -> float:
+        """Number of shares for which the costs are estimated."""
+        if price_usd > 0 and not self._is_penny_stock(price_usd):
+            # Costs belong to the position that is taken. A fixed share count
+            # spread the minimum commission over 50,000 USD at 500 USD a share.
+            return self.baseline_position_usd / price_usd
+        # Calculate dynamic share count based on price (higher shares for ultra-pennies)
+        return self._calculate_dynamic_shares(price_usd)
+
+    def _assess_risk(self, regime: MarketRegime | None, confidence: float, cost_ratio: float, cost_breakdown: dict,
+                     position_size_pct: float, daily_volume_usd: float) -> dict:
+        """Risk of the unreduced position: a FIXED DOLLAR AMOUNT baseline (not fixed shares!)"""
+        return self.risk_calculator.calculate(RiskInputs(
+            model_uncertainty=1.0 - min(max(confidence, 0.0), 1.0),
+            # Known only afterwards. Feeding it in let the outcome decide
+            # position size, exit levels and the trade itself.
+            divergence_pct=None,
+            volatility_regime=(regime.regime or {}).get("volatility") if regime else None,
+            liquidity_stress=self._regime_liquidity_stress(regime),
+            regime_confidence=(regime.regime_probabilities or {}).get("current_regime_confidence") if regime else None,
+            transaction_cost_ratio=min(max(cost_ratio, 0.0), 1.0),
+            market_impact_bps=cost_breakdown.get("market_impact_bps", 0.0),
+            correlation_breakdown=None,
+            position_size_pct=position_size_pct,
+            daily_volume_usd=daily_volume_usd,
+        ))
+
+    @staticmethod
+    def _stored_snapshot(snapshot: dict | None, price: float, price_usd: float | None, volume: float | None,
+                         volume_usd: float) -> dict:
+        """The quote of the entry as it is kept with the simulation; ``price_usd`` is None without an exchange rate."""
+        return {
+            "price": price,
+            "price_usd": price_usd,
+            "currency": snapshot.get("currency") if snapshot else None,
+            "change_percent": snapshot.get("change_percent") if snapshot else None,
+            "timestamp": snapshot.get("timestamp").isoformat() if snapshot else None,
+            "volume": volume,
+            "volume_usd": volume_usd,
+        }
 
     @staticmethod
     def _opening_quote(existing: TradingSimulation | None) -> dict | None:

@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import delete, select
 
 from scripts.run_continuous_pipeline import PHASES, ContinuousPipeline
-from src.agents import entity_mapping_agent as entity_module
+from src.agents import ticker_lookup
 from src.agents.content_understanding_agent import ContentUnderstandingAgent
 from src.agents.entity_mapping_agent import MAX_ENTITY_ATTEMPTS, EntityMappingAgent
 from src.agents.fact_verification_agent import FactVerificationAgent, worth_verifying
@@ -209,15 +209,15 @@ def test_confirmed_tickers_are_remembered_across_agents(monkeypatch):
 
     def ticker(symbol):
         lookups.append(symbol)
-        return SimpleNamespace(info={"symbol": symbol} if symbol in ("GOOD", entity_module.PROBE_SYMBOL) else {})
+        return SimpleNamespace(info={"symbol": symbol} if symbol in ("GOOD", ticker_lookup.PROBE_SYMBOL) else {})
 
-    monkeypatch.setattr(entity_module.yf, "Ticker", ticker)
+    monkeypatch.setattr(ticker_lookup.yf, "Ticker", ticker)
     for _ in range(2):
         agent = EntityMappingAgent()
         assert agent._verify_ticker_online("GOOD") is True
         assert agent._verify_ticker_online("BAD") is False
     # An empty answer counts only while the provider knows a symbol that certainly exists
-    assert lookups == ["GOOD", *["BAD", entity_module.PROBE_SYMBOL] * 2]
+    assert lookups == ["GOOD", *["BAD", ticker_lookup.PROBE_SYMBOL] * 2]
 
 
 def test_suggested_tickers_are_looked_up_in_parallel_and_only_once(monkeypatch):
@@ -227,7 +227,7 @@ def test_suggested_tickers_are_looked_up_in_parallel_and_only_once(monkeypatch):
     lookups = []
 
     def ticker(symbol):
-        if symbol == entity_module.PROBE_SYMBOL:  # asked only if BAD is answered before GOOD
+        if symbol == ticker_lookup.PROBE_SYMBOL:  # asked only if BAD is answered before GOOD
             return SimpleNamespace(info={"symbol": symbol})
         lookups.append(symbol)
         barrier.wait()
@@ -235,7 +235,7 @@ def test_suggested_tickers_are_looked_up_in_parallel_and_only_once(monkeypatch):
             info={"symbol": symbol, "longName": "Good Inc."} if symbol == "GOOD" else {}
         )
 
-    monkeypatch.setattr(entity_module.yf, "Ticker", ticker)
+    monkeypatch.setattr(ticker_lookup.yf, "Ticker", ticker)
     agent = EntityMappingAgent()
     agent._verify_suggested_tickers([
         {"entities": [{"type": "company", "ticker": t} for t in ("GOOD", "BAD", "KNOWN", "None", None)]},

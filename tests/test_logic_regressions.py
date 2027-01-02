@@ -200,7 +200,7 @@ def test_sparse_calibration_bucket_keeps_raw_confidence():
 def test_correct_short_calls_count_as_gains(monkeypatch):
     predictions = [
         SimpleNamespace(direction_probabilities={'down': 1.0}, expected_return={},
-                        actual_return=-2.0 - i, horizon='1d')
+                        actual_return=-2.0 - i, horizon='1d', created_at=datetime(2026, 1, 5 + i, tzinfo=UTC))
         for i in range(6)
     ]
     monkeypatch.setattr(
@@ -603,7 +603,8 @@ def test_sharpe_ratio_is_annualised_by_horizon(monkeypatch):
     def sharpe(horizon):
         predictions = [
             SimpleNamespace(direction_probabilities={'up': 1.0}, expected_return={},
-                            actual_return=1.0 + i, horizon=horizon)
+                            actual_return=1.0 + i, horizon=horizon,
+                            created_at=datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=30 * i))
             for i in range(6)
         ]
         monkeypatch.setattr(
@@ -613,6 +614,23 @@ def test_sharpe_ratio_is_annualised_by_horizon(monkeypatch):
         return ModelPerformanceMonitor(MagicMock()).calculate_accuracy_metrics('m')['sharpe_ratio']
 
     assert sharpe('1d') == pytest.approx(sharpe('20d') * np.sqrt(20))
+
+
+def test_calls_of_one_day_are_one_result_for_the_sharpe_ratio(monkeypatch):
+    def sharpe(calls_per_day):
+        predictions = [
+            SimpleNamespace(direction_probabilities={'up': 1.0}, expected_return={}, horizon='1d',
+                            actual_return=result, created_at=datetime(2026, 1, 5 + day, tzinfo=UTC))
+            for day, result in enumerate([2.0, -1.0, 1.5, -0.5]) for _ in range(calls_per_day)
+        ]
+        monkeypatch.setattr(
+            'src.agents.model_performance_monitor.predictions_with_outcomes',
+            lambda *_, **__: predictions,
+        )
+        return ModelPerformanceMonitor(MagicMock()).calculate_accuracy_metrics('m')['sharpe_ratio']
+
+    assert sharpe(50) == pytest.approx(sharpe(2))
+    assert sharpe(2) == pytest.approx(0.5 / np.std([2.0, -1.0, 1.5, -0.5], ddof=1) * np.sqrt(252))
 
 
 @pytest.mark.parametrize('recent, accuracy, rmse, alarm', [
@@ -706,7 +724,7 @@ def test_failed_ticker_suggestion_does_not_block_a_later_correct_one(monkeypatch
 
 
 def test_every_known_ticker_is_well_formed():
-    from src.agents.entity_mapping_agent import normalize_ticker_symbol
+    from src.agents.entity_catalog import normalize_ticker_symbol
 
     tickers = EntityMappingAgent.KNOWN_TICKERS
     assert 'AAPL' in tickers
@@ -715,7 +733,7 @@ def test_every_known_ticker_is_well_formed():
 
 
 def test_long_foreign_tickers_and_share_classes_are_accepted():
-    from src.agents.entity_mapping_agent import normalize_ticker_symbol
+    from src.agents.entity_catalog import normalize_ticker_symbol
     from src.gui.tabs.charts.callbacks.tab_management import TICKER
     from src.services.portfolio_ledger import _SYMBOL
 
@@ -926,7 +944,8 @@ def test_position_size_of_the_simulation_comes_from_the_config(tmp_path):
 
 def test_usual_company_names_lead_to_their_listing():
     from src.agents import entity_catalog
-    from src.agents.entity_mapping_agent import EntityMappingAgent, normalize_ticker_symbol
+    from src.agents.entity_catalog import normalize_ticker_symbol
+    from src.agents.entity_mapping_agent import EntityMappingAgent
 
     agent = EntityMappingAgent()
     agent._market_data_unreachable = True  # needs no lookup

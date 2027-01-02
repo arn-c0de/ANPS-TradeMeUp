@@ -3,6 +3,7 @@
 The strategies are in ``config/strategies``, their rules in ``src/strategies/rules``. The
 tests run in Simulations > Strategies and news.
 """
+from collections import Counter
 from datetime import date
 
 import dash
@@ -15,7 +16,7 @@ from src.gui.utils.callbacks import safe_callback
 from src.gui.utils.company_logos import company_label
 from src.gui.utils.icons import icon, icon_text
 from src.gui.utils.key_figures import counted
-from src.gui.utils.strategy_style import EVIDENCE_COLORS, percent, verdict_badge
+from src.gui.utils.strategy_style import evidence_mark, percent, verdict_badge
 from src.gui.utils.ticks import tab_opened
 from src.gui.utils.time_format import local_time
 from src.models.database import utc_now
@@ -35,6 +36,7 @@ from src.strategies.universe import company_names
 STYLE_ICONS = {"scalping": "zap", "day": "clock", "swing": "trending-up", "position": "layers"}
 POLL_MS = 2000
 _STOCKS_SHOWN = 15
+_SHORT_LIST = 20  # up to this many strategies, the categories are open
 SORTINGS = {"category": "Category", "signals": "Signals first", "test": "Best in our test"}
 
 
@@ -232,7 +234,7 @@ def strategy_card(strategy: Strategy, result: dict, now: html.Div | None = None,
                 dbc.Badge(counted(number, "signal"), color="primary") if number else None,
                 dbc.Badge("Running", color="primary") if running else None,
                 dbc.Badge(strategy.category, color="secondary"),
-                dbc.Badge(f"Evidence: {EVIDENCE[strategy.evidence].lower()}", color=EVIDENCE_COLORS[strategy.evidence]),
+                evidence_mark(strategy.evidence, "Evidence"),
                 verdict_badge(result["alone"]["verdict"]) if "alone" in result and not result["alone"].get("outdated") else None,
             ], className="strategy-badges"),
         ]),
@@ -261,6 +263,26 @@ def strategy_card(strategy: Strategy, result: dict, now: html.Div | None = None,
     ], className="strategy")
 
 
+def number_of(strategies: int) -> str:
+    return f"{strategies} {'strategy' if strategies == 1 else 'strategies'}"
+
+
+def by_category(strategies: list[Strategy], cards: list, now: dict[str, str], is_open: bool) -> list[html.Details]:
+    """The cards below their categories. ``now``: what a strategy has to say today, named in the heading."""
+    groups: dict[str, list] = {}
+    for strategy, card in zip(strategies, cards, strict=True):
+        groups.setdefault(strategy.category, []).append((strategy, card))
+    return [html.Details([
+        html.Summary([
+            html.Span(category, className="strategy-group-name"),
+            html.Small(number_of(len(members)), className="text-muted"),
+            *(dbc.Badge(f"{number} {text}", color="primary")
+              for text, number in Counter(now[strategy.id] for strategy, _ in members if strategy.id in now).items()),
+        ]),
+        *(card for _, card in members),
+    ], open=is_open, className="strategy-group") for category, members in groups.items()]
+
+
 def register_callbacks(app) -> None:
     @app.callback(
         Output("strategy-list", "children"), Output("strategy-count", "children"),
@@ -276,15 +298,23 @@ def register_callbacks(app) -> None:
         found, today = latest_signals(), local_time(utc_now()).date()
         fresh = found if found and date.fromisoformat(found["trade_on"]) >= today else None
         signals, coming = fresh["rows"] if fresh else {}, next_windows(today)
-        cards = []
-        for strategy in order_strategies(shown, order, results, signals):
+        cards, news = [], {}
+        ordered = order_strategies(shown, order, results, signals)
+        for strategy in ordered:
             signal, window = signals.get(strategy.id), coming.get(strategy.id)
             cards.append(strategy_card(
                 strategy, results.get(strategy.id, {}), now_part(strategy, signal, window, fresh, today),
                 _number(signal), window is not None and window.buy < today))
+            if _number(signal):
+                news[strategy.id] = "with signals"
+            elif window is not None and window.buy < today:
+                news[strategy.id] = "running"
         number = len(shown)
+        if order == "category":
+            # Whoever looks for something sees what was found
+            cards = by_category(ordered, cards, news, bool(categories or (search or "").strip()) or number <= _SHORT_LIST)
         return (cards or html.P("No strategy fits these filters.", className="text-muted"),
-                f"{number} {'strategy' if number == 1 else 'strategies'}")
+                number_of(number))
 
     @app.callback(
         Output("strategy-signals-status", "children"), Output("strategy-signals-poll", "disabled"),

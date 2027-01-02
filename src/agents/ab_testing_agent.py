@@ -8,7 +8,7 @@ from sqlalchemy import Row
 from sqlalchemy.orm import Session
 
 from src.models.predictions import Prediction, PredictionOutcome
-from src.services.horizon_outcomes import HORIZON_SESSIONS
+from src.services.horizon_outcomes import HORIZON_SESSIONS, holding_period
 from src.services.outcome_queries import predictions_with_outcomes, recent_model_versions
 from src.utils.prediction_math import direction_was_correct
 
@@ -28,6 +28,9 @@ class ABTestingAgent:
     - Traffic splitting and allocation
     - Test result analysis
     """
+
+    # Chance of naming a winner between equal models; shared by all comparisons of a batch
+    alpha = 0.05
 
     def __init__(self, db: Session):
         """Initialize A/B testing agent."""
@@ -88,7 +91,7 @@ class ABTestingAgent:
         # Statistical significance test (t-test)
         periods_a = self._period_accuracies(predictions_a, horizon)
         periods_b = self._period_accuracies(predictions_b, horizon)
-        significance = self._test_significance(periods_a, periods_b)
+        significance = self._test_significance(periods_a, periods_b, self.alpha)
 
         # Compare what was tested. The accuracy over all predictions can differ the
         # other way round if one period has most of them, and named the worse model.
@@ -133,11 +136,9 @@ class ABTestingAgent:
         their sessions. Counted one by one, equal models differed "significantly" most
         of the time.
         """
-        # Calendar days: 5 sessions are a week
-        length = max(1, round(HORIZON_SESSIONS[horizon] * 7 / 5))
         periods = defaultdict(list)
         for pred in predictions:
-            periods[pred.created_at.date().toordinal() // length].append(
+            periods[holding_period(pred.created_at, horizon)].append(
                 direction_was_correct(pred, pred.actual_return))
         return [sum(hits) / len(hits) for _, hits in sorted(periods.items())]
 
@@ -248,6 +249,8 @@ class ABTestingAgent:
 
         # Compare the current model with the others
         base_model = models[0]
+        # Four comparisons at 5% each name a winner by chance in one batch of five
+        self.alpha = 0.05 / (len(models) - 1)
 
         for variant_model in models[1:]:
             try:

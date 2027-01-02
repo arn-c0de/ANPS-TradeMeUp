@@ -342,9 +342,9 @@ def day_panel(events: list[CalendarEvent], selected: date, today: date, outlook:
               suggestions: html.Div | None = None) -> html.Div:
     """The selected day next to the month."""
     numbers = count()
-    chosen = [event for event in events if event.day == selected]
+    chosen = sorted((event for event in events if event.day == selected), key=_time_of)
     special = event_rows([event for event in chosen if not event.routine], numbers, outlook)
-    routine = [event_row(event, numbers, outlook) for event in sorted(chosen, key=_time_of) if event.routine]
+    routine = [event_row(event, numbers, outlook) for event in chosen if event.routine]
     return html.Div([
         html.Div([html.H6(_day_name(selected, today)),
                   _open_button("Open day", DAY, selected, "panel", "cal-crumb small", "Show this day with its times")],
@@ -492,9 +492,9 @@ def event_list(events: list[CalendarEvent], today: date, outlook: Outlook = Outl
     return html.Div([
         html.Section([
             html.H6(_day_name(day, today), className="text-info" if day == today else None),
-            *event_rows([event for event in items if not event.routine], numbers, outlook),
+            *event_rows(sorted((event for event in items if not event.routine), key=_time_of), numbers, outlook),
             routine(day, sum(event.routine for event in items)),
-        ], className="cal-section") for day, items in _by_day(events).items()
+        ], className="cal-section", **{"data-day": day.isoformat()}) for day, items in _by_day(events).items()
     ])
 
 

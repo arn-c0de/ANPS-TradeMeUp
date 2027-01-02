@@ -23,9 +23,9 @@ from src.gui.tabs.charts.utils import _build_overlay_shapes
 from src.gui.utils.plot_theme import DOWN, UP, apply_dark_theme
 from src.gui.utils.price_format import format_price
 
-BACKGROUND = "#0a0b0c"
-MUTED = "#929aa1"
-CLOSE_COLOR = "#d3d7da"
+BACKGROUND = "#0b151b"
+MUTED = "#8ea1ac"
+CLOSE_COLOR = "#cfdae0"
 # Fixed color per line, chosen to stay apart for color-blind readers as well
 MA_COLORS = {20: "#d28e05", 50: "#338ced", 200: "#e24d8b"}
 EMA_COLORS = {9: "#3fb8c9", 21: "#e76624"}
@@ -154,7 +154,7 @@ def _add_indicators(fig, df, history, labels, shown, intraday) -> list[pd.Series
     if "bb" in shown:
         lower, upper = bollinger_bands(close)
         add(lower, "BB low", MUTED, width=1)
-        add(upper, "BB high", MUTED, width=1, fill="tonexty", fillcolor="rgba(146, 154, 161, 0.08)")
+        add(upper, "BB high", MUTED, width=1, fill="tonexty", fillcolor="rgba(142, 161, 172, 0.08)")
     if "ma" in shown:
         for window, color in MA_COLORS.items():
             if not (intraday and window == 200):
@@ -225,12 +225,12 @@ def _style(fig: go.Figure, view: list[float], revision: str, meta: dict) -> go.F
         fig, autosize=True, margin={"l": 8, "r": 66, "t": 32, "b": 24}, showlegend=False,
         # Opaque: Plotly outlines the crosshair in the contrast color of the background
         paper_bgcolor=BACKGROUND, plot_bgcolor=BACKGROUND,
-        modebar={"bgcolor": "rgba(0,0,0,0)", "color": "#6d757c", "activecolor": "#d3d7da"},
+        modebar={"bgcolor": "rgba(0,0,0,0)", "color": "#657a86", "activecolor": "#cfdae0"},
         hovermode="x", hoversubplots="axis", hoverdistance=50, spikedistance=-1, dragmode="pan", bargap=0.25,
-        hoverlabel={"bgcolor": "#262a2e", "bordercolor": "#3d444a", "font": {"size": 12, "color": "#d3d7da"}},
+        hoverlabel={"bgcolor": "#22353f", "bordercolor": "#3a515e", "font": {"size": 12, "color": "#cfdae0"}},
         uirevision=revision, meta=meta,
     )
-    spike = {"showspikes": True, "spikemode": "across", "spikethickness": 1, "spikedash": "dot", "spikecolor": "#6d757c"}
+    spike = {"showspikes": True, "spikemode": "across", "spikethickness": 1, "spikedash": "dot", "spikecolor": "#657a86"}
     # The range always comes from the server, so the axes never keep an older one
     fresh = str(time.time())
     # Likewise, a dragged line shows its stored price, also when saving failed
@@ -338,4 +338,4 @@ def build_compare_figure(frames: dict[str, pd.DataFrame], *, timeframe: str, vie
     })
     _style(fig, visible, revision, {"timeframe": timeframe, "home": home, "history": False, "unit": "%", "weekly": weekly,
                                       "utcOffset": utc_offset(change.index, timeframe)})
-    return fig.update_yaxes(zeroline=True, zerolinecolor="#6d757c")
+    return fig.update_yaxes(zeroline=True, zerolinecolor="#657a86")

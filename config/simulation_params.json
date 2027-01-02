@@ -149,8 +149,9 @@
     "description": "Stop loss and take profit calculation parameters",
 
     "atr_based": {
-      "description": "ATR-based stops adapt to market volatility using Average True Range; min_risk_reward_ratio is not yet implemented",
+      "description": "ATR-based stops adapt to market volatility using Average True Range; the multipliers are for 5 sessions and scale_with_horizon adapts them with the square root of time; min_risk_reward_ratio is not yet implemented",
       "atr_period_days": 14,
+      "scale_with_horizon": true,
       "atr_multiplier_stop_loss": {
         "low": 1.5,
         "medium": 2.0,

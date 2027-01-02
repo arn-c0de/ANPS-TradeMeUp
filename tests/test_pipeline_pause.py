@@ -66,6 +66,63 @@ def test_a_phase_with_an_interval_waits_after_a_success_only(monkeypatch, worker
     assert len(runs) == 2
 
 
+def test_new_predictions_are_caught_up_after_a_long_gap(monkeypatch, worker):
+    from src.services import auto_prediction_processor
+
+    windows = []
+    monkeypatch.setattr(
+        auto_prediction_processor.auto_processor, "process_new_predictions",
+        lambda db, lookback_minutes: windows.append(lookback_minutes) or {"total_found": 0})
+    clock = iter([1000.0, 1000.0 + 90 * 60, 1000.0 + 91 * 60])
+    monkeypatch.setattr(module.time, "monotonic", lambda: next(clock))
+    for _ in range(3):
+        worker._auto_process_predictions()
+    # After a start everything of the last day, then the time since the run before
+    assert windows == [module.FIRST_LOOKBACK_MINUTES, 91 + module.LOOKBACK_SLACK_MINUTES,
+                       2 + module.LOOKBACK_SLACK_MINUTES]
+
+
+def test_a_failed_run_leaves_the_window_for_new_predictions_open(monkeypatch, worker):
+    from src.services import auto_prediction_processor
+
+    def fail(db, lookback_minutes):
+        raise OSError
+
+    monkeypatch.setattr(auto_prediction_processor.auto_processor, "process_new_predictions", fail)
+    with pytest.raises(OSError):
+        worker._auto_process_predictions()
+    assert worker._last_auto_process is None
+
+
+def test_ended_horizons_are_looked_for_once_an_hour():
+    phase = next(phase for phase in module.PHASES if phase.handler == "_resolve_horizon_outcomes")
+    assert phase.min_interval == module.RESOLVE_INTERVAL_SECONDS
+
+
+def test_batch_sizes_are_logged_only_when_they_change(worker, caplog):
+    worker.batch_sizes = dict(module.MAX_BATCH_SIZES)
+    with caplog.at_level("INFO", logger=module.logger.name):
+        worker._adjust_batch_sizes(1)
+        assert not caplog.records
+        worker._adjust_batch_sizes(module.SLOWDOWN_SECONDS + 1)
+        assert "Reduced batch sizes" in caplog.text
+
+
+def test_a_phase_is_one_line_in_the_log(monkeypatch, tmp_path):
+    from src.utils.activity_logger import ActivityLogger
+
+    log = ActivityLogger(str(tmp_path))
+    rows = []
+    monkeypatch.setattr(log, "_write_to_db", lambda *row: rows.append(row))
+    log.log_phase(3, "Content Analysis")
+    assert [row[3] for row in rows] == [">> PHASE 3: Content Analysis"]
+    assert len(log.activity_log.read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_the_worker_counts_its_backlog_like_the_control_tab():
+    assert set(module.BACKLOG_STAGES.values()) <= set(module.COUNT_PENDING)
+
+
 def test_a_lost_lock_ends_the_iteration(monkeypatch, worker):
     monkeypatch.setattr(module, "is_pipeline_paused", lambda: False)
 

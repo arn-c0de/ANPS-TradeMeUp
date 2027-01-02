@@ -22,6 +22,7 @@ from src.models.predictions import Prediction
 from src.models.processed_news import ProcessedNews
 from src.models.raw_news import RawNews
 from src.models.trading_simulation import TradingSimulation
+from src.services.news_records import processing_state
 from src.utils.cache import cached_query
 
 _TTL = 30
@@ -89,6 +90,45 @@ def agent_status(results: dict[str, list]) -> html.Div:
         html.Div([_chip(number, name, results.get(number)) for number, name, *_ in AGENTS], className="agent-grid"),
         html.Small("Green: a result in the last 24 hours. Gray: none, which is normal for an agent that found "
                    "nothing to do. Errors are in the server logs below.", className="text-muted d-block mt-2"),
+    ])
+
+
+# States of articles that are left out on purpose, and why
+_LEFT_OUT = {"duplicate": "Reprint of another article", "skipped": "Low quality score", "outdated": "Too old"}
+
+
+@cached_query(key_prefix="system:analysis_states", ttl=_TTL)
+def load_analysis_states(engine) -> dict[str, int]:
+    """Number of stored articles per result of processing_state()."""
+    state = processing_state().label("state")
+    articles = select(state).select_from(RawNews).outerjoin(
+        ProcessedNews, RawNews.news_id == ProcessedNews.news_id
+    ).outerjoin(DataQualityScore, RawNews.news_id == DataQualityScore.news_id).subquery()
+    with Session(engine) as db:
+        return {name: count for name, count in db.execute(
+            select(articles.c.state, func.count()).group_by(articles.c.state))}
+
+
+def analysis_view(states: dict[str, int]) -> html.Div:
+    """Share of the articles worth an analysis that have one, and why the others are left out."""
+    analyzed, failed, waiting = (states.get(name, 0) for name in ("analyzed", "failed", "waiting"))
+    wanted = analyzed + failed + waiting
+    left_out = [(reason, states[name]) for name, reason in _LEFT_OUT.items() if states.get(name)]
+    # Rounded down: 100% only when nothing is open
+    share = f"{analyzed * 1000 // wanted / 10:g}%" if wanted else "—"
+    open_parts = [f"{count:,} {name}" for name, count in (("waiting", waiting), ("failed", failed)) if count]
+    return html.Div([
+        html.Div([
+            html.Span("Articles analyzed", className="text-muted small"),
+            html.Div(share, className="metric-value"),
+        ], className="mb-2"),
+        dbc.Progress(value=analyzed / wanted * 100 if wanted else 0, color="success", className="mb-2"),
+        html.Small(", ".join([f"{analyzed:,} of {wanted:,} articles worth an analysis",
+                              *(open_parts or ["none waiting"])]), className="text-muted d-block mb-3"),
+        *([html.Div(f"Left out on purpose: {sum(count for _, count in left_out):,}",
+                    className="overview-heading mt-0 mb-1"),
+           html.Div([html.Div([html.Span(reason), html.Strong(f"{count:,}")], className="kv-row")
+                     for reason, count in left_out], className="mb-3")] if left_out else []),
     ])
 
 

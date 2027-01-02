@@ -815,10 +815,11 @@ def _card_line(horizon: str, card: dict) -> str:
     if not card["trades"]:
         return f"  {horizon:>3}  no trades"
     ic = "   -" if card["rank_ic"] is None else f"{card['rank_ic']:+.2f}"
+    held = "" if card.get("interval_coverage") is None else f"  90% range held {card['interval_coverage']:.0%}"
     return (f"  {horizon:>3}  {card['trades']:5d} trades on {card['days']:3d} days  "
             f"hit {card['hit_rate']:5.1%} (always up {card['always_up']:5.1%})  "
             f"net {card['net_bps']:+7.1f} bp [{card['net_bps_low']:+.0f} .. {card['net_bps_high']:+.0f}]  "
-            f"IC {ic}  {card['verdict']}")
+            f"at double costs {card['net_bps_double_costs']:+.1f}  IC {ic}{held}  {card['verdict']}")
 
 
 def show(command: str, result: dict) -> None:

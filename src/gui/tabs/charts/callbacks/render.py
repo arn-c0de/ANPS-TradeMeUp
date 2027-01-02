@@ -52,7 +52,7 @@ def register_render_callbacks(app):
     @app.callback(
         [Output("chart-display-area", "children"),
          Output("chart-drawn", "data")],
-        [Input("chart-tabs-store", "data"),
+        [Input("open-charts", "data"),
          Input("quad-mode-store", "data"),
          Input("chart-overlays-store", "data"),
          Input("layout-preset-dropdown", "value"),

@@ -46,6 +46,9 @@ def daily_closes(symbol: str, period: str, as_paid: bool = False) -> pd.Series |
     return closes if not closes.empty else None
 
 
+RATE_PERIOD = "max"  # the ledger takes purchases of any age
+
+
 class CurrencyConverter:
     """Exchange rates into one currency, today's and past ones."""
 
@@ -58,7 +61,8 @@ class CurrencyConverter:
 
     def history(self, currency: str) -> pd.Series | None:
         if currency not in self._history:
-            self._history[currency] = daily_closes(self._pair(currency), "10y")
+            # All of it: a purchase from before its first day got the oldest rate known
+            self._history[currency] = daily_closes(self._pair(currency), RATE_PERIOD)
         return self._history[currency]
 
     def rate(self, currency: str, on: date | None = None) -> float | None:
@@ -326,7 +330,7 @@ def value_history(
 
     value, cost, missing = pd.Series(0.0, index=days), pd.Series(0.0, index=days), []
     # Long enough for purchases from before the first day shown
-    world = _closes_in_base(BENCHMARK, "10y", portfolio.fx)
+    world = _closes_in_base(BENCHMARK, RATE_PERIOD, portfolio.fx)
     fund_shares: dict[date, float] = defaultdict(float)
     for symbol in traded:
         closes = daily_closes(symbol, period)

@@ -144,7 +144,7 @@ def _advice_row(item, headlines: dict, evidence: dict, plan: Plan, base: str) ->
         amount.append(html.Small(f"above your {plan.limits.position:.0%} limit", className="text-muted"))
     return html.Tr([
         _security(holding.symbol, holding.name, holding.prediction_ticker),
-        html.Td(dbc.Badge(label, color=color)),
+        html.Td(dbc.Badge(label, color=color, className="decision")),
         html.Td(amount, className="text-nowrap"),
         html.Td(f"{item.weight:.1%}"),
         _signal_cell(item.signal, holding.symbol),

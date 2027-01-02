@@ -5,8 +5,8 @@
  */
 (function() {
     const COLORS = {
-        up: '#45c97c', down: '#ff6a5e', neutral: '#929aa1', accent: '#1fb4ec', warning: '#e5b04a',
-        company: '#338ced', etf: '#9887ef', sector: '#d3d7da', topic: '#d28e05', news: '#929aa1',
+        up: '#45c97c', down: '#ff6a5e', neutral: '#8ea1ac', accent: '#1fb4ec', warning: '#e5b04a',
+        company: '#338ced', etf: '#9887ef', sector: '#cfdae0', topic: '#d28e05', news: '#8ea1ac',
     };
     // Checked for color blindness on the dark background; names and the panel tell groups apart as well
     const GROUPS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];
@@ -122,10 +122,10 @@
 
     function linkColor(link) {
         const [source, target] = [end(link.source), end(link.target)];
-        if (isMuted(source) || isMuted(target)) return fade('#3d444a', 0.12);
+        if (isMuted(source) || isMuted(target)) return fade('#3a515e', 0.12);
         const center = hovered || view.selected;
         const touched = view.path ? view.path.links.has(linkKey(link)) : source === center || target === center;
-        if (view.path && !touched) return fade('#3d444a', 0.12);
+        if (view.path && !touched) return fade('#3a515e', 0.12);
         const alpha = touched ? 0.95 : shade(0.25 + 0.5 * link.strength);
         if (link.kind === 'relation') return fade(signed(shade(link.effect)), Math.max(alpha, 0.8));
         if (link.kind === 'correlation') {
@@ -133,7 +133,7 @@
         }
         if (link.kind === 'article') return fade(signed(shade(link.effect)), alpha * 0.7);
         if (link.kind === 'topic') return fade(COLORS.topic, alpha * 0.6);
-        if (link.kind === 'sector') return fade('#6d757c', touched ? 0.7 : 0.22);
+        if (link.kind === 'sector') return fade('#657a86', touched ? 0.7 : 0.22);
         return fade(link.new ? COLORS.accent : COLORS.neutral, alpha);
     }
 
@@ -171,7 +171,7 @@
         if (node.kind !== 'news') {
             const label = new SpriteText(node.name.length > 26 ? `${node.name.slice(0, 25)}\u2026` : node.name);
             label.fontFace = 'Archivo, sans-serif';
-            label.color = node.kind === 'company' || node.kind === 'etf' ? '#d3d7da' : '#f5f7f8';
+            label.color = node.kind === 'company' || node.kind === 'etf' ? '#cfdae0' : '#f2f7f9';
             label.fontWeight = node.kind === 'company' || node.kind === 'etf' ? '500' : '700';
             // The same size on the screen from any distance
             label.textHeight = node.kind === 'sector' ? 0.024 : 0.019;
@@ -384,7 +384,7 @@
     function create(library3d) {
         const canvas = byId('graph-canvas');
         graph = library3d.ForceGraph3D({ controlType: 'orbit' })(canvas)
-            .backgroundColor('#0a0b0c').showNavInfo(false)
+            .backgroundColor('#0b151b').showNavInfo(false)
             .width(canvas.clientWidth).height(canvas.clientHeight)
             .nodeVal(size).nodeRelSize(3).nodeColor(nodeColor).nodeOpacity(0.95).nodeResolution(14)
             .nodeLabel(nodeTooltip).nodeThreeObjectExtend(true).nodeThreeObject(decorate)

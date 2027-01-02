@@ -13,6 +13,8 @@ The TradeMeUp system now includes comprehensive stop loss and take profit calcul
 1. **ATR-Based (Default)** - Most realistic approach
    - Uses Average True Range to adapt to each stock's volatility
    - 14-day ATR calculation period
+   - The multipliers are for 5 sessions and grow with the square root of the horizon: times 0.45 for one
+     session, times 2 for 20 (`scale_with_horizon`)
    - Multipliers scale with volatility regime (1.5x-4.0x)
    - Automatically adjusts for low/medium/high/stressed markets
 

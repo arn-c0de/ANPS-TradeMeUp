@@ -75,6 +75,13 @@ def hide_on_phones(table: dbc.Table, *headers: str) -> dbc.Table:
     return table
 
 
+def result_table(headers: list[str], rows: list[html.Tr], *secondary: str) -> html.Div:
+    """Small table that scrolls sideways; phones leave out the columns named in ``secondary``."""
+    table = dbc.Table([html.Thead(html.Tr([html.Th(header) for header in headers])), html.Tbody(rows)],
+                      size="sm", hover=True, className="mb-0")
+    return html.Div(hide_on_phones(table, *secondary), className="table-responsive")
+
+
 def stack_on_phones(table: dbc.Table, name: str, actions: str | None = None) -> dbc.Table:
     """Show each row in two lines on phones: name and buttons above, the figures below.
 

@@ -6,11 +6,16 @@ PredictionAgent loads from. Without a model on disk the agent falls back to
 its heuristic and labels its predictions ``heuristic_v1``. Every horizon gets
 its own model.
 
+The model is judged on the newest samples, by its probabilities as well as by
+its hits, and against the share of each direction before. Its probabilities are
+tempered with what models of earlier periods got wrong about later ones.
+
 Usage:
     python scripts/train_prediction_model.py --days 180
     python scripts/train_prediction_model.py --horizon 5 --dry-run
 """
 import argparse
+import json
 import logging
 import math
 import sys
@@ -22,12 +27,15 @@ from tempfile import TemporaryDirectory
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
+import numpy as np
 import pandas as pd
+from scipy.optimize import minimize_scalar
 
 from src.config.settings import settings
 from src.ml.feature_engineering import FeatureEngineer
 from src.models.database import SessionLocal
 from src.services.horizon_outcomes import HORIZON_SESSIONS
+from src.utils.prediction_math import temper
 from src.utils.script_logging import configure_script_logging
 
 configure_script_logging()
@@ -44,6 +52,14 @@ DEFAULT_MIN_SAMPLES = 200
 
 # Fraction of the (time-ordered) dataset held out for evaluation.
 TEST_FRACTION = 0.2
+
+# Parts of the time before the test period. Each but the first is predicted by a
+# model of the parts before it, which shows how far its probabilities can be trusted.
+WALK_FORWARD_PARTS = 4
+# Fewer samples say too little to fit on, or to correct probabilities with
+MIN_FOLD_SAMPLES = 30
+MIN_CALIBRATION_SAMPLES = 100
+TEMPERATURE_RANGE = (0.25, 10.0)
 
 
 def build_dataset(days: int, horizon: int):
@@ -66,7 +82,19 @@ def label_span(horizon: int) -> timedelta:
     return timedelta(days=math.ceil(horizon * 7 / 5) + 3)
 
 
-def fit(X, y):
+def event_weights(df: pd.DataFrame) -> pd.Series:
+    """Weight of each sample, so that all articles on one company and day count as one.
+
+    Thirty articles about one report share one price move. Counted thirty times,
+    the busiest days decide what the model learns.
+    """
+    if 'entity_id' not in df.columns:
+        return pd.Series(1.0, index=df.index)
+    days = pd.to_datetime(df['timestamp'], utc=True).dt.floor('D')
+    return 1.0 / df.groupby([df['entity_id'], days])['timestamp'].transform('size')
+
+
+def fit(X, y, sample_weights=None):
     """Fit a classifier that knows all three directions."""
     from xgboost import XGBClassifier
 
@@ -92,9 +120,64 @@ def fit(X, y):
         logger.warning("No training samples for class(es) %s", missing)
     X_fit = pd.concat([X, *[X.iloc[[0]]] * len(missing)], ignore_index=True)
     y_fit = [*y, *missing]
-    weights = [1.0] * len(X) + [0.0] * len(missing)
+    weights = [*([1.0] * len(X) if sample_weights is None else sample_weights), *[0.0] * len(missing)]
     model.fit(X_fit, y_fit, sample_weight=weights)
     return model
+
+
+def finished_before(timestamps: pd.Series, start, horizon: int) -> np.ndarray:
+    """Samples whose outcome was known at ``start``.
+
+    Later ones share price moves with what follows ``start`` and flatter a score.
+    """
+    return (timestamps <= start - label_span(horizon)).to_numpy()
+
+
+def walk_forward(X, y, timestamps: pd.Series, horizon: int, weights: pd.Series) -> tuple[np.ndarray, np.ndarray]:
+    """Probabilities for later samples from models that only saw earlier, finished ones.
+
+    Returns them with their labels; both are empty if the samples span too little time.
+    """
+    probabilities, labels = [np.empty((0, len(DIRECTION_TO_CLASS)))], [np.empty(0, dtype=int)]
+    for part in np.array_split(np.arange(len(X)), WALK_FORWARD_PARTS)[1:]:
+        if not len(part):
+            continue
+        known = finished_before(timestamps, timestamps.iloc[part[0]], horizon)
+        if known.sum() < MIN_FOLD_SAMPLES or y[known].nunique() < 2:
+            continue
+        probabilities.append(fit(X[known], y[known], weights[known]).predict_proba(X.iloc[part]))
+        labels.append(y.iloc[part].to_numpy())
+    return np.concatenate(probabilities), np.concatenate(labels)
+
+
+def log_losses(probabilities: np.ndarray, labels: np.ndarray) -> np.ndarray:
+    """Surprise of each outcome: 0 if it was certain, 1.1 for a third."""
+    return -np.log(np.clip(probabilities[np.arange(len(labels)), labels], 1e-12, None))
+
+
+def fit_temperature(probabilities: np.ndarray, labels: np.ndarray) -> float:
+    """Temperature at which the probabilities fit the outcomes best; 1 with too few of them."""
+    if len(labels) < MIN_CALIBRATION_SAMPLES:
+        return 1.0
+    found = minimize_scalar(
+        lambda temperature: log_losses(temper(probabilities, temperature), labels).mean(),
+        bounds=TEMPERATURE_RANGE, method="bounded")
+    return round(float(found.x), 3)
+
+
+def lead_over_prior(probabilities: np.ndarray, prior: np.ndarray, labels: np.ndarray,
+                    days: pd.Series) -> tuple[float, float]:
+    """How much less the outcomes surprise the model than the shares before, and the error of that.
+
+    Samples of one day share the move of the market, so the error counts days, not samples.
+    """
+    lead = pd.Series(log_losses(np.tile(prior, (len(labels), 1)), labels) - log_losses(probabilities, labels))
+    per_day = lead.groupby(days.to_numpy()).agg(["sum", "count"])
+    if len(per_day) < 2:
+        return float(lead.mean()), math.inf
+    spread = ((per_day["sum"] - per_day["count"] * lead.mean()) ** 2).sum()
+    error = math.sqrt(spread * len(per_day) / (len(per_day) - 1)) / len(lead)
+    return float(lead.mean()), float(error)
 
 
 def train(df, feature_names, min_samples: int, horizon: int = 5):
@@ -135,6 +218,7 @@ def train(df, feature_names, min_samples: int, horizon: int = 5):
 
     X = df[feature_names].astype(float).fillna(0.0)
     y = y.astype(int)
+    weights = event_weights(df)
 
     distribution = y.value_counts().to_dict()
     logger.info(
@@ -151,8 +235,8 @@ def train(df, feature_names, min_samples: int, horizon: int = 5):
     X_test, y_test = X.iloc[split:], y.iloc[split:]
     # Leave out samples whose outcome was not known yet when the test period
     # began. They share price moves with the test samples and flatter the score.
-    known = (df['timestamp'] <= df['timestamp'].iloc[split] - label_span(horizon)).to_numpy() \
-        if len(X_test) else [True] * len(X)
+    known = finished_before(df['timestamp'], df['timestamp'].iloc[split], horizon) \
+        if len(X_test) else np.full(len(X), True)
     X_train, y_train = X[known], y[known]
     if X_train.empty:
         raise SystemExit("The samples span too little time to hold out a test period.")
@@ -163,11 +247,38 @@ def train(df, feature_names, min_samples: int, horizon: int = 5):
         len(X_test),
     )
 
-    model = fit(X_train, y_train)
+    model = fit(X_train, y_train, weights[known])
 
     metrics = {'train_samples': len(X_train), 'test_samples': len(X_test)}
+    # The temperature that is judged knows nothing of the test period
+    earlier = walk_forward(
+        X.iloc[:split], y.iloc[:split], df['timestamp'].iloc[:split], horizon, weights.iloc[:split])
+    temperature = fit_temperature(*earlier)
 
     if len(X_test):
+        raw = model.predict_proba(X_test)
+        probabilities, labels = temper(raw, temperature), y_test.to_numpy()
+        # What someone states who only knows how often each direction came before
+        counts = np.bincount(y_train, minlength=len(DIRECTION_TO_CLASS)) + 1.0
+        prior = counts / counts.sum()
+        days = pd.to_datetime(df['timestamp'].iloc[split:], utc=True).dt.floor('D')
+        lead, error = lead_over_prior(probabilities, prior, labels, days)
+        outcomes = np.eye(len(DIRECTION_TO_CLASS))[labels]
+        metrics.update({
+            'log_loss': float(log_losses(probabilities, labels).mean()),
+            'prior_log_loss': float(log_losses(np.tile(prior, (len(labels), 1)), labels).mean()),
+            'brier': float(((probabilities - outcomes) ** 2).sum(axis=1).mean()),
+            'prior_brier': float(((prior - outcomes) ** 2).sum(axis=1).mean()),
+            'log_loss_lead': lead,
+            'log_loss_lead_error': error,
+        })
+        logger.info(
+            "Hold-out log loss: %.3f (shares before: %.3f), lead %.3f +/- %.3f at temperature %.2f",
+            metrics['log_loss'], metrics['prior_log_loss'], lead, error, temperature)
+        # The model that is saved has seen the test period, so its temperature may as well
+        temperature = fit_temperature(
+            np.concatenate([earlier[0], raw]), np.concatenate([earlier[1], labels]))
+
         predicted = model.predict(X_test)
         accuracy = float((predicted == y_test.to_numpy()).mean())
         # Always-predict-the-most-common-class baseline. An accuracy at or
@@ -182,7 +293,8 @@ def train(df, feature_names, min_samples: int, horizon: int = 5):
                 "Do not put this into production."
             )
 
-    model = fit(X, y)
+    metrics['temperature'] = temperature
+    model = fit(X, y, weights)
 
     importances = sorted(
         zip(feature_names, model.feature_importances_, strict=True),
@@ -198,18 +310,25 @@ def is_useful(metrics: dict, min_samples: int) -> bool:
     """Whether the model learned more than the most frequent direction.
 
     The lead has to exceed the standard error of the accuracy, otherwise every
-    few retrainings a worthless model passes by chance.
+    few retrainings a worthless model passes by chance. Its probabilities have
+    to beat the shares of the directions before as well: the expected return and
+    the confidence of a prediction come from them, not from the hits.
     """
     tests = metrics['test_samples']
     if not tests or metrics['train_samples'] + tests < min_samples:
+        return False
+    if metrics.get('log_loss_lead', math.inf) <= metrics.get('log_loss_lead_error', 0.0):
         return False
     accuracy = metrics['accuracy']
     standard_error = math.sqrt(accuracy * (1 - accuracy) / tests)
     return accuracy - metrics['majority_baseline'] > standard_error
 
 
-def save_model(model, model_version: str) -> Path:
-    """Write the fitted model where PredictionAgent looks for it."""
+def save_model(model, model_version: str, metrics: dict | None = None) -> Path:
+    """Write the fitted model where PredictionAgent looks for it.
+
+    ``metrics`` go into a file next to it, from which the agent reads the temperature.
+    """
     model_dir = Path(settings.model_path)
     model_dir.mkdir(parents=True, exist_ok=True)
     model_path = model_dir / f"{model_version}.ubj"
@@ -219,6 +338,11 @@ def save_model(model, model_version: str) -> Path:
     with TemporaryDirectory(dir=model_dir) as temporary_dir:
         temporary_path = Path(temporary_dir) / model_path.name
         model.save_model(temporary_path)
+        details_path = Path(temporary_dir) / "details.json"
+        # Without metrics the temperature of an earlier model must not stay
+        details_path.write_text(json.dumps(
+            {**(metrics or {}), "trained_at": datetime.now(UTC).isoformat()}, indent=2), encoding="utf-8")
+        details_path.replace(model_path.with_suffix(".json"))
         temporary_path.replace(model_path)
 
     logger.info("Saved model to %s", model_path)
@@ -269,7 +393,7 @@ def train_horizon(args, name: str, sessions: int) -> None:
         logger.info("%s model not saved, it is not useful yet. Metrics: %s", name, metrics)
         return
 
-    save_model(model, f"{args.model_version}_{name}")
+    save_model(model, f"{args.model_version}_{name}", metrics)
     logger.info(
         "Done. PredictionAgent will now use this model for %s predictions and label them "
         "'%s' instead of 'heuristic_v1'. Metrics: %s",

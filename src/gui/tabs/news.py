@@ -10,7 +10,7 @@ from dash import ALL, Input, Output, State, dcc, html, no_update
 from sqlalchemy import desc, distinct, func, select
 from sqlalchemy.orm import Session, aliased, load_only
 
-from src.gui.tabs.news_figures import load_news_figures, news_figures
+from src.gui.tabs.news_figures import STRONG_IMPACT, load_news_figures, news_figures
 from src.gui.utils.article_companies import companies_of, company_logos
 from src.gui.utils.callbacks import safe_callback
 from src.gui.utils.event_names import event_name
@@ -40,6 +40,7 @@ _SOURCES_TTL = 300
 
 # Articles the list shows
 MAX_ROWS = 100
+HIGH_IMPACT = 0.7  # as in the Statistics tab
 
 # The types the analysis prompt allows
 EVENT_TYPES = {
@@ -220,13 +221,19 @@ def _state_badge(article_state: str, original_title: str | None, max_impact: flo
         )
     if max_impact is not None:
         # Strength, not direction: green would read as good news
-        impact_color = "warning" if max_impact >= 0.4 else "secondary"
-
         return dbc.Badge(
-            f"Impact {max_impact:.2f}",
-            color=impact_color
+            [html.Span(className="meter", style={"--share": f"{max_impact:.0%}"}), f"{max_impact:.2f}"],
+            color="warning" if max_impact >= STRONG_IMPACT else "secondary",
+            title=f"Impact {max_impact:.2f}, from 0 to 1",
         )
     return dbc.Badge("No Impact", color="secondary")
+
+
+def _weight(max_impact: float | None) -> str:
+    """Class for the headline: the stronger the impact, the louder."""
+    if max_impact is None or max_impact < STRONG_IMPACT:
+        return "impact-low"
+    return "impact-high" if max_impact >= HIGH_IMPACT else ""
 
 
 def _news_row(raw_news: RawNews, processed: ProcessedNews | None, article_state: str,
@@ -244,7 +251,7 @@ def _news_row(raw_news: RawNews, processed: ProcessedNews | None, article_state:
         company_logos(companies),
         html.Div([_event_badge(processed), _sentiment_badge(processed),
                   _state_badge(article_state, original_title, max_impact)], className="news-badges"),
-    ], className="news-row"))
+    ], className=f"news-row {_weight(max_impact)}".strip()))
 
 
 def _day_card(day: str, rows: list[html.Div]) -> dbc.Card:

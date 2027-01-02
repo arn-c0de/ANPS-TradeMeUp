@@ -211,7 +211,7 @@ def register_charts_core(app):
 
     @app.callback(
         Output("chart-overlays-store", "data"),
-        [Input("chart-tabs-store", "data"), tab_opened("charts")],
+        [Input("open-charts", "data"), tab_opened("charts")],
         State("chart-overlays-store", "data"),
         prevent_initial_call=True,
     )

@@ -6,7 +6,9 @@ tick instead, which only advances while that tab is on screen (and once more
 right when it is opened, so its content is never stale).
 
 Opening a tab is also what first loads it: callbacks of tabs other than the
-dashboard set ``prevent_initial_call=True``, or they delay the page load.
+dashboard set ``prevent_initial_call=True``, or they delay the page load. The
+dashboard is loaded by its first tick as well, so a page that opens on another
+tab does not ask for its cards.
 """
 import functools
 import hashlib
@@ -15,6 +17,8 @@ import json
 import dash
 from dash import Input, Output, State, dcc
 from plotly.utils import PlotlyJSONEncoder
+
+from src.gui.utils.routing import VALID_MAIN_TAB_IDS
 
 LIVE_TABS = (
     "dashboard", "news", "predictions", "simulations", "statistics", "control", "system",
@@ -32,19 +36,25 @@ _TABS_LOADED_ON_OPENING = ("predictions", "simulations", "strategies", "charts",
 _SLOW_TABS = {"statistics": 30, "portfolio": 60, "trade": 30, "simulations": 15, "graph": 120, "calendar": 15}
 
 # Opening a tab always refreshes it. Half an interval of tolerance keeps timer
-# jitter from delaying a slow refresh by a whole interval.
+# jitter from delaying a slow refresh by a whole interval. The page load is the
+# first tick, unless the address names another tab: that one is opened a moment later.
 _ADVANCE_ACTIVE_TICK = f"""
 function(n_intervals, activeTab) {{
     const tabs = {list(LIVE_TABS)};
     const slow = {json.dumps(_SLOW_TABS)};
+    const keep = tabs.map(function() {{ return window.dash_clientside.no_update; }});
+    if (!window.tradeMeUpTick) {{
+        const wanted = window.location.hash.replace(/^#+/, "").trim();
+        if (wanted !== activeTab && {json.dumps(sorted(VALID_MAIN_TAB_IDS))}.includes(wanted)) {{ return keep; }}
+    }}
     const shown = window.tradeMeUpTick || {{}};
     const now = Date.now();
     const due = !document.hidden && (shown.tab !== activeTab
         || now - shown.time >= (slow[activeTab] || 0) * 1000 - 2500);
     if (due) {{ window.tradeMeUpTick = {{tab: activeTab, time: now}}; }}
-    return tabs.map(function(tab) {{
-        return due && tab === activeTab ? now : window.dash_clientside.no_update;
-    }});
+    return due ? tabs.map(function(tab) {{
+        return tab === activeTab ? now : window.dash_clientside.no_update;
+    }}) : keep;
 }}
 """
 
@@ -56,9 +66,9 @@ _CALM_SECONDS = 30
 
 _ADVANCE_CALM_TICK = f"""
 function(tick) {{
-    // The page load itself filled the cards
-    const last = window.tradeMeUpCalmTick || (window.tradeMeUpCalmTick = window.performance.timeOrigin);
-    if (!tick || tick - last < {_CALM_SECONDS * 1000 - 2500}) {{ return window.dash_clientside.no_update; }}
+    // The first tick of the dashboard fills the cards
+    const last = window.tradeMeUpCalmTick;
+    if (!tick || (last && tick - last < {_CALM_SECONDS * 1000 - 2500})) {{ return window.dash_clientside.no_update; }}
     window.tradeMeUpCalmTick = tick;
     return tick;
 }}
@@ -200,7 +210,11 @@ def live_callback(app, output, inputs, state=(), card=None, **kwargs):
 
     ``card`` is the id of the dashboard card around the content: while it is hidden,
     the function does not run and the browser is sent nothing but an empty card.
+
+    The page load starts no live callback, the first tick of the tab does. Pass
+    ``prevent_initial_call=False`` for content that no tick of a tab refreshes.
     """
+    kwargs.setdefault("prevent_initial_call", True)
     outputs = list(output) if isinstance(output, (list, tuple)) else [output]
     inputs = list(inputs) if isinstance(inputs, (list, tuple)) else [inputs]
     component = outputs[0].component_id
@@ -239,7 +253,6 @@ def register_tick_callback(app) -> None:
         [Output(_tick_id(tab), "data") for tab in LIVE_TABS],
         Input("interval-component", "n_intervals"),
         Input("tabs", "active_tab"),
-        prevent_initial_call=True,
     )
     app.clientside_callback(
         _ADVANCE_CALM_TICK, Output(CALM_TICK, "data"), tab_tick("dashboard"), prevent_initial_call=True,

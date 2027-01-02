@@ -11,7 +11,7 @@ import logging
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sqlalchemy.orm import Session
 
 from src.models.analysis import ImpactScore, SurpriseScore
@@ -423,15 +423,12 @@ class ImpactScoringAgent:
         Returns:
             List of (news_id,) tuples
         """
-        articles = db.execute(select(RawNews.news_id).join(
-            NewsEntityMapping,
-            RawNews.news_id == NewsEntityMapping.news_id
-        ).outerjoin(
-            ImpactScore,
-            RawNews.news_id == ImpactScore.news_id
-        ).where(
-            ImpactScore.score_id.is_(None)
-        ).group_by(RawNews.news_id).order_by(
+        # Two subqueries instead of joins: an article with several entities and scores
+        # gave a row for every pair of them, and the whole history was grouped
+        articles = db.execute(select(RawNews.news_id).where(
+            exists().where(NewsEntityMapping.news_id == RawNews.news_id),
+            ~exists().where(ImpactScore.news_id == RawNews.news_id),
+        ).order_by(
             RawNews.published_at.desc()  # Newest first
         ).limit(limit)).all()
 

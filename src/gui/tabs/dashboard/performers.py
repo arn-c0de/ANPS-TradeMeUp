@@ -168,7 +168,7 @@ def get_top_performers(engine, timeframe='24h', limit=10):
                         color="link",
                         title="View prediction details"
                     ),
-                    dbc.Badge(sim["decision"].upper(), color=decision_color(sim["decision"]), className="ms-2")
+                    dbc.Badge(sim["decision"].upper(), color=decision_color(sim["decision"]), className="decision ms-2")
                 ], className="rank-name"),
                 html.Strong(
                     expected_text,

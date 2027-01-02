@@ -7,7 +7,8 @@
 #                       database and run the maintenance in the background
 #   ./run.sh stop       shut the stack down
 #   ./run.sh restart    update the images, stop, then start
-#   ./run.sh rebuild    rebuild the images from scratch and restart
+#   ./run.sh full       stop, rebuild the images from scratch, then start
+#                       (also: ./run.sh rebuild)
 #   ./run.sh maintain   retrain the prediction model and score finished
 #                       predictions now, in the foreground
 #   ./run.sh backup     save the database to backups/ and check the file;
@@ -416,7 +417,7 @@ cmd_restart() {
 
 cmd_rebuild() {
     require_docker
-    keep_backtest_alive rebuild
+    keep_backtest_alive "$1"
     include_running_worker
     info "rebuilding images without cache"
     docker compose down
@@ -749,7 +750,7 @@ main() {
         start)   cmd_start ;;
         stop)    cmd_stop ;;
         restart) cmd_restart ;;
-        rebuild) cmd_rebuild ;;
+        full|rebuild) cmd_rebuild "$cmd" ;;
         maintain) cmd_maintain ;;
         backup)  cmd_backup ;;
         backtest) cmd_backtest "$@" ;;

@@ -71,6 +71,9 @@ def test_overlay_callback_updates_the_clicked_line(monkeypatch):
     app = dash.Dash(__name__)
     overlay_modal.register_overlay_modal_callbacks(app)
     callbacks = {entry["callback"].__name__: entry["callback"].__wrapped__ for entry in app.callback_map.values()}
+    update_brackets = next(
+        entry["callback"].__wrapped__ for entry in app.callback_map.values()
+        if "overlay-item-price" in str(entry["inputs"]) and "brackets" in str(entry["inputs"]))
     symbol = "TEST" + uuid4().hex[:12]
     tab = {"id": "test-tab", "symbol": symbol, "timeframe": "1d_1m"}
     tabs = {"tabs": [tab]}
@@ -94,7 +97,7 @@ def test_overlay_callback_updates_the_clicked_line(monkeypatch):
         second_id = second["brackets"][1]["id"]
 
         trigger("overlay-item-price", "value", **item_control)
-        result = callbacks["update_bracket_items"](
+        result = update_brackets(
             [15], ["First"], ["#123456"], [["visible"]], [None],
             [item_control], [item_control], [item_control], [item_control], [item_control],
             overlays, tabs,

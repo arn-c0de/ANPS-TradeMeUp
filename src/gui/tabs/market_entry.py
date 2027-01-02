@@ -21,7 +21,7 @@ from src.services.market_entry import (
 )
 
 _CHART_LEAD = pd.Timedelta(days=90)  # shown before the high
-_STEP_COLOR, _HIGH_COLOR = "#e5b04a", "#929aa1"
+_STEP_COLOR, _HIGH_COLOR = "#e5b04a", "#8ea1ac"
 
 
 def _state_text(entry: Entry, market: Market) -> str:

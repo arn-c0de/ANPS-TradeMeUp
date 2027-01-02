@@ -16,15 +16,16 @@ PAGE = """
 const listeners = {}, sent = [];
 let now = 1000, view, day;
 const body = {dataset: {}, addEventListener() {}};
-const root = {dataset: {}, closest: () => body, contains: () => true, querySelectorAll: () => []};
+let page = 'visible', area = 'visible';
+const root = {dataset: {}, scrollTop: 0, scrolled: [], scrollBy({top}) { this.scrolled.push(top); }, closest: () => body, contains: () => true, querySelectorAll: () => []};
 global.performance = {now: () => now};
 global.setTimeout = () => 0;
-global.getComputedStyle = node => ({overflowY: node.overflow || 'visible'});
+global.getComputedStyle = node => ({overflowY: node === root ? area : node === document.scrollingElement ? page : node.overflow || 'visible'});
 global.MutationObserver = class { constructor(call) { global.render = call; } observe() {} };
 global.window = {matchMedia: () => ({matches: true}), innerHeight: 900, scrollBy() {},
     addEventListener: (type, call) => { listeners['window ' + type] = call; },
     dash_clientside: {set_props: (_, {data}) => sent.push([data.view, data.day])}};
-global.document = {scrollingElement: {}, querySelector: () => root, getElementById: () => body,
+global.document = {scrollingElement: {}, querySelector: () => root, querySelectorAll: () => [], getElementById: () => body,
     addEventListener: (type, call) => { (listeners[type] ||= []).push(call); }};
 root.getBoundingClientRect = () => ({top: 100, width: 0});
 const fire = (type, event) => listeners[type].forEach(call => call(event));
@@ -81,6 +82,31 @@ def test_wheel_scrolls_first():
         out.push(wheel(120, {panel: {}, ctrlKey: true}), result().length);
         open('year'); out.push(wheel(120, {ctrlKey: true}), result().length);      // the browser must not zoom either
         console.log(JSON.stringify(out));""") == [0, 1, 0, 0, True, 1, True, 0]
+
+
+@needs_node
+def test_page_that_must_not_scroll_never_stops_the_zoom():
+    assert _run("""
+        const out = [];
+        Object.assign(document.scrollingElement, {scrollHeight: 2000, clientHeight: 900, scrollTop: 100});
+        open('month'); wheel(120, {parent: document.scrollingElement}); out.push(result().length);
+        page = 'hidden';
+        open('month'); wheel(120, {parent: document.scrollingElement}); out.push(result().length);
+        console.log(JSON.stringify(out));""") == [0, 1]
+
+
+@needs_node
+def test_area_of_the_calendar_starts_at_its_top_in_a_new_view():
+    assert _run("""
+        const out = [];
+        area = 'auto';
+        open('day'); root.scrollTop = 300; render(); out.push(root.scrollTop);  // a refresh stays where it is
+        open('day', '2027-02-01'); out.push(root.scrollTop);
+        root.scrollTop = 300; open('week'); out.push(root.scrollTop);
+        root.querySelectorAll = () => [30, 31].map(day => ({dataset: {day: `2027-01-${day}`},
+                                                           getBoundingClientRect: () => ({top: day * 100})}));
+        open('list'); out.push(...root.scrolled);
+        console.log(JSON.stringify(out));""") == [300, 0, 0, 3000]
 
 
 @needs_node

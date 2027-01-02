@@ -114,7 +114,9 @@ def register_worker_callbacks(app) -> None:
             return _requested_state(False), action_toast(text, "info")
         return dash.no_update
 
-    @app.callback(
+    # Every five seconds in every window: the browser is only sent what changed
+    @live_callback(
+        app,
         [
             Output("continuous-status", "children"),
             Output("btn-pause-continuous", "disabled"),
@@ -130,6 +132,7 @@ def register_worker_callbacks(app) -> None:
             Input("btn-pause-continuous", "n_clicks"),
             Input("btn-resume-continuous", "n_clicks"),
         ],
+        prevent_initial_call=False,
     )
     def update_continuous_status(n, state, pause_clicks, resume_clicks):
         # Two buttons instead of a toggle: a click on an outdated page must not

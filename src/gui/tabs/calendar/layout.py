@@ -78,16 +78,17 @@ def create_layout() -> dbc.Container:
                                      "news, predictions, recommendations and daily times"),
                     dcc.Download(id="calendar-download"),
                 ], className="card-tools"),
-            ]),
+            ], className="cal-toolbar"),
             dbc.CardBody([
                 html.Div([
                     html.Span("Show", className="text-muted small cal-show"),
                     *(dbc.Button(name, id={"type": "calendar-preset", "name": preset}, color="secondary", outline=True,
                                  size="sm", n_clicks=0) for preset, (name, _) in PRESETS.items()),
                     dbc.Switch(id="calendar-holdings", label="Only my holdings", value=False, className="ms-2"),
-                    # Only on phones, where these would fill the first screen: the filters, reminders and export
-                    dbc.Button(icon_text("funnel", "More"), id="calendar-more", color="secondary", outline=True,
-                               size="sm", n_clicks=0, className="d-md-none"),
+                    # On phones these would fill the first screen: the filters, reminders and export
+                    dbc.Button([icon("funnel", "me-1"), html.Span("More", className="d-md-none"),
+                                html.Span("Filters", className="d-none d-md-inline")], id="calendar-more", color="secondary",
+                               outline=True, size="sm", n_clicks=0, title="Show or hide the filters"),
                     html.Div(id="calendar-active", className="cal-active"),
                     reset_button("calendar-reset"),
                 ], className="card-tools cal-presets mb-2"),
@@ -121,6 +122,6 @@ def create_layout() -> dbc.Container:
                     ]),
                 ]),
             ], className="filter-bar"),
-            dbc.CardBody(html.Div(id="calendar-body", className="load-area")),
-        ]),
+            dbc.CardBody(html.Div(id="calendar-body", className="load-area"), className="cal-main"),
+        ], className="cal-card"),
     ], fluid=True)

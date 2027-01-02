@@ -19,7 +19,7 @@ def register_price_cache_callbacks(app):
     @app.callback(
         Output("chart-price-cache-store", "data"),
         [Input("chart-price-update-interval", "n_intervals"),
-         Input("chart-tabs-store", "data"),
+         Input("open-charts", "data"),
          Input("refresh-all-panels", "n_clicks"),
          tab_opened("charts")],
         active_tab_state(),
@@ -31,7 +31,7 @@ def register_price_cache_callbacks(app):
         if active_main_tab != "charts":
             return dash.no_update
 
-        tabs = tabs_data.get('tabs', [])
+        tabs = (tabs_data or {}).get('tabs', [])
         if not tabs:
             return {}
 
@@ -56,15 +56,15 @@ def register_price_cache_callbacks(app):
 
     @app.callback(
         Output("chart-tab-buttons", "children"),
-        [Input("chart-tabs-store", "data"),
+        [Input("open-charts", "data"),
          Input("chart-price-cache-store", "data"),
          tab_opened("charts")],
         prevent_initial_call=True,
     )
     def render_chart_tabs(tabs_data, price_cache, _opened):
         """Render the browser-style tab buttons with cached price data."""
-        tabs = tabs_data.get('tabs', [])
-        active_tab = tabs_data.get('active_tab')
+        tabs = (tabs_data or {}).get('tabs', [])
+        active_tab = (tabs_data or {}).get('active_tab')
         price_cache = price_cache or {}
 
         symbols = [tab['symbol'] for tab in tabs]

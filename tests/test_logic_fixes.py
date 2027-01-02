@@ -12,7 +12,7 @@ import pandas as pd
 import pytest
 from sqlalchemy import create_engine, delete, select
 
-from src.agents import entity_mapping_agent
+from src.agents import ticker_lookup
 from src.agents.correlation_analysis_agent import CorrelationAnalysisAgent
 from src.agents.entity_catalog import normalize_ticker_symbol
 from src.agents.entity_mapping_agent import EntityMappingAgent
@@ -101,13 +101,13 @@ class _Yahoo:
 
 @pytest.fixture
 def mapper(monkeypatch):
-    monkeypatch.setattr(entity_mapping_agent.market_data, "throttle", lambda symbol: None)
+    monkeypatch.setattr(ticker_lookup.market_data, "throttle", lambda symbol: None)
     monkeypatch.setattr(EntityMappingAgent, "_verified_symbols", set())
     monkeypatch.setattr(EntityMappingAgent, "_symbol_owners", {})
     agent = EntityMappingAgent()
 
     def answers(works=True, **symbols):
-        monkeypatch.setattr(entity_mapping_agent.yf, "Ticker", _Yahoo(symbols, works))
+        monkeypatch.setattr(ticker_lookup.yf, "Ticker", _Yahoo(symbols, works))
         return agent
     return answers
 

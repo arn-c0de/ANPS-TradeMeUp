@@ -74,6 +74,8 @@ between tuning and final verification.
    20 days have outcomes, and then does not count.
 3. **Follow `recommended`.** `tune` names a combination only if it has enough trades and beats
    the live parameters in each third of the period. `null` means: change nothing.
+   The ranges of `tune` widen with the number of combinations, as the best of many looks good by
+   chance. They are therefore wider than those of `run` for the same parameters.
 4. **Change a live value only if `verify` says `better`** for the tuned horizon. `params` shows
    the place. Name the numbers in the commit message and adjust the tests that state the value.
 5. **`too little data` is no result.** It needs 100 trades on 20 days at least. Get more news
@@ -154,7 +156,10 @@ the stock-days for which the candidate is available.
 | `net_bps_low`, `net_bps_high` | 95% interval. Draws whole days, because trades of one day move together, and as many neighbouring ones as the horizon has sessions, because their returns overlap |
 | `hit_rate`, `always_up` | Share of right directions, and that of a buyer of the same securities |
 | `rank_ic` | Rank correlation of expected and realised returns. 0 is none, 0.05 is good |
-| `brier` | Error of the confidence. 0.25 is a coin flip, lower is better |
+| `net_bps_double_costs` | The same at twice the costs. An edge that only exists at the assumed costs is none |
+| `mean_gain_bps`, `mean_loss_bps` | Average trade with a gain and with a loss, after costs. Many small gains and a few large losses show here, not in the hit rate |
+| `interval_coverage` | Share of the returns inside the range the prediction gave for nine of ten. Well below 0.9, the assumed volatility is too low, and with it the flat band, position sizes and stops |
+| `brier`, `brier_reference` | Error of the confidence, and that of stating the hit rate for every trade. 0.25 is a coin flip, lower is better; above the reference, the confidence tells nothing about single trades |
 
 ## Method and limits
 

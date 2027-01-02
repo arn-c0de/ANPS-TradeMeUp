@@ -1,15 +1,12 @@
 """Chart tab callbacks: overlay modal (brackets / breaks)."""
 
-import logging
 import re
 
 import dash
-import dash_bootstrap_components as dbc
 from dash import ALL, Input, Output, State, callback_context, html
 from dash.exceptions import PreventUpdate
-from sqlalchemy import select
-from sqlalchemy.orm import Session
 
+from src.gui.tabs.charts.overlay_lists import charts_with_lines, overlay_accordion
 from src.gui.tabs.charts.overlay_utils import (
     OVERLAY_GROUPS,
     create_overlay,
@@ -22,185 +19,9 @@ from src.gui.tabs.charts.overlay_utils import (
     sync_overlay_chart,
 )
 from src.gui.tabs.charts.quotes import load_quotes
-from src.gui.utils.icons import icon
-from src.gui.utils.price_format import format_price
 from src.gui.utils.triggers import parse_component_id
-from src.models.database import engine as _engine
 
-# The shared provider singleton, not a per-module instance.
 from ._shared import report_failure
-
-logger = logging.getLogger(__name__)
-
-
-def _overlay_item_row(group: str, tab_id: str, item: dict, default_color: str) -> dbc.Row:
-    """Build one editable row (price, label, color, visibility, jump, delete) for an overlay item."""
-    item_id = item.get("id")
-    return dbc.Row([
-        dbc.Col(
-            dbc.Input(
-                id={"type": "overlay-item-price", "group": group, "tab": tab_id, "index": item_id},
-                type="number",
-                step="any",
-                value=item.get("price"),
-                debounce=True,
-                placeholder="Price",
-                className="overlay-price-input"
-            ),
-            width=3
-        ),
-        dbc.Col(
-            dbc.Input(
-                id={"type": "overlay-item-name", "group": group, "tab": tab_id, "index": item_id},
-                type="text",
-                value=item.get("name", ""),
-                debounce=True,
-                placeholder="Label",
-                className="overlay-name-input"
-            ),
-            width=3
-        ),
-        dbc.Col(
-            dbc.Input(
-                id={"type": "overlay-item-color", "group": group, "tab": tab_id, "index": item_id},
-                type="color",
-                value=item.get("color") or default_color,
-                className="overlay-color-input"
-            ),
-            width="auto"
-        ),
-        dbc.Col(
-            dbc.Checklist(
-                id={"type": "overlay-item-visible", "group": group, "tab": tab_id, "index": item_id},
-                options=[{"label": "Visible", "value": "visible"}],
-                value=["visible"] if item.get("visible", True) else [],
-                switch=True,
-                className="overlay-visible-toggle"
-            ),
-            width="auto"
-        ),
-        dbc.Col(
-            dbc.Button(
-                icon("external-link"),
-                id={"type": "overlay-jump-btn", "group": group, "tab": tab_id, "index": item_id},
-                color="secondary",
-                size="sm",
-                outline=True,
-                className="overlay-jump-btn",
-                title="Open chart"
-            ),
-            width="auto"
-        ),
-        dbc.Col(
-            dbc.Button(
-                icon("x"),
-                id={"type": "overlay-item-delete", "group": group, "tab": tab_id, "index": item_id},
-                color="secondary",
-                size="sm",
-                outline=True,
-                className="overlay-delete-btn"
-            ),
-            width="auto"
-        )
-    ], className="overlay-item-row g-2 align-items-center")
-
-
-def _overlay_add_row(group: str, tab_id: str, default_color: str) -> dbc.Row:
-    """Build the 'add new overlay item' input row for a chart."""
-    return dbc.Row([
-        dbc.Col(
-            dbc.Input(
-                id={"type": "overlay-add-price", "group": group, "tab": tab_id},
-                type="number",
-                step="any",
-                placeholder="Price",
-                debounce=True,
-                className="overlay-price-input"
-            ),
-            width=3
-        ),
-        dbc.Col(
-            dbc.Input(
-                id={"type": "overlay-add-name", "group": group, "tab": tab_id},
-                type="text",
-                placeholder="Label (optional)",
-                debounce=True,
-                className="overlay-name-input"
-            ),
-            width=3
-        ),
-        dbc.Col(
-            dbc.Input(
-                id={"type": "overlay-add-color", "group": group, "tab": tab_id},
-                type="color",
-                value=default_color,
-                className="overlay-color-input"
-            ),
-            width="auto"
-        ),
-        dbc.Col(
-            dbc.Checklist(
-                id={"type": "overlay-add-visible", "group": group, "tab": tab_id},
-                options=[{"label": "Visible", "value": "visible"}],
-                value=["visible"],
-                switch=True,
-                className="overlay-visible-toggle"
-            ),
-            width="auto"
-        ),
-        dbc.Col(
-            dbc.Button(
-                "Add",
-                id={"type": "overlay-add-btn", "group": group, "tab": tab_id},
-                color="primary",
-                size="sm"
-            ),
-            width="auto"
-        )
-    ], className="g-2 align-items-center")
-
-
-def _build_overlay_group_accordion(all_charts: dict, active_item: list, group: str,
-                                   default_color: str, label: str, quotes: dict) -> dbc.Accordion:
-    """Build the accordion listing all charts' overlay items for one group (brackets or breaks)."""
-    accordion_items = []
-
-    # Iterate over all charts (active tabs + DB-only)
-    for key, chart_data in all_charts.items():
-        symbol = chart_data["symbol"]
-        tab_id = chart_data["tab_id"]  # Real tab_id or symbol_timeframe address
-        items = chart_data.get(group, []) or []
-
-        rows = []
-        if items:
-            for item in items:
-                rows.append(_overlay_item_row(group, tab_id, item, default_color))
-        else:
-            rows.append(html.Div("No entries yet.", className="overlay-empty"))
-
-        rows.append(html.Hr(className="overlay-divider"))
-        rows.append(html.Div(f"Add {label}", className="overlay-section-title mb-2"))
-        rows.append(_overlay_add_row(group, tab_id, default_color))
-
-        # Build title with current price if available
-        quote = quotes.get(symbol)
-        price_str = f" {format_price(quote['price'], quote['prefix'])}" if quote else ""
-        title_text = f"{symbol}{price_str} ({len(items)})"
-
-        accordion_items.append(
-            dbc.AccordionItem(
-                rows,
-                title=title_text,
-                item_id=key
-            )
-        )
-
-    return dbc.Accordion(
-        accordion_items,
-        active_item=active_item,
-        always_open=True,
-        className="overlay-accordion"
-    )
 
 
 def _apply_overlay_item_update(group, price_values, name_values, color_values, visible_values,
@@ -257,6 +78,49 @@ def _apply_overlay_item_update(group, price_values, name_values, color_values, v
     return sync_overlay_chart(overlays_data, tab_id, tabs_data, chart, lines)
 
 
+def _register_item_update(app, group: str) -> None:
+    """Save changes of the fields in the list of one group."""
+    def item(kind: str) -> dict:
+        return {"type": f"overlay-item-{kind}", "group": group, "tab": ALL, "index": ALL}
+
+    fields = ("price", "name", "color", "visible")
+
+    @app.callback(
+        Output("chart-overlays-store", "data", allow_duplicate=True),
+        [*(Input(item(field), "value") for field in fields), Input(item("delete"), "n_clicks")],
+        [*(State(item(field), "id") for field in fields), State(item("delete"), "id"),
+         State("chart-overlays-store", "data"),
+         State("chart-tabs-store", "data")],
+        prevent_initial_call=True
+    )
+    def update_items(price_values, name_values, color_values, visible_values, delete_clicks,
+                     price_ids, name_ids, color_ids, visible_ids, delete_ids, overlays_data, tabs_data):
+        return _apply_overlay_item_update(
+            group, price_values, name_values, color_values, visible_values,
+            price_ids, name_ids, color_ids, visible_ids, delete_clicks, delete_ids, overlays_data, tabs_data
+        )
+
+
+def _moved_prices(relayout_data: dict, items: list) -> dict[tuple[str, str], dict]:
+    """New prices of the lines that were dragged in the chart, by group and id."""
+    changes = {}
+    for key, value in relayout_data.items():
+        match = re.fullmatch(r"shapes\[(\d{1,6})\]\.y[01]", key)
+        if not match or int(match[1]) >= len(items):
+            continue
+        group, item, current_price = items[int(match[1])]
+        item_id = item.get("id")
+        if not isinstance(item_id, str):
+            continue
+        try:
+            price = round_price(overlay_price(value))
+        except (ValueError, OverflowError):
+            continue
+        if price != current_price:
+            changes[(group, item_id)] = {"price": price}
+    return changes
+
+
 def register_overlay_modal_callbacks(app):
     """Trading overlay modal: open/close, list rendering, add/edit/delete items, shape dragging."""
 
@@ -279,7 +143,7 @@ def register_overlay_modal_callbacks(app):
         [Output("overlay-brackets-container", "children"),
          Output("overlay-breaks-container", "children")],
         [Input("chart-overlays-store", "data"),
-         Input("chart-tabs-store", "data"),
+         Input("open-charts", "data"),
          Input("overlay-modal-tab-id", "data"),
          Input("trading-overlay-modal", "is_open")],
         prevent_initial_call=True,
@@ -288,73 +152,17 @@ def register_overlay_modal_callbacks(app):
         """Render grouped bracket/break lists for all charts (active tabs + DB overlays)."""
         if not is_open:
             return dash.no_update, dash.no_update
-        from src.models.chart_overlays import ChartOverlay
-
-        # Get active tabs
         tabs = tabs_data.get("tabs", []) if isinstance(tabs_data, dict) else []
-        overlays = normalize_overlay_store(overlays_data)
-
-        # Lines belong to a symbol, so several charts of one symbol share an entry
-        all_charts = {}  # {symbol: {symbol, tab_id, brackets, breaks}}
-
-        # 1. Add all ACTIVE tabs first (from chart-tabs-store)
-        for tab in tabs:
-            tab_id = tab.get("id")
-            symbol = tab.get("symbol", "Unknown")
-            if symbol in all_charts and tab_id != active_tab_id:
-                continue
-
-            tab_overlays = overlays.get("tabs", {}).get(tab_id, {})
-            all_charts[symbol] = {
-                "symbol": symbol,
-                "tab_id": tab_id,  # Use real tab_id for active tabs
-                "brackets": tab_overlays.get("brackets", []) or [],
-                "breaks": tab_overlays.get("breaks", []) or []
-            }
-
-        open_charts = set(all_charts)
-
-        # 2. Add DB-only overlays (symbols WITHOUT active tabs)
-        try:
-            with Session(_engine) as db:
-                overlays_db = db.scalars(select(ChartOverlay)).all()
-                logger.info(f"[Overlay List] Found {len(overlays_db)} overlays in DB")
-
-                for overlay in overlays_db:
-                    key = overlay.symbol
-
-                    # Lines of open symbols are already in the list
-                    if key not in open_charts:
-                        # No tab: address the chart where the first line was drawn
-                        all_charts.setdefault(key, {
-                            "symbol": overlay.symbol,
-                            "tab_id": f"{overlay.symbol}_{overlay.timeframe}",
-                            "brackets": [],
-                            "breaks": []
-                        })
-                        # Add overlay to the appropriate group
-                        all_charts[key][overlay.group].append(overlay.to_dict())
-                        logger.info(f"[Overlay List] Added DB-only: {overlay.symbol} {overlay.timeframe} {overlay.group}")
-        except Exception as e:
-            logger.error(f"Error loading DB overlays for list: {e}", exc_info=True)
-
+        all_charts = charts_with_lines(tabs, overlays_data, active_tab_id)
         if not all_charts:
             empty = html.Div("No charts available.", className="overlay-empty")
             return empty, empty
 
-        # Determine active accordion item
-        active_item = []
-        if active_tab_id:
-            # Find the symbol of the active tab
-            for tab in tabs:
-                if tab.get("id") == active_tab_id:
-                    active_item = [tab.get("symbol")]
-                    break
-
+        # Open the entry of the chart from which the dialog was called
+        active_item = [tab.get("symbol") for tab in tabs if active_tab_id and tab.get("id") == active_tab_id][:1]
         quotes = load_quotes(all_charts)
-        brackets_view = _build_overlay_group_accordion(all_charts, active_item, "brackets", "#00ff88", "Bracket", quotes)
-        breaks_view = _build_overlay_group_accordion(all_charts, active_item, "breaks", "#ff4444", "Break", quotes)
-        return brackets_view, breaks_view
+        return tuple(overlay_accordion(all_charts, active_item, group, OVERLAY_GROUPS[group], label, quotes)
+                     for group, label in (("brackets", "Bracket"), ("breaks", "Break")))
 
     @app.callback(
         Output("chart-overlays-store", "data", allow_duplicate=True),
@@ -419,53 +227,8 @@ def register_overlay_modal_callbacks(app):
             return dash.no_update
         return sync_overlay_chart(overlays_data, tab_id, tabs_data, chart, lines)
 
-    @app.callback(
-        Output("chart-overlays-store", "data", allow_duplicate=True),
-        [Input({"type": "overlay-item-price", "group": "brackets", "tab": ALL, "index": ALL}, "value"),
-         Input({"type": "overlay-item-name", "group": "brackets", "tab": ALL, "index": ALL}, "value"),
-         Input({"type": "overlay-item-color", "group": "brackets", "tab": ALL, "index": ALL}, "value"),
-         Input({"type": "overlay-item-visible", "group": "brackets", "tab": ALL, "index": ALL}, "value"),
-         Input({"type": "overlay-item-delete", "group": "brackets", "tab": ALL, "index": ALL}, "n_clicks")],
-        [State({"type": "overlay-item-price", "group": "brackets", "tab": ALL, "index": ALL}, "id"),
-         State({"type": "overlay-item-name", "group": "brackets", "tab": ALL, "index": ALL}, "id"),
-         State({"type": "overlay-item-color", "group": "brackets", "tab": ALL, "index": ALL}, "id"),
-         State({"type": "overlay-item-visible", "group": "brackets", "tab": ALL, "index": ALL}, "id"),
-         State({"type": "overlay-item-delete", "group": "brackets", "tab": ALL, "index": ALL}, "id"),
-         State("chart-overlays-store", "data"),
-         State("chart-tabs-store", "data")],
-        prevent_initial_call=True
-    )
-    def update_bracket_items(price_values, name_values, color_values, visible_values, delete_clicks,
-                             price_ids, name_ids, color_ids, visible_ids, delete_ids, overlays_data, tabs_data):
-        """Update bracket items when fields change."""
-        return _apply_overlay_item_update(
-            "brackets", price_values, name_values, color_values, visible_values,
-            price_ids, name_ids, color_ids, visible_ids, delete_clicks, delete_ids, overlays_data, tabs_data
-        )
-
-    @app.callback(
-        Output("chart-overlays-store", "data", allow_duplicate=True),
-        [Input({"type": "overlay-item-price", "group": "breaks", "tab": ALL, "index": ALL}, "value"),
-         Input({"type": "overlay-item-name", "group": "breaks", "tab": ALL, "index": ALL}, "value"),
-         Input({"type": "overlay-item-color", "group": "breaks", "tab": ALL, "index": ALL}, "value"),
-         Input({"type": "overlay-item-visible", "group": "breaks", "tab": ALL, "index": ALL}, "value"),
-         Input({"type": "overlay-item-delete", "group": "breaks", "tab": ALL, "index": ALL}, "n_clicks")],
-        [State({"type": "overlay-item-price", "group": "breaks", "tab": ALL, "index": ALL}, "id"),
-         State({"type": "overlay-item-name", "group": "breaks", "tab": ALL, "index": ALL}, "id"),
-         State({"type": "overlay-item-color", "group": "breaks", "tab": ALL, "index": ALL}, "id"),
-         State({"type": "overlay-item-visible", "group": "breaks", "tab": ALL, "index": ALL}, "id"),
-         State({"type": "overlay-item-delete", "group": "breaks", "tab": ALL, "index": ALL}, "id"),
-         State("chart-overlays-store", "data"),
-         State("chart-tabs-store", "data")],
-        prevent_initial_call=True
-    )
-    def update_break_items(price_values, name_values, color_values, visible_values, delete_clicks,
-                           price_ids, name_ids, color_ids, visible_ids, delete_ids, overlays_data, tabs_data):
-        """Update break items when fields change."""
-        return _apply_overlay_item_update(
-            "breaks", price_values, name_values, color_values, visible_values,
-            price_ids, name_ids, color_ids, visible_ids, delete_clicks, delete_ids, overlays_data, tabs_data
-        )
+    for group in ("brackets", "breaks"):
+        _register_item_update(app, group)
 
     @app.callback(
         Output("chart-overlays-store", "data", allow_duplicate=True),
@@ -481,23 +244,7 @@ def register_overlay_modal_callbacks(app):
         if chart is None:
             return dash.no_update
         tab_overlays = normalize_overlay_store(overlays_data)["tabs"].get(tab_id, {})
-        items = list(flatten_overlay_items(tab_overlays))
-        changes = {}
-        for key, value in relayout_data.items():
-            match = re.fullmatch(r"shapes\[(\d{1,6})\]\.y[01]", key)
-            if not match or int(match[1]) >= len(items):
-                continue
-            group, item, current_price = items[int(match[1])]
-            item_id = item.get("id")
-            if not isinstance(item_id, str):
-                continue
-            try:
-                price = round_price(overlay_price(value))
-            except (ValueError, OverflowError):
-                continue
-            if price != current_price:
-                changes[(group, item_id)] = {"price": price}
-
+        changes = _moved_prices(relayout_data, list(flatten_overlay_items(tab_overlays)))
         if not changes:
             return dash.no_update
         try:

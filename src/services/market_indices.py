@@ -3,7 +3,7 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
-from src.services.market_data import market_data
+from src.services.market_data import market_data, serve_stale
 from src.services.market_hours import EXCHANGES, Exchange, last_close
 
 logger = logging.getLogger(__name__)
@@ -20,7 +20,8 @@ def _load(exchange: Exchange, now: datetime) -> dict | None:
     if close and known and known[0] == close:
         return known[1]
     try:
-        quote = market_data.get_live_price(exchange.index_symbol)
+        with serve_stale():  # the top bar must not wait for Yahoo; set here, as threads do not inherit it
+            quote = market_data.get_live_price(exchange.index_symbol)
     except Exception as exc:
         logger.warning("No quote for %s (%s)", exchange.index_symbol, type(exc).__name__)
         return None

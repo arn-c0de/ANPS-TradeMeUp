@@ -58,7 +58,8 @@ def test_weekly_accuracy_counts_predictions_not_days():
 
 
 def test_remaining_distributions():
-    assert list(sentiment_figure(1, 2, 3).data[0]["values"]) == [1, 2, 3]
+    assert list(sentiment_figure(1, 2, 3).data[0].x) == [1, 2, 3]
+    assert list(sentiment_figure(0, 0, 0).data[0].text) == ["<b>0%</b>  0"] * 3
     assert list(impact_figure(0, 0, 0).data[0].y) == [0, 0, 0]
     assert quality_figure([(19, 4)], 20).data[0].customdata[0] == "0.95 to 1.00"
 

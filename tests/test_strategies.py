@@ -284,3 +284,13 @@ def test_block_sums_match_days_drawn_one_by_one(length, block):
     values = np.random.default_rng(1).normal(size=length)
     days = ((_starts(length, block)[:, :, None] + np.arange(block)) % length).reshape(ROUNDS, -1)[:, :length]
     assert _resampled(values, block) == pytest.approx(values[days].sum(axis=1))
+
+
+def test_strategies_are_grouped_by_category():
+    strategies = list(catalog.load_strategies().values())
+    first = strategies[0]
+    groups = tab.by_category(strategies, [s.id for s in strategies], {first.id: "running"}, False)
+    assert len(groups) == len({s.category for s in strategies}) and not any(group.open for group in groups)
+    assert sorted(card for group in groups for card in group.children[1:]) == sorted(s.id for s in strategies)
+    assert _shown(groups[0]).count("1 running") == 1 and "running" not in _shown(groups[1])
+    assert tab.by_category([first], ["card"], {}, True)[0].open and tab.number_of(1) == "1 strategy"

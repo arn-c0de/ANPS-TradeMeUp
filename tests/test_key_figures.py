@@ -14,12 +14,20 @@ from src.gui.tabs.portfolio.views import _highlights
 from src.gui.tabs.predictions.figures import load_prediction_figures, prediction_figures
 from src.gui.tabs.predictions.track_record import load_track_record, track_record
 from src.gui.tabs.simulations.figures import load_simulation_figures, simulation_figures
-from src.gui.tabs.system_status import agent_status, funnel_view, load_agent_results, load_funnel
+from src.gui.tabs.system_status import (
+    agent_status,
+    analysis_view,
+    funnel_view,
+    load_agent_results,
+    load_analysis_states,
+    load_funnel,
+)
 from src.gui.utils.key_figures import NO_FIGURES, return_figure, share_figure
 from src.models.database import SessionLocal, engine, utc_now
 from src.models.entities import Entity
 from src.models.predictions import Prediction, PredictionOutcome
 from src.models.trading_simulation import TradingSimulation
+from src.services.news_records import PROCESSING_STATES
 from src.services.portfolio_valuation import Holding
 
 
@@ -191,6 +199,17 @@ def test_system_status_queries_run(calls):
     assert load_funnel(engine)[0][0] == "Fetched"
     assert "50%" in _text(funnel_view([["Fetched", 10], ["Analyzed", 5]]))
     assert "No article" in _text(funnel_view([["Fetched", 0]]))
+    assert set(load_analysis_states(engine)) <= set(PROCESSING_STATES)
+
+
+def test_articles_left_out_on_purpose_are_no_backlog():
+    done = _text(analysis_view({"analyzed": 709, "duplicate": 300, "skipped": 51, "outdated": 40}))
+    assert "100%" in done and "709 of 709" in done and "none waiting" in done
+    assert "Left out on purpose: 391" in done and "Too old" in done
+
+    behind = _text(analysis_view({"analyzed": 1999, "waiting": 1}))
+    assert "99.9%" in behind and "1 waiting" in behind and "Left out" not in behind
+    assert "\u2014" in _text(analysis_view({}))
 
 
 def test_redrawn_figures_do_not_change_the_filter(monkeypatch):

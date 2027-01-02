@@ -40,7 +40,7 @@ from src.agents.correlation_analysis_agent import (
     CorrelationAnalysisAgent,
 )
 from src.agents.data_quality_agent import DataQualityAgent
-from src.agents.entity_mapping_agent import EntityMappingAgent, entity_attempts_left
+from src.agents.entity_mapping_agent import EntityMappingAgent
 
 # NEW AGENTS from Phase 2
 from src.agents.fact_verification_agent import FactVerificationAgent
@@ -52,16 +52,14 @@ from src.agents.prediction_agent import PredictionAgent
 from src.agents.regime_detection_agent import RegimeDetectionAgent
 from src.agents.scenario_generation_agent import ScenarioGenerationAgent
 from src.agents.signal_decay_agent import SignalDecayAgent
-from src.agents.surprise_quantification_agent import SurpriseQuantificationAgent, surprise_pending
+from src.agents.surprise_quantification_agent import SurpriseQuantificationAgent
 from src.agents.trading_simulation_agent import TradingSimulationAgent
 from src.config.settings import settings
 from src.models.database import SessionLocal
-from src.models.processed_news import ProcessedNews
-from src.models.raw_news import RawNews
 from src.models.system_logs import SystemLog
+from src.services.backlog import COUNT_PENDING
 from src.services.entity_queries import awaits_prediction
 from src.services.llm_service import llm_service
-from src.services.news_records import count_missing, is_recent
 from src.utils.activity_logger import activity_logger
 from src.utils.pipeline_control import is_pipeline_paused
 from src.utils.pipeline_lock import (
@@ -119,9 +117,25 @@ MIN_BATCH_SIZE = 5
 # agent never picks up must not count as a backlog.
 PREDICTION_LOOKBACK_DAYS = 7
 
+# Stage in the log of the worker -> phase of src/services/backlog.py that counts it.
+# Fact checks are left out: they are optional and must not start an iteration early.
+BACKLOG_STAGES = {
+    'assessed': 'quality',
+    'analyzed': 'content',
+    'mapped': 'entities',
+    'surprised': 'surprises',
+    'scored': 'impact',
+}
+
 FEED_FETCH_METHOD = 'fetch_all_rss_feeds'
 
+# Daily bars finish once a day, so looking for ended horizons hourly is enough.
 RESOLVE_INTERVAL_SECONDS = 3600
+
+# Outcomes and simulations of new predictions: how far the first run after a
+# start looks back, and the overlap of every later run with the one before.
+FIRST_LOOKBACK_MINUTES = 24 * 60
+LOOKBACK_SLACK_MINUTES = 10
 
 # Correlations rest on daily closes, which change once a day.
 CORRELATION_INTERVAL_SECONDS = 3600
@@ -179,8 +193,8 @@ PHASES: tuple[PipelinePhase, ...] = (
     PipelinePhase(10, 'Predictions', PredictionAgent, batch_key='prediction'),
     PipelinePhase(10.5, 'Auto-Processing Predictions',
                   handler='_auto_process_predictions', optional=True),
-    PipelinePhase(10.6, 'Horizon Outcomes',
-                  handler='_resolve_horizon_outcomes', optional=True),
+    PipelinePhase(10.6, 'Horizon Outcomes', handler='_resolve_horizon_outcomes',
+                  optional=True, min_interval=RESOLVE_INTERVAL_SECONDS),
     PipelinePhase(11, 'Trading Simulation', TradingSimulationAgent,
                   batch_key='simulation', kwargs={'lookback_days': 7}),
     PipelinePhase(12, 'Scenario Generation', ScenarioGenerationAgent,
@@ -227,7 +241,7 @@ class ContinuousPipeline:
         self._paused = False
         self._last_pending: dict[str, int] = {}
         self._last_fetch: float | None = None  # monotonic time of the last feed fetch
-        self._last_resolve: float | None = None  # the same for horizon outcomes
+        self._last_auto_process: float | None = None  # the same for outcomes of new predictions
         self.db: object | None = None
         self.started_at_utc: datetime | None = None
 
@@ -307,6 +321,7 @@ class ContinuousPipeline:
 
     def _adjust_batch_sizes(self, duration: float):
         """Dynamically adjust batch sizes based on iteration performance"""
+        before = dict(self.batch_sizes)
         if duration > SLOWDOWN_SECONDS:
             for key, size in self.batch_sizes.items():
                 # A phase that starts at its maximum always needs all of it: fewer
@@ -314,13 +329,17 @@ class ContinuousPipeline:
                 if INITIAL_BATCH_SIZES[key] == MAX_BATCH_SIZES.get(key):
                     continue
                 self.batch_sizes[key] = max(MIN_BATCH_SIZE, int(size * 0.8))
-            logger.info(f"Reduced batch sizes due to slow iteration: {self.batch_sizes}")
+            reason = "Reduced batch sizes due to slow iteration"
 
         elif duration < SPEEDUP_SECONDS and self.consecutive_errors == 0:
             for key, size in self.batch_sizes.items():
                 ceiling = MAX_BATCH_SIZES.get(key, DEFAULT_MAX_BATCH_SIZE)
                 self.batch_sizes[key] = min(ceiling, int(size * 1.2))
-            logger.info(f"Increased batch sizes due to good performance: {self.batch_sizes}")
+            reason = "Increased batch sizes due to good performance"
+
+        # Most iterations change nothing: the sizes are at their limit
+        if self.batch_sizes != before:
+            logger.info(f"{reason}: {self.batch_sizes}")
 
     def _get_avg_iteration_time(self) -> float:
         """Calculate average iteration time from recent history"""
@@ -539,30 +558,16 @@ class ContinuousPipeline:
         sleeping until new articles arrive. Returns zeros if the check itself
         fails - a counting problem must not stall the pipeline.
         """
-        from src.models.analysis import ImpactScore, SurpriseScore
-        from src.models.data_quality import MIN_ANALYSIS_QUALITY, DataQualityScore
-        from src.models.entities import NewsEntityMapping
+        from src.models.analysis import ImpactScore
         from src.models.predictions import Prediction
 
         try:
             with SessionLocal() as db:
-                unassessed = db.scalar(select(func.count()).select_from(RawNews).where(
-                    ~RawNews.quality_score.any()
-                ))
-
-                # Quality-checked RawNews that has not been through NLP yet.
-                unanalyzed = db.scalar(select(func.count()).select_from(select(RawNews).where(
-                    RawNews.quality_score.any(
-                        DataQualityScore.quality_score >= MIN_ANALYSIS_QUALITY
-                    ),
-                    is_recent(),
-                ).outerjoin(
-                    ProcessedNews, RawNews.news_id == ProcessedNews.news_id
-                ).where(ProcessedNews.news_id.is_(None)).subquery()))
+                pending = {stage: COUNT_PENDING[phase](db) for stage, phase in BACKLOG_STAGES.items()}
 
                 # Predictions reference articles through a JSON array
                 cutoff = datetime.now(UTC) - timedelta(days=PREDICTION_LOOKBACK_DAYS)
-                unpredicted = db.scalar(select(func.count()).select_from(ImpactScore).where(
+                pending['predicted'] = db.scalar(select(func.count()).select_from(ImpactScore).where(
                     *awaits_prediction(cutoff),
                     ~exists().where(
                         Prediction.entity_id == ImpactScore.entity_id,
@@ -571,19 +576,7 @@ class ContinuousPipeline:
                         ),
                     ),
                 ))
-
-                return {
-                    'assessed': unassessed,
-                    'analyzed': unanalyzed,
-                    'mapped': count_missing(db, NewsEntityMapping, entity_attempts_left()),
-                    'surprised': count_missing(
-                        db, SurpriseScore, surprise_pending()
-                    ),
-                    'scored': count_missing(
-                        db, ImpactScore, ProcessedNews.news_id.in_(select(NewsEntityMapping.news_id))
-                    ),
-                    'predicted': unpredicted,
-                }
+                return pending
         except Exception as e:
             logger.error(f"Error checking pending work: {e}", exc_info=True)
             return {}
@@ -607,11 +600,21 @@ class ContinuousPipeline:
         """Phase 10.5: turn fresh predictions into outcomes and simulations."""
         from src.services.auto_prediction_processor import auto_processor
 
-        # Cover the predictions made since the previous iteration, plus slack.
-        lookback_minutes = int(self.check_interval / 60) + 10
+        # Cover the predictions made since the previous run, however long ago
+        # that was: a backoff, a pause, a manual job or a slow iteration can
+        # take longer than the interval. Predictions that have both an outcome
+        # and a simulation are skipped, so a wide window costs one query.
+        started = time.monotonic()
+        if self._last_auto_process is None:
+            lookback_minutes = FIRST_LOOKBACK_MINUTES
+        else:
+            elapsed_minutes = int((started - self._last_auto_process) / 60) + 1
+            lookback_minutes = min(elapsed_minutes + LOOKBACK_SLACK_MINUTES, FIRST_LOOKBACK_MINUTES)
         stats = auto_processor.process_new_predictions(
             self.db, lookback_minutes=lookback_minutes
         )
+        # Only a run that finished counts; a failed one leaves the window open
+        self._last_auto_process = started
 
         if stats['total_found'] > 0:
             logger.info(
@@ -622,19 +625,10 @@ class ContinuousPipeline:
         return stats
 
     def _resolve_horizon_outcomes(self):
-        """Phase 10.6: store the returns of predictions whose horizon has ended.
-
-        Daily bars finish once a day, so checking hourly is enough.
-        """
-        started = time.monotonic()
-        if self._last_resolve is not None and started - self._last_resolve < RESOLVE_INTERVAL_SECONDS:
-            return None
-
+        """Phase 10.6: store the returns of predictions whose horizon has ended."""
         from src.services.horizon_outcomes import resolve_horizon_outcomes
 
         stats = resolve_horizon_outcomes(self.db)
-        # Only a run that finished counts; a failed one is tried again next time
-        self._last_resolve = started
         if stats['resolved'] or stats['errors']:
             logger.info(f"Horizon outcomes: {stats}")
         return stats

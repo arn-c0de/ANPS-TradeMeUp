@@ -112,6 +112,11 @@ class Security:
         index = bisect_left(days, day) - 1
         return closes[index] if index >= 0 and (day - days[index]).days <= MAX_PRICE_AGE_DAYS else None
 
+    def market_cap_before(self, day: pd.Timestamp) -> float:
+        """Size of the company at the price before a day; the number of shares counts as unchanged."""
+        price, last = self.close_before(day), self._closes[1][-1] if len(self.bars) else 0.0
+        return self.market_cap * price / last if price and last > 0 else self.market_cap
+
 
 @dataclass(frozen=True)
 class SimulatedTrade:
@@ -367,7 +372,8 @@ def _decide(
     for signal in idea_signals(signals, holdings)[:3 * MAX_IDEAS]:
         security = securities.get(signal.entity_id)
         price = security.close_before(day) if security else None
-        if price and not 0 < security.market_cap < MIN_MARKET_CAP:
+        # Today's size would leave out what has fallen since, and buy what was too small then
+        if price and not 0 < security.market_cap_before(day) < MIN_MARKET_CAP:
             ideas.append(Candidate(signal.entity_id, security.sector, security.asset_type in FUND_TYPES,
                                    signal, price=price))
     budget = max(account.cash, 0.0)

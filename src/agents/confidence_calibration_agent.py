@@ -52,6 +52,20 @@ def _find_bin_index(confidence: float) -> int | None:
     return None
 
 
+def _rising(values: list[float], weights: list[float]) -> list[float]:
+    """The closest values that never fall, by pooling neighbours that do (isotonic regression)."""
+    pools: list[list[float]] = []  # mean, weight, number of values
+    for value, weight in zip(values, weights, strict=True):
+        pools.append([value, weight, 1])
+        while len(pools) > 1 and pools[-2][0] > pools[-1][0]:
+            mean, total, count = pools.pop()
+            before = pools[-1]
+            before[0] = (before[0] * before[1] + mean * total) / (before[1] + total)
+            before[1] += total
+            before[2] += count
+    return [mean for mean, _, count in pools for _ in range(count)]
+
+
 def confidence_calibrator() -> Callable[[float], float] | None:
     """Function that calibrates a confidence, or None if that is switched off.
 
@@ -180,6 +194,14 @@ class ConfidenceCalibrationAgent:
                 'calibration_error': bin_error,
             })
 
+        # A higher confidence must not become a lower one: with a few dozen outcomes
+        # per bucket, their accuracies fall from one bucket to the next by chance.
+        trusted = [entry for entry in by_bin if entry['sample_count'] >= MIN_SAMPLES_PER_BIN]
+        rising = _rising([entry['avg_accuracy'] for entry in trusted],
+                         [entry['sample_count'] for entry in trusted])
+        for entry, accuracy in zip(trusted, rising, strict=True):
+            entry['rising_accuracy'] = accuracy
+
         return {
             'expected_calibration_error': ece,
             'total_predictions': total_samples,
@@ -223,9 +245,8 @@ class ConfidenceCalibrationAgent:
                 if samples < MIN_SAMPLES_PER_BIN:
                     return raw_confidence
                 # The more history, the closer to the accuracy actually achieved
-                return (
-                    samples * bin_data['avg_accuracy'] + PRIOR_SAMPLES * raw_confidence
-                ) / (samples + PRIOR_SAMPLES)
+                accuracy = bin_data.get('rising_accuracy', bin_data['avg_accuracy'])
+                return (samples * accuracy + PRIOR_SAMPLES * raw_confidence) / (samples + PRIOR_SAMPLES)
 
         # No history in this bucket, so there is nothing to correct towards.
         return raw_confidence

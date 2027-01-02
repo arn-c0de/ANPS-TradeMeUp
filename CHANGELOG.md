@@ -33,10 +33,55 @@ All notable changes to this project will be documented in this file.
 - Keys in the Calendar: arrows for back and forward, T for today, D, W, M, Y and L for the views
 - Zoom in the Calendar from the year to the month, week and day and back: with the mouse wheel over a month, week or day,
   a pinch on the touchpad, the keys + and -, two fingers on a touch screen, or two buttons. The new view grows out of its place in the old one
+- New look of the dashboard: the dark steel blue of the logo instead of neutral black, the strongest signals as one large chart
+  that leads the page, and the counters as the steps of the pipeline. Bars of signals without a proven hit rate are hatched
+- Decisions (buy, sell, hold) have a shape of their own in all tables, the confidence of a prediction has a bar,
+  and the initials of companies without a logo are no longer colored
+- News Feed: the companies stand before the headline, the impact is a bar, and headlines with a high impact are bolder
+- Strategies show how well studies support them in three steps; the mood in the Statistics is a bar per mood, not a ring
+- The Strategies tab groups its list by category. The groups open on their own for a search or a short list, and name
+  how many strategies run or have signals
+- The menus of all dropdowns are twice as high, and with a mouse show up to twelve options instead of three
+- The bar of the Calendar with its views stays at the top while scrolling on wide screens
+- The Calendar fills the window on wide screens and the page no longer scrolls, so that the mouse wheel always zooms the
+  year and month. Only the list of a day, a long day, the list and an overfull week scroll, each in its own area. The year
+  has six months in a row, the week one line for each event, and low windows start without the filters
+- The list of the Calendar opens at the selected day, and the events of a day are in the order of their times
+- The next events above the Calendar stay in one low row, which scrolls sideways if it has to
+- The filters of the Calendar can be hidden on wide screens as well, which is remembered; active ones stay visible
 - The month in the Calendar has the numbers of the weeks, which open the week
 - Shift and the arrow keys move the selected day in the Calendar by a day or a week; week and year mark it
 - Many strategies on one day share a line, so that they do not hide the other events
 - New filters by strategy and recommendation, ready-made choices, and the active filters as buttons that remove them
+
+### Changed (System Health)
+- The share of analyzed articles only counts those worth an analysis. Reprints, articles of low quality and old ones are
+  listed below it with their number, so they no longer look like a backlog
+
+### Changed (trained models, calibration, tuning)
+- A trained model replaces the heuristic only if its probabilities beat the shares of the directions before, not only its
+  hits: expected return and confidence come from the probabilities. Samples of one day count as one piece of evidence
+- The probabilities of a trained model are tempered by what models of earlier periods got wrong about later ones.
+  The temperature and the results of the training are in a `.json` file next to the model
+- A higher confidence is never calibrated to a lower one than a smaller confidence
+- The ranges of `backtest.py tune` widen with the number of combinations, as those of the strategies do. Every test also
+  names the result at double costs, the average gain and loss, and how good a confidence without knowledge would be.
+  Earlier tests are marked as outdated
+- Stop loss and take profit from the average true range grow with the square root of the horizon. The multiples in
+  `config/simulation_params.json` are those for 5 sessions: a trade for one session gets less than half the distance, one
+  for 20 sessions twice. One distance for all stopped long trades on noise. `scale_with_horizon` switches it off
+- In the training, all articles on one company and day count as one sample, so the busiest days no longer decide what a
+  model learns
+- The hit rate that decides whether predictions may lead to a suggestion counts price moves, not predictions: all of
+  one day for one security, horizon and direction are one. Thirty articles about one report no longer look like thirty
+  results, so it takes longer until the 100 are reached that it needs
+- In an ensemble, a prediction counts less the older it is, with the half-life of news (14 hours)
+- The Sharpe ratio of a model is that of following all its calls of a period as long as the horizon. Counted one by one,
+  fifty calls of a single good day looked like a steady gain
+- A comparison of models names a winner only if the difference holds for all comparisons of the run together
+- Backtest and model monitor tell how often the return was inside the range a prediction gave for nine of ten. The
+  flat band, the position sizes and the stops follow from the same volatility, so a share well below 90% says they are
+  too narrow
 
 ### Added (trade tab)
 - New tab Trade with everything the system suggests for the next session: what to sell and buy with amount and number
@@ -73,6 +118,10 @@ All notable changes to this project will be documented in this file.
   articles and steps for buying
 
 ### Fixed (logic errors)
+- Purchases from more than ten years ago got the exchange rate and the price of the comparison fund of the first day
+  loaded, so their costs and gains were wrong. The whole history is loaded now
+- The replay of the past left out companies by their size of today. It now takes the size at the price of the simulated
+  day: what has fallen below the limit since can be bought, what was too small then cannot
 - Predictions: older articles are no longer skipped once the newest ones have their predictions
 - Companies: a server error of Yahoo no longer counts as an unknown ticker, only three failures in a row switch the
   check off, BF.B and BF-B are one company, and tickers of up to 20 characters get prices and results
@@ -134,6 +183,9 @@ All notable changes to this project will be documented in this file.
 - Removed code that nothing called: the unused portfolio risk calculation, the process utilities and about 20 methods
   of agents and services
 
+### Added (control script)
+- `./run.sh full` stops the stack, rebuilds the images from scratch and starts it again, like `./run.sh rebuild`
+
 ### Added (desktop icon)
 - `scripts/desktop/install.sh` puts an icon on the Linux desktop and in the start menu that opens the dashboard
   and starts, restarts or stops the stack
@@ -159,6 +211,19 @@ All notable changes to this project will be documented in this file.
 ### Changed (phones)
 - The quick choices in Statistics have a row of their own, number fields no longer cut off their contents, and small
   links and the X of a date react to a tap next to them. The button to reset filters appears only when one is set
+
+### Fixed (continuous pipeline)
+- New predictions get their outcome and simulation also after the worker was stopped, paused, held up by a manual job or
+  waited after errors: the worker looks back to its last run, and a day after a start, instead of 15 minutes
+- The worker counts waiting articles with the same queries as the Control tab
+- The log names the batch sizes only when they change, and the search for ended horizons only when it runs
+- A phase is one line in the activity log instead of three, which leaves a third of the rows in the log table and
+  more of the latest activity on the dashboard
+
+### Changed (developer tools)
+- `scripts/dev/where.py` remembers what it found in each file until the file changes, and answers in under a tenth of
+  a second instead of more than one. `--fresh` reads everything again. A path for `--in` that does not exist is an
+  error, and spaces in `--only def, mod` are accepted
 
 ### Fixed (pipeline lock)
 - A job that started right after another one could be told that the other one was still running
@@ -187,7 +252,14 @@ All notable changes to this project will be documented in this file.
 - The news feed reads its articles with 3 queries instead of 103
 - Predictions and Simulations show 50 rows per page instead of the newest 200, so the browser has less to do with every
   change. The older ones, which only filters could reach, are on the following pages
+- Opening the dashboard no longer makes six requests for saved charts while the tab Live Charts is closed
 - The HTTPS proxy compresses scripts and styles, so the first visit over the network loads far less
+- A page that opens on another tab no longer asks for the cards of the dashboard: 18 requests instead of 42 when
+  Statistics is reloaded. The first tick of a tab loads it
+- The status of the pipeline in the top bar is sent only when it changed, not every five seconds, and the index levels
+  there no longer wait for Yahoo
+- The worker finds articles without an impact score with two subqueries instead of grouping the whole history, asks for
+  the pause through an index, and searches for impacts without predictions once instead of twice when none wait
 
 ### Changed (date fields)
 - All date ranges work the same: the week starts on Monday, a single day can be picked, days after today are

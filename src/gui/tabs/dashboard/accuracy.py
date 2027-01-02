@@ -81,7 +81,7 @@ def build_accuracy_figure(daily: list[tuple], since: date = date.min) -> go.Figu
     fig = go.Figure([
         go.Scatter(
             x=days, y=[correct / total for _, correct, total in shown], mode="markers", name="One day",
-            marker={"color": "#929aa1", "opacity": 0.6, "size": [6 + 12 * (total / most) ** 0.5 for _, _, total in shown]},
+            marker={"color": "#8ea1ac", "opacity": 0.6, "size": [6 + 12 * (total / most) ** 0.5 for _, _, total in shown]},
             customdata=[(correct, total) for _, correct, total in shown],
             hovertemplate="%{y:.0%} (%{customdata[0]:,} of %{customdata[1]:,} correct)<extra>Day</extra>",
         ),

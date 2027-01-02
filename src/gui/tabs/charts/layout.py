@@ -121,6 +121,10 @@ def create_layout():
             'active_tab': 'tab-AAPL-1'
         }),
 
+        # The same while this tab is open. Callbacks listen to it, as the browser restores the
+        # store above on every page load, which made requests for charts nobody saw
+        dcc.Store(id='open-charts'),
+
         # Store for bracket/break overlays per chart (DB-backed, memory storage only)
         dcc.Store(id='chart-overlays-store', storage_type='memory', data={
             'tabs': {}

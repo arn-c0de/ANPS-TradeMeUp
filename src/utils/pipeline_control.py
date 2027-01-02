@@ -14,6 +14,7 @@ from src.models.database import get_scoped_session, utc_now
 from src.models.system_logs import SystemLog
 
 PAUSE_COMPONENT = "pipeline_pause"
+PAUSE_SOURCE = "control"
 STOP_COMPONENT, STOP_MESSAGE = "continuous_pipeline", "STOP_REQUEST"
 # The worker looks for it between two steps, and a step can take long
 STOP_KEPT = timedelta(hours=1)
@@ -31,7 +32,9 @@ def not_control_row() -> ColumnElement[bool]:
 def is_pipeline_paused() -> bool:
     with get_scoped_session() as db:
         return db.scalar(
-            select(SystemLog.log_id).where(SystemLog.component == PAUSE_COMPONENT).limit(1)
+            # The source lets the index on (source, timestamp) answer what is asked before every phase
+            select(SystemLog.log_id).where(
+                SystemLog.source == PAUSE_SOURCE, SystemLog.component == PAUSE_COMPONENT).limit(1)
         ) is not None
 
 
@@ -47,6 +50,6 @@ def set_pipeline_paused(paused: bool) -> None:
             db.add(SystemLog(
                 message="Continuous pipeline paused",
                 level="WARNING",
-                source="control",
+                source=PAUSE_SOURCE,
                 component=PAUSE_COMPONENT,
             ))

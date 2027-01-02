@@ -7,6 +7,7 @@ OPTIMIZED VERSION:
 - ✅ Proper error handling with rollback
 - ✅ No session state leaks between batches
 """
+import json
 import logging
 import math
 import uuid
@@ -37,6 +38,7 @@ from src.utils.prediction_math import (
     direction_from_probabilities,
     news_freshness,
     normal_return_distribution,
+    temper,
 )
 
 logger = logging.getLogger(__name__)
@@ -123,6 +125,21 @@ class PredictionAgent:
         # One model per horizon: what follows from an article within a day says
         # little about the next month. Horizons without one use the heuristic.
         self.models = {horizon: self._load_model(horizon) for horizon in self.horizons}
+        self.temperatures = {horizon: self._load_temperature(horizon) for horizon in self.horizons}
+
+    def _load_temperature(self, horizon: str) -> float:
+        """Temperature the training found for the probabilities of a model; 1 changes nothing."""
+        path = Path(settings.model_path) / f"{self.model_version}_{horizon}.json"
+        try:
+            temperature = json.loads(path.read_text(encoding="utf-8")).get("temperature", 1.0)
+        except FileNotFoundError:
+            return 1.0
+        except (OSError, ValueError, AttributeError) as error:
+            logger.warning("Ignoring %s: %s", path, type(error).__name__)
+            return 1.0
+        usable = isinstance(temperature, (int, float)) and not isinstance(temperature, bool) \
+            and 0.1 <= temperature <= 100
+        return float(temperature) if usable else 1.0
 
     def _load_model(self, horizon: str) -> xgb.XGBClassifier | None:
         """
@@ -259,7 +276,7 @@ class PredictionAgent:
             X = np.array([[features.get(f, 0.0) for f in feature_names]])
 
             # Get probabilities
-            probas = model.predict_proba(X)[0]
+            probas = temper(model.predict_proba(X)[0], getattr(self, "temperatures", {}).get(horizon, 1.0))
             direction_probabilities = self._map_class_probabilities(model, probas)
 
             # Expected return, scaled to ticker and horizon (see _move_scale).
@@ -461,8 +478,17 @@ class PredictionAgent:
         # Download prices in parallel, and before the batch opens its transaction
         with get_scoped_session() as db:
             tickers = {i.entity_id for i in self._find_impact_without_predictions(db, limit)}
+        stats = {
+            'processed': 0,
+            'predictions_created': 0,
+            'skipped_low_confidence': 0,
+            'errors': 0
+        }
+        if not tickers:  # the usual case: do not search a second time
+            logger.info("No impact scores to process for predictions")
+            return stats
         market_data.warm_up(tickers, period=FeatureEngineer.PRICE_HISTORY_PERIOD)
-        calibrate = confidence_calibrator() if tickers else None
+        calibrate = confidence_calibrator()
 
         # Use scoped session for isolation
         with get_scoped_session() as db:
@@ -471,13 +497,6 @@ class PredictionAgent:
 
             # Find high-impact scores without predictions
             impact_scores = self._find_impact_without_predictions(db, limit)
-
-            stats = {
-                'processed': 0,
-                'predictions_created': 0,
-                'skipped_low_confidence': 0,
-                'errors': 0
-            }
 
             if not impact_scores:
                 logger.info("No impact scores to process for predictions")

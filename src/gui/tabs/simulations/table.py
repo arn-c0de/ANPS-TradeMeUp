@@ -119,7 +119,7 @@ def _simulation_row(sim: TradingSimulation, capital: float, risk_adjustment: flo
             _penny_badge(metadata.get("penny_stock_info", {})),
         ], className="cell-name"),
         html.Td(sim.horizon or "N/A"),
-        html.Td(dbc.Badge(decision.upper(), color=decision_color(decision), className="px-2")),
+        html.Td(dbc.Badge(decision.upper(), color=decision_color(decision), className="decision")),
         html.Td(f"{risk_score:.2f}" if risk_score is not None else "—",
                 className=f"text-{risk_color(risk_score)} cell-number"),
         html.Td(expected_text, className=f"{expected_color} cell-number"),

@@ -53,7 +53,7 @@ from src.utils.news_timing import (
     UPDATED,
     google_date_only,
 )
-from src.utils.prediction_math import direction_from_probabilities
+from src.utils.prediction_math import Z_P95, direction_from_probabilities
 
 BENCHMARK = "SPY"
 
@@ -61,7 +61,8 @@ BENCHMARK = "SPY"
 # replayed. The dashboard then marks the results of earlier versions and can repeat them.
 # 2: market return over the days of the position, articles in the order they became known
 # 3: publication-time provenance and replay from observation when publication is uncertain
-CALCULATION_VERSION = 5
+# 6: ranges of a tuning widen with the number of combinations; doubled costs, gains and losses
+CALCULATION_VERSION = 6
 
 VOLATILITY_INDEX = "^VIX"
 
@@ -185,6 +186,7 @@ class Trade:
     market: float
     as_of: datetime
     resolved_at: datetime
+    sigma: float = 0.0  # usual move the prediction stated; 0 if unknown
 
     def net(self, cost: float) -> float:
         """Return of the position beyond that of the market, after costs."""
@@ -408,6 +410,7 @@ def replay(
                 expected=prediction["expected_return"]["mean"], confidence=prediction["confidence"],
                 realised=outcome.realised, market=outcome.market,
                 as_of=sample.as_of, resolved_at=outcome.resolved_at,
+                sigma=prediction["expected_return"].get("sigma") or 0.0,
             ))
     return trades
 
@@ -417,12 +420,15 @@ def days_needed(horizon: str) -> int:
     return max(MIN_DAYS, MIN_PERIODS * HORIZON_SESSIONS[horizon])
 
 
-def _interval(values_by_day: dict[str, list[float]], horizon: str) -> tuple[float, float]:
+def _interval(values_by_day: dict[str, list[float]], horizon: str, tests: int = 1) -> tuple[float, float]:
     """95% interval of the mean.
 
     Draws whole days, as trades of one day move together, and as many neighbouring ones
     as the horizon has sessions, as their returns overlap. Drawn one by one, prices
     without any edge got a verdict in 40% of the cases over 20 sessions.
+
+    With ``tests`` results to choose from, the interval widens so that all of them
+    together leave zero out by chance in 5% of the cases, not each of them.
     """
     days = [(sum(values), len(values)) for _, values in sorted(values_by_day.items())]
     block = min(HORIZON_SESSIONS[horizon], max(len(days) // MIN_PERIODS, 1))
@@ -436,7 +442,7 @@ def _interval(values_by_day: dict[str, list[float]], horizon: str) -> tuple[floa
     low, high = means[int(0.025 * len(means))], means[int(0.975 * len(means)) - 1]
     # A few blocks say little about how much blocks differ
     center = sum(total for total, _ in days) / sum(count for _, count in days)
-    widen = float(student_t.ppf(0.975, max(len(days) / block - 1, 1))) / 1.96
+    widen = float(student_t.ppf(1 - 0.025 / max(tests, 1), max(len(days) / block - 1, 1))) / 1.96
     return center - (center - low) * widen, center + (high - center) * widen
 
 
@@ -447,12 +453,13 @@ def _by_day(trades: list[Trade], value) -> dict[str, list[float]]:
     return days
 
 
-def summarize(trades: list[Trade], cost_bps: float = DEFAULT_COST_BPS) -> dict[str, dict]:
+def summarize(trades: list[Trade], cost_bps: float = DEFAULT_COST_BPS, tests: int = 1) -> dict[str, dict]:
     """Scorecard per horizon. Returns are in basis points per trade.
 
     ``net_bps`` is the return beyond the market after costs and decides whether
     the signal is worth anything. ``always_up`` is the hit rate of a buyer of
-    everything, which a good hit rate has to beat.
+    everything, which a good hit rate has to beat. ``tests`` is the number of
+    scorecards the best is chosen from, see :func:`_interval`.
     """
     cards = {}
     for horizon in HORIZON_SESSIONS:
@@ -461,9 +468,12 @@ def summarize(trades: list[Trade], cost_bps: float = DEFAULT_COST_BPS) -> dict[s
             cards[horizon] = {"trades": 0, "days": 0, "verdict": "no data"}
             continue
         net = _by_day(chosen, lambda trade: trade.net(cost_bps / 10_000) * 10_000)
-        low, high = _interval(net, horizon)
-        average = mean(value for values in net.values() for value in values)
+        low, high = _interval(net, horizon, tests)
+        results = [value for values in net.values() for value in values]
+        average = mean(results)
+        gains, losses = [value for value in results if value > 0], [value for value in results if value <= 0]
         hits = [trade.sign * trade.realised > 0 for trade in chosen]
+        inside = [abs(trade.realised - trade.expected) <= Z_P95 * trade.sigma for trade in chosen if trade.sigma > 0]
         if not _enough({"trades": len(chosen), "days": len(net)}, horizon):
             verdict = "too little data"
         elif low > 0:
@@ -480,9 +490,18 @@ def summarize(trades: list[Trade], cost_bps: float = DEFAULT_COST_BPS) -> dict[s
             "gross_bps": round(mean(trade.sign * trade.realised for trade in chosen) * 10_000, 1),
             "net_bps": round(average, 1),
             "net_bps_low": round(low, 1), "net_bps_high": round(high, 1),
+            # Spreads widen and fills slip when it matters: an edge has to survive that
+            "net_bps_double_costs": round(average - cost_bps, 1),
+            "mean_gain_bps": round(mean(gains), 1) if gains else None,
+            "mean_loss_bps": round(mean(losses), 1) if losses else None,
             "rank_ic": _rank_correlation(chosen),
             "brier": round(mean((trade.confidence - hit) ** 2
                                 for trade, hit in zip(chosen, hits, strict=True)), 4),
+            # Of someone who states the hit rate for every trade; a useful confidence is below
+            "brier_reference": round(mean(hits) * (1 - mean(hits)), 4),
+            # Of the range that should hold nine returns of ten. Flat band, sizes and stops
+            # follow from the same volatility, and are too narrow if this is well below 0.9
+            "interval_coverage": round(mean(inside), 3) if inside else None,
             "verdict": verdict,
         }
     return cards
@@ -533,7 +552,8 @@ def tune(
     """Compare all combinations on the time before the holdout, best first.
 
     Ranked by the lower end of the interval, which favours many trades over a
-    few lucky ones; combinations with too little data come last. ``thirds_better`` counts in how many thirds of the period a
+    few lucky ones; combinations with too little data come last. The intervals widen
+    with the number of combinations, or the best of many would look good by chance. ``thirds_better`` counts in how many thirds of the period a
     combination beats the live parameters; less than 3 points to luck.
     """
     def evaluate(parameters):
@@ -547,7 +567,7 @@ def tune(
     results = []
     for parameters in combinations:
         trades = evaluate(parameters)
-        card = summarize(trades, cost_bps)[horizon]
+        card = summarize(trades, cost_bps, len(combinations))[horizon]
         better = sum(
             bool(ours) and (not base or mean(t.net(cost) for t in ours) > mean(t.net(cost) for t in base))
             for ours, base in (

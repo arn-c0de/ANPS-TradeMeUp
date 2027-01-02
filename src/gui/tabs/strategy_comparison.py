@@ -10,11 +10,12 @@ from dash import Input, Output, State, dcc, html, no_update
 from dash.exceptions import PreventUpdate
 
 from src.gui.tabs.backtest import render_job
+from src.gui.utils.form_fields import labeled_field
 from src.gui.utils.icons import icon_text
 from src.gui.utils.options import HORIZON_FILTER_OPTIONS
 from src.gui.utils.price_format import gain_class
 from src.gui.utils.strategy_style import percent, result_range, verdict_badge
-from src.gui.utils.tables import hide_on_phones
+from src.gui.utils.tables import result_table
 from src.gui.utils.time_format import local_time
 from src.services import backtest_jobs as jobs
 from src.strategies.catalog import load_strategies, testable
@@ -36,18 +37,13 @@ def create_layout() -> html.Div:
                        "news: news alone, the strategy alone, and only the trades on which both agree. The news come "
                        "from the Backtest page; the live data is never changed.", className="text-muted small"),
                 dbc.Row([
-                    dbc.Col([
-                        html.Label("Strategies (empty: all that can be tested)", htmlFor="strategy-chosen",
-                                   className="field-label"),
-                        dcc.Dropdown(id="strategy-chosen", multi=True, placeholder="All strategies", options=[
+                    labeled_field("Strategies (empty: all that can be tested)", dcc.Dropdown(
+                        id="strategy-chosen", multi=True, placeholder="All strategies", options=[
                             {"label": strategies[name].name, "value": name} for name in testable()]),
-                    ], width=12, lg=True),
-                    dbc.Col([
-                        html.Label("Holding time of the news trades", htmlFor="strategy-horizon",
-                                   className="field-label"),
-                        dcc.Dropdown(id="strategy-horizon", options=HORIZON_FILTER_OPTIONS[1:], value="5d",
-                                     clearable=False, style={"minWidth": "9rem"}),
-                    ], width="auto"),
+                        width=12, lg=True),
+                    labeled_field("Holding time of the news trades", dcc.Dropdown(
+                        id="strategy-horizon", options=HORIZON_FILTER_OPTIONS[1:], value="5d",
+                        clearable=False, style={"minWidth": "9rem"}), width="auto"),
                     dbc.Col(dbc.Button(icon_text("play", "Compare"), id="strategy-run", color="primary", size="sm",
                                        n_clicks=0), width="auto"),
                 ], className="g-3 align-items-end"),
@@ -71,10 +67,8 @@ def create_layout() -> html.Div:
 def _portfolio_card() -> dbc.Card:
     last_year = datetime.now(UTC).year - 1
     fields = [
-        dbc.Col([
-            html.Label(label, htmlFor=field, className="field-label"),
-            dbc.Input(id=field, type="number", step=1, value=value, style={"width": "8rem"}),
-        ], width="auto")
+        labeled_field(label, dbc.Input(id=field, type="number", step=1, value=value, style={"width": "8rem"}),
+                      width="auto")
         for field, label, value in (
             ("portfolio-first-year", "First year", last_year - 1),
             ("portfolio-last-year", "Final year", last_year),
@@ -125,9 +119,9 @@ def render_portfolio_comparison(result: dict) -> html.Div:
     ]
     return html.Div([
         html.H6(f"Full-period comparison, {result['start_year']}–{result['end_year']}", className="mt-3"),
-        _table(["Strategy", "Years ahead / complete", "Annualized fund / benchmark"], summary),
+        result_table(["Strategy", "Years ahead / complete", "Annualized fund / benchmark"], summary),
         html.H6("Calendar-year results", className="mt-3"),
-        _table(["Year", "Strategy", "Fund", "Benchmark", "Difference", "Drawdowns"], rows),
+        result_table(["Year", "Strategy", "Fund", "Benchmark", "Difference", "Drawdowns"], rows),
         html.P("Returns are in USD with distributions reinvested. Drawdowns use daily closing prices.",
                className="text-muted small mt-2 mb-0"),
     ])
@@ -147,12 +141,6 @@ def _card_cell(card: dict) -> html.Td:
         html.Div(percent(card["net_bps"]), className=gain_class(card["net_bps"], digits=0)),
         html.Small(f"{card['trades']:,} trades, {card['hit_rate']:.0%} right", className="text-muted"),
     ])
-
-
-def _table(headers: list[str], rows: list[html.Tr], *secondary: str) -> html.Div:
-    table = dbc.Table([html.Thead(html.Tr([html.Th(text) for text in headers])), html.Tbody(rows)],
-                      size="sm", hover=True, className="mb-0")
-    return html.Div(hide_on_phones(table, *secondary), className="table-responsive")
 
 
 def conclusion(news: dict) -> str:
@@ -191,7 +179,7 @@ def render_news(result: dict) -> html.Div:
             html.Span(f" per trade, {base['trades']:,} trades of {news['companies']} companies, {news['from']} to "
                       f"{news['to']}, held for {result['horizon']}"),
         ], className="mb-2"),
-        _table(["Strategy", "Strategy alone", "News and strategy", "Against the other news trades", "Verdict"], rows,
+        result_table(["Strategy", "Strategy alone", "News and strategy", "Against the other news trades", "Verdict"], rows,
                "Strategy alone"),
     ])
 
@@ -206,7 +194,7 @@ def render_alone(result: dict) -> html.Div:
     return html.Div([
         html.P(f"{alone['stocks']} large US stocks, {alone['from']} to {alone['to']}. Calendar effects trade the S&P 500 "
                "fund over its whole history.", className="text-muted small mb-2"),
-        _table(["Strategy", "Per trade", "Likely range", "Held for", "Verdict"], rows, "Likely range", "Held for"),
+        result_table(["Strategy", "Per trade", "Likely range", "Held for", "Verdict"], rows, "Likely range", "Held for"),
     ])
 
 

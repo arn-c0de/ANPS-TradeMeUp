@@ -8,6 +8,8 @@ given prediction actually predicts.
 import logging
 import math
 
+import numpy as np
+
 from src.utils.json_helpers import ensure_dict
 
 logger = logging.getLogger(__name__)
@@ -52,6 +54,18 @@ def news_freshness(age_hours: float | None) -> float:
     if age_hours is None or age_hours <= 0:
         return 1.0
     return max(MIN_NEWS_FRESHNESS, 0.5 ** (age_hours / NEWS_HALF_LIFE_HOURS))
+
+
+def temper(probabilities, temperature: float) -> np.ndarray:
+    """Class probabilities made less certain by a temperature above 1, more certain below.
+
+    The order of the classes stays. Boosted trees trained on a few hundred noisy
+    samples state probabilities near 0 and 1 that the outcomes do not bear out.
+    Takes one row or one row per sample.
+    """
+    logs = np.log(np.clip(np.asarray(probabilities, dtype=float), 1e-12, None)) / temperature
+    scaled = np.exp(logs - logs.max(axis=-1, keepdims=True))
+    return scaled / scaled.sum(axis=-1, keepdims=True)
 
 
 def get_predicted_direction(prediction, default: str = "flat") -> str:

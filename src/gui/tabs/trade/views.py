@@ -16,7 +16,7 @@ from src.gui.tabs.portfolio.common import DAY_TRADE_PLACE, _security, _shares, _
 from src.gui.utils.icons import direction_icon
 from src.gui.utils.key_figures import counted
 from src.gui.utils.price_format import format_money, gain_class
-from src.gui.utils.strategy_style import EVIDENCE_COLORS
+from src.gui.utils.strategy_style import evidence_mark
 from src.gui.utils.time_format import local_time
 from src.services.day_trading import DAY_COST_PCT, DayTrade
 from src.services.portfolio_advice import (
@@ -27,7 +27,7 @@ from src.services.portfolio_advice import (
     yardstick,
 )
 from src.services.portfolio_ledger import DAY_TRADE_NOTE, plain_number
-from src.strategies.catalog import DIRECTIONS, EVIDENCE, load_strategies
+from src.strategies.catalog import DIRECTIONS, load_strategies
 from src.strategies.schedule import Slot, dated_trades, day_trades, session_hours
 
 from .data import BUY, SELL, SHORT, Board, Order, StockSignal
@@ -39,7 +39,7 @@ _BADGES = {BUY: ("Buy", "success"), SELL: ("Sell", "danger"), SHORT: ("Sell shor
 
 def _badge(action: str) -> dbc.Badge:
     text, color = _BADGES[action]
-    return dbc.Badge(text, color=color)
+    return dbc.Badge(text, color=color, className="decision")
 
 
 def session_line(session: date, now: datetime) -> list:
@@ -317,7 +317,7 @@ def _slot_row(slot: Slot) -> html.Tr:
                               className="small why-details")]),
         html.Td(DIRECTIONS[strategy.direction], className="text-nowrap"),
         html.Td(f"{local_time(slot.out_by):%H:%M}" if slot.out_by else "\u2014"),
-        html.Td(dbc.Badge(EVIDENCE[strategy.evidence], color=EVIDENCE_COLORS[strategy.evidence])),
+        html.Td(evidence_mark(strategy.evidence)),
     ])
 
 

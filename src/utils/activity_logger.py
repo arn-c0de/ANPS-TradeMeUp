@@ -134,10 +134,10 @@ class ActivityLogger:
         self.log_activity("=" * 60, "INFO", source="pipeline")
 
     def log_phase(self, phase_num, phase_name: str):
-        self.log_activity("", "INFO", source="pipeline")
+        # One line: a blank one and a rule around it tripled the rows in
+        # system_logs, and the dashboard had to skip them again
         self.log_activity(f">> PHASE {phase_num}: {phase_name}", "INFO",
                           source="pipeline", component=f"Phase {phase_num}")
-        self.log_activity("-" * 60, "INFO", source="pipeline")
 
     # ── internals ─────────────────────────────────────────────────────────────
 

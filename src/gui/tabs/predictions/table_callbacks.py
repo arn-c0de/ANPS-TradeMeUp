@@ -30,6 +30,40 @@ from .track_record import load_track_record, track_record
 
 logger = logging.getLogger(__name__)
 
+# Component and property of every filter of the table
+FILTERS = (("pred-entity-filter", "value"), ("pred-date-filter", "start_date"), ("pred-date-filter", "end_date"),
+           ("pred-horizon-filter", "value"), ("pred-surprise-filter", "value"), ("pred-confidence-filter", "value"))
+
+
+def _load_table(filters: tuple, page: int | None, refreshing_id: str | None):
+    """Table for the values of the filters, in the order of ``FILTERS``."""
+    entities, start_date, end_date, horizon, surprise_filter, min_conf = filters
+    return get_predictions_table(
+        _engine,
+        entity_filter=entities,
+        date_range=(start_date, end_date) if start_date or end_date else None,
+        min_confidence=min_conf or 0,
+        horizon=horizon or '5d',
+        surprise_filter=surprise_filter or 'all',
+        refreshing_prediction_id=refreshing_id,
+        page=page,
+    )
+
+
+def _refresh_message(status: TaskStatus, result) -> tuple[str, str]:
+    """Text and color of the message about a refresh that has ended."""
+    if status == TaskStatus.FAILED:
+        return "Error updating performance", "danger"
+    if status == TaskStatus.CANCELLED:
+        return "Task cancelled", "warning"
+    if status != TaskStatus.COMPLETED:
+        return "", "info"
+    if not isinstance(result, dict):
+        return "Refresh result is no longer available.", "warning"
+    if result.get("status") != "success":
+        return f"Performance not updated: {result.get('error', 'unknown error')}", "danger"
+    return f"Performance updated: {result.get('total_return_pct', 0):+.2f}%", "success"
+
 
 def register_table_callbacks(app) -> None:
     follow_today(app, "pred-date-filter", "predictions")
@@ -37,9 +71,7 @@ def register_table_callbacks(app) -> None:
     register_filter_reset(app, "pred-reset-filters", "pred-date-filter", 7, {
         "pred-entity-filter": None, "pred-horizon-filter": "5d", "pred-surprise-filter": "all",
         "pred-confidence-filter": 0})
-    filters = [Input("pred-entity-filter", "value"), Input("pred-date-filter", "start_date"),
-               Input("pred-date-filter", "end_date"), Input("pred-horizon-filter", "value"),
-               Input("pred-surprise-filter", "value"), Input("pred-confidence-filter", "value")]
+    filters = [Input(*field) for field in FILTERS]
     register_pages(app, "predictions-pages", "predictions-table", filters)
     app.clientside_callback(
         "function(value) { return value ? `Min Confidence: ${value}%` : 'Min Confidence'; }",
@@ -71,18 +103,8 @@ def register_table_callbacks(app) -> None:
     def update_predictions_table(entities, start_date, end_date, horizon, surprise_filter, min_conf, loading_state, sim_sync, _opened, page, active_tab):
         """Update predictions table with filters (removed interval for performance)"""
         require_active_tab(active_tab, "predictions")
-        date_range = (start_date, end_date) if start_date or end_date else None
         refreshing_id = loading_state.get("prediction_id") if loading_state else None
-        return get_predictions_table(
-            _engine,
-            entity_filter=entities,
-            date_range=date_range,
-            min_confidence=min_conf or 0,
-            horizon=horizon or '5d',
-            surprise_filter=surprise_filter or 'all',
-            refreshing_prediction_id=refreshing_id,
-            page=page,
-        )
+        return _load_table((entities, start_date, end_date, horizon, surprise_filter, min_conf), page, refreshing_id)
 
     @live_callback(
         app,
@@ -115,16 +137,10 @@ def register_table_callbacks(app) -> None:
          Output("refresh-toast", "children", allow_duplicate=True),
          Output("refresh-toast", "icon", allow_duplicate=True)],
         [Input({"type": "pred-refresh-btn", "index": ALL}, "n_clicks")],
-        [State({"type": "pred-refresh-btn", "index": ALL}, "id"),
-         State("pred-horizon-filter", "value"),
-         State("pred-entity-filter", "value"),
-         State("pred-date-filter", "start_date"),
-         State("pred-date-filter", "end_date"),
-         State("pred-surprise-filter", "value"),
-         State("pred-confidence-filter", "value")],
+        [State({"type": "pred-refresh-btn", "index": ALL}, "id")],
         prevent_initial_call=True
     )
-    def set_refresh_loading_state(refresh_clicks, button_ids, horizon, entities, start_date, end_date, surprise_filter, min_conf):
+    def set_refresh_loading_state(refresh_clicks, button_ids):
         """Add refresh task to queue and show loading UI immediately"""
         from dash import callback_context
         # Rows appearing or disappearing also call this. Clearing the state then
@@ -159,16 +175,11 @@ def register_table_callbacks(app) -> None:
          Output("refresh-loading-state", "data", allow_duplicate=True)],
         [tab_tick("predictions")],
         [State("refresh-loading-state", "data"),
-         State("pred-horizon-filter", "value"),
-         State("pred-entity-filter", "value"),
-         State("pred-date-filter", "start_date"),
-         State("pred-date-filter", "end_date"),
-         State("pred-surprise-filter", "value"),
-         State("pred-confidence-filter", "value"),
+         *(State(*field) for field in FILTERS),
          State("predictions-pages", "active_page")],
         prevent_initial_call=True
     )
-    def refresh_prediction_performance(n_intervals, loading_state, horizon, entities, start_date, end_date, surprise_filter, min_conf, page):
+    def refresh_prediction_performance(n_intervals, loading_state, entities, start_date, end_date, horizon, surprise_filter, min_conf, page):
         """Check task queue and update UI when tasks complete"""
         try:
             if not isinstance(loading_state, dict):
@@ -189,38 +200,10 @@ def register_table_callbacks(app) -> None:
         if status is None:
             return dash.no_update, True, "Refresh status is no longer available.", "warning", {}
         try:
-            date_range = (start_date, end_date) if start_date or end_date else None
-            table = get_predictions_table(
-                _engine,
-                entity_filter=entities,
-                date_range=date_range,
-                min_confidence=min_conf or 0,
-                horizon=horizon or '5d',
-                surprise_filter=surprise_filter or 'all',
-                # Show refreshing state for the specific prediction to force visible reload
-                refreshing_prediction_id=prediction_id,
-                page=page,
-            )
-            toast_msg = ""
-            toast_icon = "info"
-            if status == TaskStatus.COMPLETED:
-                result = queue_mgr.get_task_result(task_id)
-                if not isinstance(result, dict):
-                    toast_msg = "Refresh result is no longer available."
-                    toast_icon = "warning"
-                elif result.get("status") != "success":
-                    toast_msg = f"Performance not updated: {result.get('error', 'unknown error')}"
-                    toast_icon = "danger"
-                else:
-                    toast_msg = f"Performance updated: {result.get('total_return_pct', 0):+.2f}%"
-                    toast_icon = "success"
-            elif status == TaskStatus.FAILED:
-                toast_msg = "Error updating performance"
-                toast_icon = "danger"
-            elif status == TaskStatus.CANCELLED:
-                toast_msg = "Task cancelled"
-                toast_icon = "warning"
-            return table, True, toast_msg, toast_icon, {}
+            # Show refreshing state for the specific prediction to force visible reload
+            table = _load_table((entities, start_date, end_date, horizon, surprise_filter, min_conf), page, prediction_id)
+            result = queue_mgr.get_task_result(task_id) if status == TaskStatus.COMPLETED else None
+            return table, True, *_refresh_message(status, result), {}
         except Exception as e:
             logger.error(f"Error updating UI after task completion: {e}", exc_info=True)
             return dash.no_update, True, "Error displaying results", "danger", {}

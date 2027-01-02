@@ -545,6 +545,23 @@ def test_hidden_tabs_do_not_load_with_the_page():
     assert loaded_early == []
 
 
+def test_the_first_tick_loads_the_dashboard_not_the_page_load():
+    """A page that opens on another tab asked for all cards of the dashboard."""
+    from src.gui.app import app
+    from src.gui.utils import ticks
+
+    ticked = {"tick-dashboard", ticks.CALM_TICK}
+    loaded_early = [
+        callback["output"] for callback in app._callback_list
+        if not callback["prevent_initial_call"] and ticked & {item["id"] for item in callback["inputs"]}
+    ]
+    assert loaded_early == []
+    advance = next(callback for callback in app._callback_list if "tick-dashboard.data" in callback["output"])
+    assert not advance["prevent_initial_call"]  # or nothing would load the start page
+    assert "window.location.hash" in ticks._ADVANCE_ACTIVE_TICK
+    assert "performance.timeOrigin" not in ticks._ADVANCE_CALM_TICK  # the first calm tick has to pass
+
+
 def test_live_callback_keeps_arguments_and_skips_unchanged_content():
     import dash
     from dash import Input, Output, State, html
@@ -722,3 +739,13 @@ def test_index_trends_count_the_predictions(monkeypatch):
 
     monkeypatch.setattr(stocks, "_load_index_constituents", dict)
     assert "No tracked stocks" in str(stocks.get_index_trends(engine))
+
+
+def test_restoring_the_saved_charts_asks_the_server_for_nothing():
+    """The browser restores them on every page load, also while the tab is closed."""
+    from src.gui.app import app
+
+    listening = [callback for callback in app._callback_list
+                 if any(item["id"] == "chart-tabs-store" for item in callback["inputs"])]
+    assert listening and all(callback["clientside_function"] for callback in listening)
+    assert any(callback["output"] == "open-charts.data" for callback in listening)

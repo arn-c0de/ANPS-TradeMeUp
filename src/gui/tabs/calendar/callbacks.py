@@ -42,6 +42,20 @@ _DEFAULTS = {
     "calendar-kinds": list(KINDS), "calendar-companies": None, "calendar-regions": None, "calendar-search": "",
     "calendar-holdings": False, "calendar-strategies": None, "calendar-actions": None,
 }
+# Phones and low windows start without the filters, others with them; the choice is remembered on wide screens
+_SHOW_FILTERS = """
+(clicks, classes) => {
+    const names = new Set(classes.split(' ')), wide = window.matchMedia('(min-width: 768px)').matches;
+    if (clicks) {
+        const name = wide ? 'closed' : 'open';
+        if (!names.delete(name)) names.add(name);
+        if (wide) localStorage.setItem('calendar-filters', names.has('closed') ? 'closed' : 'open');
+    } else if ((localStorage.getItem('calendar-filters') || (window.innerHeight < 800 ? 'closed' : 'open')) === 'closed') {
+        names.add('closed');
+    }
+    return [...names].join(' ');
+}
+"""
 _YEARS = range(2000, 2101)  # a date typed into the field is incomplete until its year is
 
 
@@ -76,8 +90,8 @@ def _chips(filters: Filters) -> list[dbc.Button]:
 
 def register_callbacks(app) -> None:
     app.clientside_callback(
-        "clicks => clicks % 2 ? 'cal-filters open' : 'cal-filters'",
-        Output("calendar-filters", "className"), Input("calendar-more", "n_clicks"), prevent_initial_call=True,
+        _SHOW_FILTERS, Output("calendar-filters", "className"), Input("calendar-more", "n_clicks"),
+        State("calendar-filters", "className"),
     )
 
     app.clientside_callback(

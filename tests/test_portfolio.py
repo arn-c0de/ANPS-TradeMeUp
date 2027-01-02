@@ -111,8 +111,10 @@ def test_prices_in_pence_and_missing_quotes():
 
 def test_costs_use_the_exchange_rate_of_the_purchase_day(monkeypatch):
     days = pd.to_datetime(["2026-03-02", "2026-03-06"]).tz_localize("Europe/London")
+    periods = []
     monkeypatch.setattr(valuation.market_data, "get_historical_data",
-                        lambda *_, **__: pd.DataFrame({"Close": [0.8, 0.9]}, index=days))
+                        lambda *_, period, **__: periods.append(period) or pd.DataFrame(
+                            {"Close": [0.8, 0.9]}, index=days))
     monkeypatch.setattr(valuation.market_data, "get_live_price", lambda _: {"price": 1.0})
     fx = CurrencyConverter("EUR")
     lots = replay([trade("buy", 10, 10, currency="USD")]).open_lots["ACME", "A"]
@@ -120,6 +122,7 @@ def test_costs_use_the_exchange_rate_of_the_purchase_day(monkeypatch):
     assert fx.rate("USD", date(2026, 3, 8)) == 0.9  # Sunday: the last known rate
     assert fx.rate("USD") == 1.0
     assert fx.rate("EUR", DAY) == 1.0
+    assert periods == ["max"]  # ten years gave older purchases the rate of the first day loaded
 
 
 def test_brokers_are_combined_per_security():

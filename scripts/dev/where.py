@@ -14,7 +14,8 @@ Kinds, in ranking order:
 
 All terms must match (case-insensitive regex). Without --only, each kind shows
 its best three hits; name a kind to see all of them. Sources are parsed, never
-imported, so this needs neither the app's dependencies nor a database.
+imported, so this needs neither the app's dependencies nor a database. What was
+found in a file is remembered until the file changes; --fresh reads all again.
 
 Usage:
   python3 scripts/dev/where.py overlay
@@ -28,6 +29,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
 import re
 import subprocess
 import sys
@@ -40,6 +42,8 @@ KINDS = ("route", "table", "api", "env", "def", "mod", "id", "doc")
 SUFFIXES = {".py", ".js", ".sh", ".md"}
 # Retired code would only distract; ask for it with --in archive.
 SKIPPED = ("archive/",)
+# What was found in each file, next to the compiled copy of this script, which Git ignores
+INDEX = Path(__file__).with_name("__pycache__") / "where_index.json"
 
 HTTP_METHODS = {"get", "post", "put", "patch", "delete"}
 SHELL_FUNCTION = re.compile(r"^\s*(?:function\s+)?([A-Za-z_]\w*)\s*\(\)\s*\{")
@@ -67,6 +71,8 @@ def repository_files(scope: str | None) -> list[str]:
         target = (Path.cwd() / scope).resolve()
         if not target.exists():
             target = (ROOT / scope).resolve()
+        if not target.exists():
+            raise FileNotFoundError(scope)
         return [name for name in files if (ROOT / name).is_relative_to(target)]
     return [name for name in files if not name.startswith(SKIPPED)]
 
@@ -109,11 +115,7 @@ def _definitions(node: ast.AST, path: str, prefix: str = "") -> Iterator[Hit]:
 
 
 def python_hits(path: str, source: str) -> Iterator[Hit]:
-    try:
-        tree = ast.parse(source)
-    except SyntaxError as error:  # e.g. a file someone is editing right now
-        print(f"skipped {path}: {error}", file=sys.stderr)
-        return
+    tree = ast.parse(source)
     yield Hit("mod", path, 1, path, first_line(ast.get_docstring(tree)))
     yield from _definitions(tree, path)
 
@@ -168,17 +170,76 @@ def text_hits(path: str, source: str) -> Iterator[Hit]:
             yield Hit("def", path, number, next(group for group in match.groups() if group))
 
 
-def collect(kinds: set[str], scope: str | None) -> Iterator[Hit]:
-    for path in repository_files(scope):
+def file_hits(path: str) -> list[Hit] | None:
+    """Hits of every kind in one file, or None if it cannot be read right now."""
+    try:
+        source = (ROOT / path).read_text(encoding="utf-8")
+        return list((python_hits if path.endswith(".py") else text_hits)(path, source))
+    except (FileNotFoundError, UnicodeDecodeError):  # deleted but still tracked, or binary
+        return None
+    except SyntaxError as error:  # e.g. a file someone is editing right now
+        print(f"skipped {path}: {error}", file=sys.stderr)
+        return None
+
+
+def _tool_stamp() -> list[int]:
+    """Changes with this script, whose next version may find other things."""
+    stat = Path(__file__).stat()
+    return [stat.st_mtime_ns, stat.st_size]
+
+
+def load_index() -> dict[str, list]:
+    """Path -> [[modification time, size], hits] as stored by the last run."""
+    try:
+        stored = json.loads(INDEX.read_text(encoding="utf-8"))
+        return stored["files"] if stored["tool"] == _tool_stamp() else {}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def save_index(files: dict[str, list]) -> None:
+    """Best effort: several agents share the checkout, and it may be read-only."""
+    temporary = INDEX.with_name(f"{INDEX.name}.{os.getpid()}")
+    try:
+        INDEX.parent.mkdir(exist_ok=True)
+        temporary.write_text(json.dumps({"tool": _tool_stamp(), "files": files}), encoding="utf-8")
+        temporary.replace(INDEX)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+
+
+def collect(kinds: set[str], scope: str | None, fresh: bool = False) -> Iterator[Hit]:
+    index = {} if fresh else load_index()
+    files = repository_files(scope)
+    # Only a search of everything knows which files are gone
+    gone = set() if scope else index.keys() - set(files)
+    for path in gone:
+        del index[path]
+    changed = bool(gone)
+    for path in files:
         if Path(path).suffix == ".md" and not kinds & {"doc", "route"}:
             continue
         try:
-            source = (ROOT / path).read_text(encoding="utf-8")
-        except (FileNotFoundError, UnicodeDecodeError):  # deleted but still tracked, or binary
+            stat = (ROOT / path).stat()
+        except OSError:
             continue
-        for hit in (python_hits if path.endswith(".py") else text_hits)(path, source):
+        stamp = [stat.st_mtime_ns, stat.st_size]
+        try:
+            known, rows = index[path]
+            hits = [Hit(row[0], path, *row[1:]) for row in rows] if known == stamp else None
+        except (KeyError, TypeError, ValueError):
+            hits = None
+        if hits is None:
+            hits = file_hits(path)
+            if hits is None:
+                continue
+            index[path] = [stamp, [[hit.kind, hit.line, hit.title, hit.text, hit.end] for hit in hits]]
+            changed = True
+        for hit in hits:
             if hit.kind in kinds:
                 yield hit
+    if changed:
+        save_index(index)
 
 
 def score(hit: Hit, patterns: list[re.Pattern]) -> int | None:
@@ -201,9 +262,10 @@ def score(hit: Hit, patterns: list[re.Pattern]) -> int | None:
     return total
 
 
-def search(terms: list[str], kinds: set[str], scope: str | None = None, per_kind: int | None = None) -> list[Hit]:
+def search(terms: list[str], kinds: set[str], scope: str | None = None, per_kind: int | None = None,
+           fresh: bool = False) -> list[Hit]:
     patterns = [re.compile(term, re.IGNORECASE) for term in terms]
-    ranked = [(value, hit) for hit in collect(kinds, scope) if (value := score(hit, patterns)) is not None]
+    ranked = [(value, hit) for hit in collect(kinds, scope, fresh) if (value := score(hit, patterns)) is not None]
     ranked.sort(key=lambda item: (-item[0], KINDS.index(item[1].kind), not item[1].text.startswith("created"), item[1].path, item[1].line))
     counts: dict[str, int] = {}
     hits = []
@@ -235,16 +297,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--show", type=int, default=0, metavar="N", help="print the source of the first N hits")
     parser.add_argument("--max-lines", type=int, default=60, help="lines per --show excerpt (default: %(default)s)")
     parser.add_argument("--json", action="store_true", help="print hits as JSON")
+    parser.add_argument("--fresh", action="store_true", help="read every file again instead of what is remembered")
     args = parser.parse_args(argv)
 
-    kinds = set(args.only.split(",")) if args.only else set(KINDS)
+    kinds = {kind.strip() for kind in args.only.split(",") if kind.strip()} if args.only else set(KINDS)
     if unknown := kinds - set(KINDS):
         parser.error(f"unknown kind: {', '.join(sorted(unknown))}")
     per_kind = args.per_kind if args.per_kind is not None or args.only else 3
     try:
-        hits = search(args.terms, kinds, args.scope, per_kind)
+        hits = search(args.terms, kinds, args.scope, per_kind, args.fresh)
     except re.error as error:
         parser.error(f"invalid regex: {error}")
+    except FileNotFoundError:
+        parser.error(f"--in: no such file or directory: {args.scope}")
 
     shown = hits[:args.limit]
     if args.json:

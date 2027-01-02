@@ -1,9 +1,11 @@
 """Exit strategy calculations for stop loss and take profit levels."""
 import logging
+import math
 from datetime import UTC, datetime
 
 import pandas as pd
 
+from src.services.horizon_outcomes import HORIZON_SESSIONS
 from src.simulations.penny_stocks import is_penny_stock, is_ultra_penny_stock
 
 logger = logging.getLogger(__name__)
@@ -14,6 +16,20 @@ ATR_HISTORY_PERIOD = "1mo"
 
 # Lowest level a stop loss or take profit is placed at, in percent of the entry price
 LOWEST_LEVEL_PCT = 1.0
+
+# Sessions the multiples of the average true range in the settings are meant for
+ATR_REFERENCE_SESSIONS = 5
+
+
+def horizon_scale(horizon: str) -> float:
+    """Factor from the usual move over 5 sessions to that over a horizon; 1 for an unknown one.
+
+    A price wanders with the square root of time. Two daily ranges are far away
+    for one session and reached by chance in most months, so one distance for all
+    horizons stopped long trades on noise and never stopped short ones.
+    """
+    sessions = HORIZON_SESSIONS.get(horizon)
+    return math.sqrt(sessions / ATR_REFERENCE_SESSIONS) if sessions else 1.0
 
 
 def _risk_reward_ratio(entry_price: float, stop_loss_price: float, take_profit_price: float) -> float:
@@ -190,8 +206,9 @@ class ExitStrategyCalculator:
             sl_multipliers = atr_config.get("atr_multiplier_stop_loss", {})
             tp_multipliers = atr_config.get("atr_multiplier_take_profit", {})
 
-            sl_multiplier = sl_multipliers.get(vol_key, sl_multipliers.get("unknown", 2.0))
-            tp_multiplier = tp_multipliers.get(vol_key, tp_multipliers.get("unknown", 3.0))
+            scale = horizon_scale(horizon) if atr_config.get("scale_with_horizon", True) else 1.0
+            sl_multiplier = sl_multipliers.get(vol_key, sl_multipliers.get("unknown", 2.0)) * scale
+            tp_multiplier = tp_multipliers.get(vol_key, tp_multipliers.get("unknown", 3.0)) * scale
 
             # Calculate stop loss and take profit distances
             sl_distance = atr * sl_multiplier

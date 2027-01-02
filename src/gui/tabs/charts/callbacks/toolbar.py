@@ -45,7 +45,7 @@ def register_toolbar_callbacks(app):
     @app.callback(
         [Output({"type": "chart-setting", "key": ALL, "value": ALL}, "active"),
          Output({"type": "chart-setting", "key": ALL, "value": ALL}, "disabled")],
-        [Input("chart-tabs-store", "data"), tab_opened("charts")],
+        [Input("open-charts", "data"), tab_opened("charts")],
         State({"type": "chart-setting", "key": ALL, "value": ALL}, "id"),
         prevent_initial_call=True,
     )
@@ -56,7 +56,7 @@ def register_toolbar_callbacks(app):
 
     @app.callback(
         Output("chart-update-interval", "interval"),
-        [Input("chart-tabs-store", "data"), Input("quad-mode-store", "data"), tab_opened("charts")],
+        [Input("open-charts", "data"), Input("quad-mode-store", "data"), tab_opened("charts")],
         prevent_initial_call=True,
     )
     def choose_refresh_interval(tabs_data, quad_data, _opened):

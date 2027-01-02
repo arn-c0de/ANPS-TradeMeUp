@@ -40,6 +40,17 @@ BAR_LENGTH = timedelta(days=1)
 _NEW_YORK = ZoneInfo("America/New_York")  # on some days it closes early
 
 
+def holding_period(made_at: datetime, horizon: str) -> int:
+    """Number of the period as long as the horizon in which a prediction was made.
+
+    Predictions of one day share the market, and those of neighbouring days most of
+    their sessions. Statistics that need separate results take one per period.
+    """
+    # Calendar days: 5 sessions are a week
+    length = max(1, round(HORIZON_SESSIONS.get(horizon, 1) * 7 / 5))
+    return made_at.date().toordinal() // length
+
+
 class ForwardReturn(NamedTuple):
     """Return over a horizon as a decimal fraction, the end of its last bar, and the day of the entry."""
     fraction: float

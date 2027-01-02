@@ -68,6 +68,16 @@ def test_decisions_do_not_know_the_day_they_are_made_for():
     assert account.trades[0].quantity == pytest.approx(2.5)
 
 
+def test_the_size_of_a_company_is_the_one_of_the_simulated_day():
+    """Today's value left out what has fallen since and bought what was too small then."""
+    fell = replace(security("FELL", [100.0] * 9 + [10.0]), market_cap=2e8)  # two billion on the day
+    rose = replace(security("ROSE", [100.0] * 9 + [1000.0]), market_cap=2e9)  # 200 million on the day
+    signals = {START: {s: signal(s, 0.5) for s in ("FELL", "ROSE")}}
+    _, account, _ = run(FREE, [fell, rose], signals, cash=1000)
+    assert {trade.symbol for trade in account.trades if trade.kind == "buy"} == {"FELL"}
+    assert security("ACME").market_cap_before(pd.Timestamp(START)) == 1e10
+
+
 def test_bad_news_reduce_a_holding_unless_only_purchases_are_simulated():
     signals = {START: {"ACME": signal("ACME", -0.5)}}
     _, account, _ = run(FREE, [security("ACME")], signals, held=[("ACME", 10)])

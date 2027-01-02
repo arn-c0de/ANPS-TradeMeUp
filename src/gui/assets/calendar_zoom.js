@@ -1,7 +1,7 @@
 /* Zoom of the Calendar tab between year, month, week and day.
  *
  * Wheel up zooms into the month, week or day under the pointer, wheel down zooms out. The wheel stays a scroll wheel
- * first: it zooms only once nothing under the pointer scrolls further, and not right after a scroll, or the momentum
+ * first where the calendar does not fit into the window: it zooms only once nothing under the pointer scrolls further, and not right after a scroll, or the momentum
  * at the end of a page would change the view. Ctrl or Cmd and the wheel, which is also the pinch of a touchpad,
  * always zoom. Over the list of the selected day the wheel only scrolls. Two fingers on a touch screen zoom as well.
  * The buttons and the keys + and - zoom at the selected day, which Shift and the arrow keys move.
@@ -16,7 +16,7 @@
     const STEP = 60, PAUSE = 250, REST = 500, SCROLL_QUIET = 350, LONGEST_WAIT = 5000;
     const PINCH = 1.25;  // how much further apart two fingers have to be
     const MOVES = {ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7};
-    const TOP = 72;  // pixels below the bar at the top of the page
+    const GAP = 12;
     const DURATION = 300, SMALLEST = 0.3, LARGEST = 2.5;
     const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
     let watched = null, shown = null, tile = null;      // the view on screen, and where the next one comes from
@@ -92,17 +92,38 @@
         zoom(ratio > 1 ? 1 : -1, ratio > 1 ? pinch.under : null);
     }
 
+    /** On wide screens the view scrolls in its own area and the page stays still, see theme_dark.css. */
+    const scrollsItself = root => getComputedStyle(root).overflowY === 'auto';
+    const scrollBy = (root, top) => (scrollsItself(root) ? root : window).scrollBy({top, behavior: 'instant'});
+
+    /** Where the visible part begins, below the bars that stay at the top of the page. */
+    function edge(root) {
+        if (scrollsItself(root)) return root.getBoundingClientRect().top;
+        return [...document.querySelectorAll('.app-header, #tabs, .cal-toolbar')]
+            // The tabs are a bar on phones only, and a column next to the page otherwise
+            .filter(bar => getComputedStyle(bar).position === 'sticky' && bar.offsetWidth > bar.offsetHeight)
+            .reduce((sum, bar) => sum + bar.offsetHeight, GAP);
+    }
+
+    /** The list of a month begins at the selected day, or the next one with events; the days before are above it. */
+    function showInList(root) {
+        const sections = [...root.querySelectorAll('.cal-section')];
+        const at = sections.findIndex(section => section.dataset.day >= root.dataset.day);
+        if (at < 0) return;
+        const top = sections[at].getBoundingClientRect().top;
+        // The first one only if it is above the window, so that the filters stay in view otherwise
+        if (at > 0 || top < edge(root)) scrollBy(root, top - edge(root));
+    }
+
     /** On a small screen the page would stay scrolled to a place that means nothing in the new view. */
     function bringIntoView(root, before) {
         const from = level(before.view), to = level(root.dataset.view);
         const part = to < from ? placeOf(root, root.dataset.view, before.view, before.day) : null;
         if (part) {
             const middle = part.top + part.height / 2;
-            if (middle < TOP || middle > window.innerHeight) {
-                window.scrollBy({top: middle - window.innerHeight / 2, behavior: 'instant'});
-            }
-        } else if (to !== from && root.getBoundingClientRect().top < TOP) {
-            window.scrollBy({top: root.getBoundingClientRect().top - TOP, behavior: 'instant'});
+            if (middle < edge(root) || middle > window.innerHeight) scrollBy(root, middle - window.innerHeight / 2);
+        } else if (to !== from && root.getBoundingClientRect().top < edge(root)) {
+            scrollBy(root, root.getBoundingClientRect().top - edge(root));
         }
     }
 
@@ -136,12 +157,15 @@
         if (!root) return;
         const before = shown;
         shown = {view: root.dataset.view, day: root.dataset.day};
+        // The area is the same for all views and would stay where the last one was scrolled to
+        if (before && (before.view !== shown.view || shown.view === 'day' && before.day !== shown.day)) root.scrollTop = 0;
+        if (before && shown.view === 'list' && (before.view !== 'list' || before.day !== shown.day)) showInList(root);
         if (!before || before.view === shown.view) return;
         waiting = 0;
         delete watched.dataset.waiting;
         moved = null;
         resting = performance.now() + REST;
-        bringIntoView(root, before);
+        if (shown.view !== 'list') bringIntoView(root, before);
         animate(root, before);
         tile = null;
     }
@@ -160,8 +184,9 @@
 
     function scrolls(node, down) {
         for (; node; node = node.parentElement) {
-            const page = node === document.scrollingElement;
-            if (!page && !/auto|scroll/.test(getComputedStyle(node).overflowY)) continue;
+            const overflow = getComputedStyle(node).overflowY;
+            // The page scrolls unless it is told not to, everything else only if it is told to
+            if (node === document.scrollingElement ? /hidden|clip/.test(overflow) : !/auto|scroll/.test(overflow)) continue;
             if (node.scrollHeight <= node.clientHeight + 1) continue;
             if (down ? node.scrollTop + node.clientHeight < node.scrollHeight - 1 : node.scrollTop > 0) return true;
         }

@@ -186,6 +186,16 @@ def test_month_shows_full_weeks_and_all_events():
     assert "No events" in _shown(views.day_panel(events, TODAY + timedelta(days=1), TODAY))
 
 
+def test_events_of_a_day_are_in_the_order_of_their_times():
+    def event(title, hour=None, held=False):
+        return CalendarEvent("news", TODAY, title, at=hour and NOW.replace(hour=hour), held=held)
+
+    events = [event("Late", 18, held=True), event("Early", 7), event("Whole day")]  # as they come: holdings first
+    for shown in (_shown(views.event_list(events, TODAY)), _shown(views.day_panel(events, TODAY, TODAY))):
+        assert shown.index("Whole day") < shown.index("Early") < shown.index("Late")
+    assert f'"data-day": "{TODAY}"' in _shown(views.event_list(events, TODAY))
+
+
 def test_chart_buttons_of_one_company_have_their_own_ids():
     report = CalendarEvent("earnings", TODAY, "Acme reports", companies=(("A", "Acme"),))
     shown = _shown(views.event_list([report, report], TODAY))

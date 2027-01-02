@@ -27,6 +27,9 @@ silence_third_party_warnings()
 
 logger = logging.getLogger(__name__)
 
+# Entities that stand for no security
+NO_TICKERS = ('OTHER', 'UNKNOWN', 'N/A', 'NONE', 'TEST', 'HEALTH', 'TAO')
+
 
 def _convert_to_python_type(value):
     """Convert NumPy/pandas types to Python native types for database compatibility.
@@ -70,6 +73,49 @@ def range_since(bars: pd.DataFrame, current_price: float) -> tuple[float, float]
     return (float(min([*known, *later['Low'].dropna()])), float(max([*known, *later['High'].dropna()])))
 
 
+def naive_utc_index(bars: pd.DataFrame) -> pd.DatetimeIndex:
+    """Times of the bars in UTC without a time zone.
+
+    The frame itself stays as it is: it comes from a shared cache, and localizing
+    it in place made every later call fail on an already-naive index.
+    """
+    index = bars.index
+    return index.tz_convert("UTC").tz_localize(None) if getattr(index, "tz", None) is not None else index
+
+
+def entry_index(bars: pd.DataFrame, predicted_at: datetime) -> int:
+    """Position of the last session at or before a prediction, whose close is the entry; -1 if there is none.
+
+    'nearest' picked the *next* day's close for anything predicted after 12h into
+    the session day, measuring the return from a price of the future. Both sides
+    are compared as naive UTC: converting first (rather than dropping tzinfo) keeps
+    a prediction made late in the day from matching the wrong session.
+    """
+    if predicted_at.tzinfo:
+        predicted_at = predicted_at.astimezone(UTC).replace(tzinfo=None)
+    return int(naive_utc_index(bars).get_indexer([predicted_at], method='pad')[0])
+
+
+def has_market_price(ticker: str) -> bool:
+    """False for placeholders, and for crypto tickers, which start with $."""
+    if ticker.startswith('$'):
+        logger.debug(f"Skipping crypto ticker: {ticker}")
+        return False
+    if ticker.upper() in NO_TICKERS or len(ticker) > MAX_SYMBOL_LENGTH:
+        logger.debug(f"Skipping invalid ticker: {ticker}")
+        return False
+    return True
+
+
+def trade_result(predicted_direction: str, actual_direction: str, total_return: float) -> str:
+    """Would buy/sell have worked?"""
+    if predicted_direction == 'up':
+        return "BUY worked" if total_return > 0 else "BUY failed"
+    if predicted_direction == 'down':
+        return "SELL/SHORT worked" if total_return < 0 else "SELL/SHORT failed"
+    return "FLAT predicted" if actual_direction == 'flat' else "FLAT wrong"
+
+
 class PredictionPerformanceService:
     """Service to track prediction performance against actual market data"""
 
@@ -102,14 +148,7 @@ class PredictionPerformanceService:
                 logger.debug("No ticker found for entity")
                 return None
 
-            # Skip invalid/placeholder tickers
-            invalid_tickers = ['OTHER', 'UNKNOWN', 'N/A', 'NONE', 'TEST', 'HEALTH', 'TAO']
-            # Also skip crypto tickers that start with $
-            if ticker.startswith('$'):
-                logger.debug(f"Skipping crypto ticker: {ticker}")
-                return None
-            if ticker.upper() in invalid_tickers or len(ticker) > MAX_SYMBOL_LENGTH:
-                logger.debug(f"Skipping invalid ticker: {ticker}")
+            if not has_market_price(ticker):
                 return None
 
             # Get current price
@@ -157,29 +196,12 @@ class PredictionPerformanceService:
 
             logger.debug(f"Got {len(hist_data)} historical data points for {ticker}")
 
-            # Find price at or near prediction time. Both sides are compared as
-            # naive UTC: converting first (rather than dropping tzinfo) keeps a
-            # prediction made late in the day from matching the wrong session.
-            prediction_date = created_at.astimezone(UTC).replace(tzinfo=None)
-
-            # Work on a local index instead of assigning to hist_data.index:
-            # the frame comes from a shared cache, and localizing it in place
-            # made every later call fail on an already-naive index.
-            hist_index = hist_data.index
-            if getattr(hist_index, "tz", None) is not None:
-                hist_index = hist_index.tz_convert("UTC").tz_localize(None)
-
-            # Last session at or before the prediction. 'nearest' picked the
-            # *next* day's close for anything predicted after 12h into the
-            # session day, measuring the return from a price of the future.
-            closest_idx = hist_index.get_indexer([prediction_date], method='pad')[0]
-
-            if closest_idx < 0 or closest_idx >= len(hist_data):
-                logger.warning(f"❌ Could not find historical price near prediction date {prediction_date} for {ticker} - Insufficient historical data")
+            closest_idx = entry_index(hist_data, created_at)
+            if closest_idx < 0:
+                logger.warning(f"❌ Could not find historical price near prediction date {created_at} for {ticker} - Insufficient historical data")
                 return None
 
             prediction_price = hist_data.iloc[closest_idx]['Close']
-            prediction_actual_date = hist_index[closest_idx]
 
             if not prediction_price or prediction_price <= 0:
                 logger.warning(f"❌ Non-positive reference price for {ticker}: {prediction_price}")
@@ -203,16 +225,6 @@ class PredictionPerformanceService:
             # here and as correct once the horizon had ended.
             is_correct = bool(direction_was_correct(prediction, total_return))
 
-            # Would buy/sell have worked?
-            if predicted_direction == 'up':
-                strategy_result = "BUY worked" if total_return > 0 else "BUY failed"
-            elif predicted_direction == 'down':
-                strategy_result = "SELL/SHORT worked" if total_return < 0 else "SELL/SHORT failed"
-            else:  # flat
-                strategy_result = (
-                    "FLAT predicted" if actual_direction == 'flat' else "FLAT wrong"
-                )
-
             since_prediction = hist_data.iloc[closest_idx:]
             low, high = range_since(since_prediction, current_price)
 
@@ -221,7 +233,7 @@ class PredictionPerformanceService:
                 'current_price': current_price,
                 'currency': current_data.get('currency'),
                 'prediction_price': prediction_price,
-                'prediction_date': prediction_actual_date,
+                'prediction_date': naive_utc_index(hist_data)[closest_idx],
                 'total_return_pct': total_return,
                 'return_24h_pct': return_24h,
                 'expected_return_pct': get_expected_return_pct(prediction),
@@ -229,7 +241,7 @@ class PredictionPerformanceService:
                 'actual_direction': actual_direction,
                 'is_correct': is_correct,
                 'within_confidence_interval': is_within_return_interval(prediction, total_return),
-                'strategy_result': strategy_result,
+                'strategy_result': trade_result(predicted_direction, actual_direction, total_return),
                 'days_since_prediction': days_since_prediction,
                 'timestamp': datetime.now(UTC),
                 # Additional data

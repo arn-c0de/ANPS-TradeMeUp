@@ -85,3 +85,17 @@ def test_stated_distances_match_the_levels(price, direction):
     for name in ("stop_loss", "take_profit"):
         distance = abs(exits[f"{name}_price"] - price) / price * 100
         assert exits[f"{name}_pct"] == pytest.approx(distance)
+
+
+@pytest.mark.parametrize("horizon, stop", [("1d", 98.21), ("5d", 96.0), ("20d", 92.0), ("other", 96.0)])
+def test_the_distance_grows_with_the_root_of_the_time(horizon, stop):
+    """Two daily ranges for 5 sessions; a month wanders twice as far, a day less than half."""
+    exits = _exits(horizon=horizon)
+    assert exits["stop_loss_price"] == pytest.approx(stop, abs=0.01)
+    assert exits["risk_reward_ratio"] == pytest.approx(1.5)
+    config = copy.deepcopy(PARAMS)
+    config["stop_loss_take_profit"]["atr_based"]["scale_with_horizon"] = False
+    history = pd.DataFrame({"High": [101.0] * 20, "Low": [99.0] * 20, "Close": [100.0] * 20})
+    fixed = ExitStrategyCalculator(config)._calculate_atr_based_exits(
+        100.0, "up", "medium", horizon, SimpleNamespace(get_historical_data=lambda *a, **k: history), "TEST")
+    assert fixed["stop_loss_price"] == pytest.approx(96.0)

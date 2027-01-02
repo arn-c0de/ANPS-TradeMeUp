@@ -9,6 +9,7 @@ from dash import ALL, ClientsideFunction, Input, Output, State, callback_context
 
 from src.gui.tabs.charts.chart_options import view_with_level
 from src.gui.tabs.charts.overlay_utils import resolve_overlay_chart
+from src.gui.utils.ticks import active_tab_state, tab_opened
 from src.services.market_data import market_data
 
 from ._shared import _search_entity_symbols
@@ -71,6 +72,12 @@ def register_tab_management_callbacks(app):
         views = view_data if price is None else view_with_level(view_data, tab, price)
         return tabs_data, views, (redraws or 0) + 1, False
 
+    app.clientside_callback(
+        "function(tabs, _opened, activeTab) { return activeTab === 'charts' ? tabs : window.dash_clientside.no_update; }",
+        Output("open-charts", "data"),
+        Input("chart-tabs-store", "data"), tab_opened("charts"), active_tab_state(),
+        prevent_initial_call=True,
+    )
     app.clientside_callback(ClientsideFunction("charts", "onTabsStored"), Input("chart-tabs-store", "data"))
 
     # In the browser: of two quick clicks, the later answer of the server undid the other one

@@ -2,6 +2,7 @@
 
 import logging
 import math
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 import dash_bootstrap_components as dbc
@@ -19,6 +20,7 @@ from src.gui.utils.time_format import local_time
 from src.models.entities import Entity
 from src.models.predictions import Prediction
 from src.services.prediction_performance_service import (
+    entry_index,
     prediction_performance_service,
     previous_close,
     range_since,
@@ -32,12 +34,84 @@ from src.utils.prediction_math import (
     is_within_return_interval,
 )
 
+from .tiles import value_tile
+
 logger = logging.getLogger(__name__)
 
 
 def format_volatility(volatility: float | None) -> str:
     """Daily volatility, or a dash while there are too few trading days."""
     return f"{volatility:.1f}%" if volatility is not None and math.isfinite(volatility) else "-"
+
+
+@dataclass
+class _LivePrices:
+    """Prices since a prediction; zero or None as long as they are not loaded."""
+    current: float = 0
+    entry: float = 0
+    high: float = 0
+    low: float = 0
+    day_ago: float = 0
+    return_24h: float | None = None
+    volatility: float | None = None
+    currency: str | None = None
+
+
+def _load_live_prices(ticker: str, pred: Prediction) -> _LivePrices:
+    """Prices from the market-data provider (slow). What was found before an error is kept."""
+    from src.services.market_data import market_data, period_covering
+
+    prices = _LivePrices()
+    try:
+        period = period_covering(max(_days_since(pred) + 5, 7))
+        logger.info(f"   Fetching historical data: period={period}")
+        bars = market_data.get_historical_data(ticker, period=period, interval="1d")
+        if bars is not None and len(bars) > 0:
+            prices.day_ago = previous_close(bars) or 0
+            bars = bars.dropna(subset=['Close'])
+        if bars is None or len(bars) == 0:
+            logger.warning(f"   No historical data available for {ticker}")
+            return prices
+
+        # The entry is found exactly as in the performance service. Comparing
+        # calendar dates took the close of a session that had not happened yet
+        # for predictions made in the US evening (early UTC morning),
+        # and the result was then saved over the service's value.
+        predicted_at = getattr(pred, "created_at", None) or pred.timestamp or datetime.now(UTC)
+        since = bars.iloc[max(entry_index(bars, predicted_at), 0):]
+        prices.entry = since.iloc[0]['Close']
+        prices.current = since.iloc[-1]['Close']
+        if len(since) > 1:
+            returns = since['Close'].pct_change().dropna()
+            # The deviation of a single return is undefined (NaN)
+            prices.volatility = returns.std() * 100 if len(returns) > 1 else None
+        if prices.day_ago > 0:
+            prices.return_24h = (bars.iloc[-1]['Close'] - prices.day_ago) / prices.day_ago * 100
+
+        _use_live_quote(prices, market_data, ticker)
+        prices.low, prices.high = range_since(since, prices.current)
+    except Exception as e:
+        logger.exception(f"Error getting price data for {ticker}: {e}")
+    return prices
+
+
+def _use_live_quote(prices: _LivePrices, market_data, ticker: str) -> None:
+    """Replace the last close with the live price, which is more accurate."""
+    try:
+        quote = market_data.get_live_price(ticker)
+        # Support multiple provider key names for compatibility
+        price = quote and (quote.get('price') or quote.get('current_price') or quote.get('currentPrice'))
+        if price and price > 0:
+            prices.current = price
+            prices.currency = quote.get('currency')
+            if prices.day_ago > 0:
+                prices.return_24h = (price - prices.day_ago) / prices.day_ago * 100
+    except Exception as live_error:
+        logger.debug(f"   Could not get live price: {live_error}")
+
+
+def _days_since(pred: Prediction) -> int:
+    return (datetime.now(UTC) - pred.timestamp).days if pred.timestamp else 0
 
 
 def _format_saved_performance(pred, entity, outcome, load_live_prices=False):
@@ -52,165 +126,39 @@ def _format_saved_performance(pred, entity, outcome, load_live_prices=False):
     Returns:
         dict: Performance data in same format as prediction_performance_service
     """
-    from src.services.market_data import market_data
-
-    # Get direction from prediction
-    probs = _ensure_dict(pred.direction_probabilities, {})
-    predicted_direction = direction_from_probabilities(probs, "flat")
-
-    # Initialize variables
     ticker = entity.entity_id if entity else None
-    current_price = 0
-    prediction_price = 0
-    high_since = 0
-    low_since = 0
-    volatility = None
-    return_24h = None
-    currency = None
-    price_24h_ago = 0  # Add tracking for 24h ago price
-
     logger.info(f"_format_saved_performance for ticker: {ticker}, load_live_prices: {load_live_prices}")
+    prices = _load_live_prices(ticker, pred) if ticker and load_live_prices else _LivePrices()
 
-    # Only load live prices if explicitly requested (slow operation)
-    if ticker and load_live_prices:
-        try:
-            # Calculate days since prediction (use timezone-aware datetime)
-            days_since = (datetime.now(UTC) - pred.timestamp).days if pred.timestamp else 0
-            logger.info(f"   Days since prediction: {days_since}")
-
-            # Get historical data since prediction
-            period_days = max(days_since + 5, 7)
-            if period_days <= 7:
-                period = "7d"
-            elif period_days <= 30:
-                period = "1mo"
-            elif period_days <= 90:
-                period = "3mo"
-            elif period_days <= 365:
-                period = "1y"
-            else:
-                period = "5y"
-
-            logger.info(f"   Fetching historical data: period={period}")
-            hist_data = market_data.get_historical_data(ticker, period=period, interval="1d")
-
-            if hist_data is not None and len(hist_data) > 0:
-                price_24h_ago = previous_close(hist_data) or 0
-                hist_data = hist_data.dropna(subset=['Close'])
-
-            if hist_data is not None and len(hist_data) > 0:
-                logger.info(f"   Got {len(hist_data)} days of historical data")
-
-                # Entry is the last close at or before the prediction, found
-                # exactly as in the performance service. Comparing calendar
-                # dates took the close of a session that had not happened yet
-                # for predictions made in the US evening (early UTC morning),
-                # and the result was then saved over the service's value.
-                hist_index = hist_data.index
-                if getattr(hist_index, "tz", None) is not None:
-                    hist_index = hist_index.tz_convert("UTC").tz_localize(None)
-                predicted_at = getattr(pred, "created_at", None) or pred.timestamp or datetime.now(UTC)
-                if predicted_at.tzinfo:
-                    predicted_at = predicted_at.astimezone(UTC).replace(tzinfo=None)
-                entry_idx = hist_index.get_indexer([predicted_at], method='pad')[0]
-                hist_data_filtered = hist_data.iloc[max(entry_idx, 0):]
-
-                if len(hist_data_filtered) > 0:
-                    logger.info(f"   Found {len(hist_data_filtered)} days since prediction")
-                    prediction_price = hist_data_filtered.iloc[0]['Close']
-
-                    # Use the latest available close price (could be from today or yesterday)
-                    current_price = hist_data_filtered.iloc[-1]['Close']
-
-                    if len(hist_data_filtered) > 1:
-                        returns = hist_data_filtered['Close'].pct_change().dropna()
-                        # The deviation of a single return is undefined (NaN)
-                        volatility = returns.std() * 100 if len(returns) > 1 else None
-
-                    logger.info(f"   Entry: {format_price(prediction_price)}, Current: {format_price(current_price)}")
-                else:
-                    # Not traded since the prediction, so nothing has moved yet
-                    logger.info("   No trading day since the prediction")
-                    last_close = hist_data.iloc[-1]['Close']
-                    prediction_price = current_price = last_close
-
-                # Calculate 24h return - use the last 2 days of ALL historical data
-                if price_24h_ago > 0:
-                    price_today = hist_data.iloc[-1]['Close']
-                    return_24h = ((price_today - price_24h_ago) / price_24h_ago) * 100
-                    logger.info(f"   24h return: {return_24h:+.2f}% (from ${price_24h_ago:.2f} to ${price_today:.2f})")
-                else:
-                    logger.info("   24h return: Only 1 day of data available")
-
-                # Try to get real-time current price (more accurate than historical close)
-                try:
-                    live_price_data = market_data.get_live_price(ticker)
-                    if live_price_data:
-                        # Support multiple provider key names for compatibility
-                        live_current_price = live_price_data.get('price') or live_price_data.get('current_price') or live_price_data.get('currentPrice')
-                        if live_current_price and live_current_price > 0:
-                            logger.info(f"   Got live price: ${live_current_price:.2f} (vs historical ${current_price:.2f})")
-                            current_price = live_current_price
-                            currency = live_price_data.get('currency')
-
-                            # Recalculate 24h return with live current price
-                            if price_24h_ago > 0:
-                                return_24h = ((current_price - price_24h_ago) / price_24h_ago) * 100
-                                logger.info(f"   Updated 24h return with live price: {return_24h:+.2f}%")
-                except Exception as live_error:
-                    logger.debug(f"   Could not get live price: {live_error}")
-                low_since, high_since = range_since(
-                    hist_data_filtered if len(hist_data_filtered) else hist_data.iloc[-1:], current_price)
-            else:
-                logger.warning(f"   No historical data available for {ticker}")
-
-        except Exception as e:
-            logger.error(f"Error getting price data for {ticker}: {e}")
-            logger.exception(e)
-    elif ticker and not load_live_prices:
-        logger.info("   Skipping live price data for fast loading")
-
-    # Calculate days since prediction (use timezone-aware datetime)
-    days_since = (datetime.now(UTC) - pred.timestamp).days if pred.timestamp else 0
-
-    # Calculate actual return from live prices if available, otherwise use saved data
-    actual_return_pct = 0
-    if prediction_price > 0 and current_price > 0:
-        actual_return_pct = ((current_price - prediction_price) / prediction_price) * 100
-        logger.info(f"   Calculated return: {actual_return_pct:+.2f}%")
+    if prices.entry > 0 and prices.current > 0:
+        actual_return_pct = ((prices.current - prices.entry) / prices.entry) * 100
     else:
         # Fallback to saved outcome - already stored as percentage
         actual_return_pct = outcome.actual_return or 0
-        logger.info(f"   Using saved return: {actual_return_pct:+.2f}%")
 
-    # Recalculate actual direction from current return. Shared with the agents
-    # and the performance service so the popup cannot disagree with the numbers
-    # shown elsewhere - it used a 0.001% flat band, which made a correct "flat"
-    # prediction essentially unreachable.
-    actual_direction = get_actual_direction(actual_return_pct, pred)
-
-    # Recalculate if prediction is correct
     # Same rule as the stored score, so the popup cannot contradict it
     is_correct = direction_was_correct(pred, actual_return_pct)
-    strategy_result = "Correct" if is_correct else "Wrong"
 
     return {
         'total_return_pct': actual_return_pct,
         'expected_return_pct': get_expected_return_pct(pred),
         'within_confidence_interval': is_within_return_interval(pred, actual_return_pct),
         'is_correct': is_correct,
-        'strategy_result': strategy_result,
-        'return_24h_pct': return_24h,
-        'days_since_prediction': days_since,
-        'prediction_price': prediction_price,
-        'current_price': current_price,
-        'currency': currency,
-        'price_24h_ago': price_24h_ago,
-        'high_since_prediction': high_since,
-        'low_since_prediction': low_since,
-        'volatility': volatility,
-        'predicted_direction': predicted_direction,
-        'actual_direction': actual_direction
+        'strategy_result': "Correct" if is_correct else "Wrong",
+        'return_24h_pct': prices.return_24h,
+        'days_since_prediction': _days_since(pred),
+        'prediction_price': prices.entry,
+        'current_price': prices.current,
+        'currency': prices.currency,
+        'price_24h_ago': prices.day_ago,
+        'high_since_prediction': prices.high,
+        'low_since_prediction': prices.low,
+        'volatility': prices.volatility,
+        'predicted_direction': direction_from_probabilities(_ensure_dict(pred.direction_probabilities, {}), "flat"),
+        # Shared with the agents and the performance service so the popup cannot
+        # disagree with the numbers shown elsewhere - it used a 0.001% flat band,
+        # which made a correct "flat" prediction essentially unreachable.
+        'actual_direction': get_actual_direction(actual_return_pct, pred)
     }
 
 
@@ -375,38 +323,10 @@ def _build_performance_section(performance: dict | None, pred: Prediction, load_
                 dbc.CardBody([
                     _build_horizon_result(pred),
                     dbc.Row([
-                        dbc.Col([
-                            dbc.Card([
-                                dbc.CardBody([
-                                    html.H5(return_text, className=f"text-{return_color} text-center mb-0"),
-                                    html.Small("Return", className="text-center text-muted d-block")
-                                ], className="py-1 px-2")
-                            ], color=return_color, outline=True)
-                        ], width=3),
-                        dbc.Col([
-                            dbc.Card([
-                                dbc.CardBody([
-                                    html.H5(result_icon, className="text-center mb-0"),
-                                    html.Small(result_text, className="text-center text-muted d-block")
-                                ], className="py-1 px-2")
-                            ], color="light")
-                        ], width=3),
-                        dbc.Col([
-                            dbc.Card([
-                                dbc.CardBody([
-                                    html.H5(day_text, className=f"{day_color} text-center mb-0"),
-                                    html.Small("24h", className="text-center text-muted d-block")
-                                ], className="py-1 px-2")
-                            ], color="light")
-                        ], width=3),
-                        dbc.Col([
-                            dbc.Card([
-                                dbc.CardBody([
-                                    html.H5(f"{performance['days_since_prediction']}d", className="text-center mb-0"),
-                                    html.Small("Days", className="text-center text-muted d-block")
-                                ], className="py-1 px-2")
-                            ], color="light")
-                        ], width=3)
+                        value_tile("Return", return_text, f"text-{return_color}", color=return_color, outline=True),
+                        value_tile(result_text, result_icon),
+                        value_tile("24h", day_text, day_color),
+                        value_tile("Days", f"{performance['days_since_prediction']}d"),
                     ], className="mb-2"),
                     _build_price_line(performance, pred, text_color, live_pending)
                 ], className="py-2")

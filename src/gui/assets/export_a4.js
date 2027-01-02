@@ -150,7 +150,7 @@
                 scale: 2,                    // Higher scale for better quality
                 useCORS: true,              // Enable cross-origin images
                 allowTaint: true,           // Allow cross-origin content
-                backgroundColor: '#121416', // Dark background matching theme
+                backgroundColor: '#111e26', // Dark background matching theme
                 onclone: replaceMaskIcons,
                 logging: false,             // Disable debug logging
                 windowWidth: A4_WIDTH_PX,   // Set viewport width to A4

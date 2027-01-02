@@ -5,9 +5,11 @@ from types import SimpleNamespace
 import pytest
 
 from scripts import run_mvp_pipeline as pipeline
-from src.gui.tabs.news import _sentiment_badge, _state_badge
+from src.gui.tabs.news import _sentiment_badge, _state_badge, _weight
 from src.gui.utils.decision_style import decision_color, risk_color
+from src.gui.utils.strategy_style import evidence_mark
 from src.simulations.trading_simulator import TradingSimulationEngine
+from src.strategies.catalog import EVIDENCE
 
 
 @pytest.mark.parametrize("score, color", [
@@ -29,6 +31,18 @@ def test_sentiment_badge_limits(score, color):
 def test_state_of_an_article_wins_over_its_impact():
     assert _state_badge("failed", None, 0.9).color == "warning"
     assert _state_badge("analyzed", None, None).children == "No Impact"
+    strong, weak = _state_badge("analyzed", None, 0.4), _state_badge("analyzed", None, 0.39)
+    assert (strong.color, weak.color) == ("warning", "secondary")
+    assert strong.children[0].style == {"--share": "40%"} and strong.children[1] == "0.40"
+    assert [_weight(impact) for impact in (None, 0.39, 0.4, 0.7)] == ["impact-low", "impact-low", "", "impact-high"]
+
+
+def test_evidence_shows_as_many_steps_as_its_level():
+    for evidence, level in (("none", 0), ("weak", 1), ("mixed", 2), ("supported", 3)):
+        steps, text = evidence_mark(evidence).children
+        assert [step.className for step in steps.children].count("on") == level and len(steps.children) == 3
+        assert text == EVIDENCE[evidence]
+    assert evidence_mark("weak", "Evidence").children[1] == "Evidence: weak"
 
 
 def test_finished_trade_only_gets_its_result():

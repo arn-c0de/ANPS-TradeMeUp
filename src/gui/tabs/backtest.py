@@ -14,11 +14,13 @@ from dash.exceptions import PreventUpdate
 
 from src.gui.utils.date_filter import date_range_picker
 from src.gui.utils.event_names import event_name
+from src.gui.utils.form_fields import labeled_field
 from src.gui.utils.icons import icon_text
 from src.gui.utils.options import HORIZON_FILTER_OPTIONS
 from src.gui.utils.plot_theme import DOWN, OVERVIEW_CONFIG, UP, apply_dark_theme
 from src.gui.utils.price_format import gain_class
-from src.gui.utils.tables import hide_on_phones
+from src.gui.utils.strategy_style import percent
+from src.gui.utils.tables import result_table
 from src.gui.utils.time_format import format_duration, local_time
 from src.services import backtest_jobs as jobs
 from src.services.backtest import (
@@ -110,11 +112,9 @@ def _data_card(today: date) -> dbc.Card:
                 # The days before the holdout: the most recent ones that can be used for tuning
                 dbc.Col(_period("bt-data-period", "Period", today - timedelta(days=2 * DEFAULT_HOLDOUT_DAYS),
                                 today - timedelta(days=DEFAULT_HOLDOUT_DAYS + 1)), width="auto"),
-                dbc.Col([
-                    html.Label("Token budget", htmlFor="bt-max-tokens", className="field-label"),
-                    dbc.Input(id="bt-max-tokens", type="number", value=DEFAULT_TOKENS, min=10_000,
-                              max=jobs.MAX_TOKENS, step=10_000, size="sm", style={"width": "9rem"}),
-                ], width="auto"),
+                labeled_field("Token budget", dbc.Input(
+                    id="bt-max-tokens", type="number", value=DEFAULT_TOKENS, min=10_000,
+                    max=jobs.MAX_TOKENS, step=10_000, size="sm", style={"width": "9rem"}), width="auto"),
             ], className="g-3 align-items-end mb-2"),
             html.Div([
                 _button("download", "Fetch headlines", "bt-fetch",
@@ -174,23 +174,12 @@ def _test_card() -> dbc.Card:
 
 # --- rendering ----------------------------------------------------------------
 
-def _percent(bps: float | None) -> str:
-    """Basis points as a signed percentage."""
-    return "\u2014" if bps is None else f"{bps / 100:+.2f}%".replace("-", "\u2212")
-
-
 def _share(value: float | None) -> str:
     return "\u2014" if value is None else f"{value:.1%}"
 
 
 def _gain(bps: float | None) -> html.Td:
-    return html.Td(_percent(bps), className=gain_class(bps, digits=0))
-
-
-def _table(headers: list[str], rows: list[html.Tr], *secondary: str) -> html.Div:
-    table = dbc.Table([html.Thead(html.Tr([html.Th(header) for header in headers])), html.Tbody(rows)],
-                      size="sm", hover=True, className="mb-0")
-    return html.Div(hide_on_phones(table, *secondary), className="table-responsive")
+    return html.Td(percent(bps), className=gain_class(bps, digits=0))
 
 
 def _verdict(text: str) -> dbc.Badge:
@@ -217,7 +206,7 @@ def render_overview(status: dict) -> html.Div:
                      "million tokens")
     missing = status.get("tickers_without_prices")
     return html.Div([
-        _table(["Month", "Articles", "Analysed", "With company", "Open"], rows, "With company"),
+        result_table(["Month", "Articles", "Analysed", "With company", "Open"], rows, "With company"),
         html.Div("; ".join(notes) + ".", className="text-muted small mt-2"),
         html.Div(icon_text("triangle-alert", f"{missing} companies or funds have no prices yet and are left out of "
                                              "tests. Load prices."),
@@ -278,7 +267,7 @@ def _card_cells(card: dict) -> list[html.Td]:
         return [html.Td("0"), html.Td("0"), *(html.Td("\u2014") for _ in range(4))]
     return [html.Td(f"{card['trades']:,}"), html.Td(card["days"]), html.Td(_share(card["hit_rate"])),
             html.Td(_share(card["always_up"])), _gain(card["net_bps"]),
-            html.Td(f"{_percent(card['net_bps_low'])} to {_percent(card['net_bps_high'])}")]
+            html.Td(f"{percent(card['net_bps_low'])} to {percent(card['net_bps_high'])}")]
 
 
 _CARD_HEADERS = ["Predictions", "Days", "Right", "Always up", "Per prediction", "Range (95%)"]
@@ -344,7 +333,7 @@ def _run_result(result: dict, job_id: str) -> list:
     content = [
         html.Div(f"{_values_text(result['parameters'])}. Articles from {start} to {end}"
                  + (f"; left out: {left_out}." if left_out else "."), className="mb-2"),
-        _table(["Horizon", *_CARD_HEADERS, "Verdict"], rows, "Days", "Always up", "Range (95%)"),
+        result_table(["Horizon", *_CARD_HEADERS, "Verdict"], rows, "Days", "Always up", "Range (95%)"),
     ]
     if events:
         content.append(dbc.Row([
@@ -354,7 +343,7 @@ def _run_result(result: dict, job_id: str) -> list:
             ], width=12, lg=7),
             dbc.Col([
                 html.H6("By kind of news"),
-                _table(["Event", "Predictions", "Right", "Per prediction"], events),
+                result_table(["Event", "Predictions", "Right", "Per prediction"], events),
             ], width=12, lg=5),
         ], className="g-3 mt-2"))
     return content
@@ -376,7 +365,7 @@ def _tune_result(result: dict, job_id: str) -> list:
     return [
         html.Div(f"{result['combinations']} combinations, {result['horizon']} horizon, best first", className="mb-2"),
         advice,
-        _table(["Values", *_CARD_HEADERS, "Thirds better"], rows, "Days", "Right", "Always up", "Range (95%)"),
+        result_table(["Values", *_CARD_HEADERS, "Thirds better"], rows, "Days", "Right", "Always up", "Range (95%)"),
         html.Div("Thirds better: in how many thirds of the period the values beat the live ones. Less than 3 "
                  "points to luck.", className="text-muted small mt-2"),
     ]
@@ -394,7 +383,7 @@ def _verify_result(result: dict, job_id: str) -> list:
                  f"{result['holdout_from']}.", className="mb-2"),
         dbc.Alert(f"These days were already checked {checks} times, so this answer is weaker.",
                   color="warning", className="py-2") if checks else None,
-        _table(["Horizon", *_CARD_HEADERS, "Verdict"], rows, "Days", "Right", "Always up", "Range (95%)"),
+        result_table(["Horizon", *_CARD_HEADERS, "Verdict"], rows, "Days", "Right", "Always up", "Range (95%)"),
         html.Div("Nothing was changed in the live pipeline.", className="text-muted small mt-2"),
     ]
 

@@ -201,7 +201,7 @@ def _history_figure(frame, base: str) -> go.Figure:
                                line={"color": ACCENT, "width": 2}))
     if actual:
         fig.add_scatter(x=frame.index, y=frame["cost"], name="Invested",
-                        line={"color": "#929aa1", "width": 1.5, "dash": "dot"})
+                        line={"color": "#8ea1ac", "width": 1.5, "dash": "dot"})
     if frame["benchmark"].notna().any():
         fig.add_scatter(x=frame.index, y=frame["benchmark"], name="Same money in MSCI World",
                         line={"color": "#e5b04a", "width": 1.5})

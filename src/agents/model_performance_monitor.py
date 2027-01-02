@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from src.models.predictions import Prediction, PredictionOutcome
-from src.services.horizon_outcomes import HORIZON_SESSIONS
+from src.services.horizon_outcomes import HORIZON_SESSIONS, holding_period
 from src.services.outcome_queries import predictions_with_outcomes, recent_model_versions
 from src.utils.json_helpers import ensure_dict
 from src.utils.prediction_math import (
@@ -15,6 +15,7 @@ from src.utils.prediction_math import (
     get_actual_direction,
     get_expected_return_pct,
     get_predicted_direction,
+    is_within_return_interval,
 )
 
 logger = logging.getLogger(__name__)
@@ -76,10 +77,11 @@ class ModelPerformanceMonitor:
         # Calculate metrics
         correct_predictions = 0
         returns = []
-        returns_by_horizon: dict[str, list[float]] = {}
+        returns_by_period: dict[str, dict[int, list[float]]] = {}
         brier_scores = []
         squared_errors = []
         by_horizon: dict[str, dict] = {}
+        inside_interval: dict[str, list[bool]] = {}
 
         for pred in predictions:
             if pred.actual_return is None:
@@ -100,8 +102,12 @@ class ModelPerformanceMonitor:
             # Return of following the call: a correct "down" earns the decline,
             # and "flat" takes no position.
             returns.append(actual_return * DIRECTION_SIGN.get(get_predicted_direction(pred), 0))
-            returns_by_horizon.setdefault(pred.horizon, []).append(returns[-1])
+            returns_by_period.setdefault(pred.horizon, {}).setdefault(
+                holding_period(pred.created_at, pred.horizon), []).append(returns[-1])
             brier_scores.append(self._brier_score(pred, actual_return))
+            inside = is_within_return_interval(pred, actual_return)
+            if inside is not None:
+                inside_interval.setdefault(pred.horizon, []).append(inside)
 
         # Divide by the number actually scored. Using len(predictions) counted
         # every prediction still lacking an outcome as a miss, biasing accuracy
@@ -114,14 +120,18 @@ class ModelPerformanceMonitor:
 
         # A year holds 252 one-day returns but only 12.6 twenty-day ones.
         # Annualising all of them with sqrt(252) overstated the ratio of a
-        # 20-day prediction by a factor of 4.5.
+        # 20-day prediction by a factor of 4.5. The returns are those of
+        # following all calls of a period: fifty calls of one day are one
+        # result of the market, and counted one by one they made a single good
+        # day look like a steady gain.
         sharpe, weight = 0.0, 0
-        for horizon, horizon_returns in returns_by_horizon.items():
-            spread = np.std(horizon_returns)
+        for horizon, periods in returns_by_period.items():
+            period_returns = [float(np.mean(calls)) for calls in periods.values()]
+            spread = np.std(period_returns, ddof=1) if len(period_returns) > 1 else 0.0
             if spread > 0:
-                periods = 252 / HORIZON_SESSIONS.get(horizon, 1)
-                sharpe += np.mean(horizon_returns) / spread * np.sqrt(periods) * len(horizon_returns)
-                weight += len(horizon_returns)
+                per_year = 252 / HORIZON_SESSIONS.get(horizon, 1)
+                sharpe += np.mean(period_returns) / spread * np.sqrt(per_year) * len(period_returns)
+                weight += len(period_returns)
         sharpe = sharpe / weight if weight else 0.0
 
         return {
@@ -137,6 +147,10 @@ class ModelPerformanceMonitor:
             # 0 is perfect; stating a third for each direction scores 0.67
             'brier_score': float(np.mean(brier_scores)) if brier_scores else None,
             'win_rate': float(accuracy),
+            # Share of the returns inside the range stated for nine of ten. Well below
+            # 0.9, the volatility behind flat band, position sizes and stops is too low
+            'interval_coverage': {
+                horizon: float(np.mean(inside)) for horizon, inside in sorted(inside_interval.items())},
             'by_horizon': by_horizon
         }
 

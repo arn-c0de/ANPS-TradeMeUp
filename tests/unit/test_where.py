@@ -43,3 +43,32 @@ def test_paths_in_agents_md_exist():
     # Folders for the user's own files stay out of Git, so a fresh checkout lacks them
     ignored = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert [path for path in paths if not (ROOT / path).exists() and path not in ignored] == []
+
+
+def test_unchanged_files_are_not_read_again(monkeypatch, tmp_path):
+    monkeypatch.setattr(where, "INDEX", tmp_path / "index.json")
+    first = where.search(["build_agent"], {"def"}, "src/agents")
+    monkeypatch.setattr(where, "file_hits", lambda path: pytest.fail(f"read {path} again"))
+    assert where.search(["build_agent"], {"def"}, "src/agents") == first
+
+
+def test_a_changed_file_is_read_again(monkeypatch, tmp_path):
+    monkeypatch.setattr(where, "INDEX", tmp_path / "index.json")
+    where.search(["build_agent"], {"def"}, "src/agents")
+    index = where.load_index()
+    index["src/agents/__init__.py"] = [[0, 0], [["def", 1, "outdated", "", 0]]]
+    where.save_index(index)
+    hits = where.search(["build_agent|outdated"], {"def"}, "src/agents/__init__.py")
+    assert [hit.title.split("(")[0] for hit in hits] == ["build_agent"]
+
+
+def test_a_broken_index_is_ignored(monkeypatch, tmp_path):
+    monkeypatch.setattr(where, "INDEX", tmp_path / "index.json")
+    where.INDEX.write_text("{", encoding="utf-8")
+    assert where.search(["build_agent"], {"def"}, "src/agents")[0].path == "src/agents/__init__.py"
+
+
+def test_an_unknown_path_is_an_error(capsys):
+    with pytest.raises(SystemExit):
+        where.main(["build_agent", "--in", "src/no_such_folder"])
+    assert "no such file or directory" in capsys.readouterr().err

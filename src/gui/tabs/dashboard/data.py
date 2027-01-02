@@ -10,7 +10,6 @@ from dash import html
 from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session
 
-from src.gui.components import metric_card
 from src.gui.tabs import dashboard_overview
 from src.gui.utils.article_companies import companies_of, company_logos
 from src.gui.utils.article_list import mood_icon
@@ -98,25 +97,23 @@ def get_metrics(engine):
                 ], width=12)
             ])
 
-        def count_card(icon_name, label, name, tab):
+        def stage(label, name, tab):
             inc_1h, inc_24h = recent[name]
-            return dbc.Col(
-                html.A(metric_card(icon_name, label, f"{totals[name]:,}",
-                                   meta_left=f"+{inc_1h} 1h", meta_right=f"+{inc_24h} 24h"),
-                       href=f"#{tab}", className="card-target"),
-                xs=6, sm=4, lg=2,
-            )
+            return html.A([
+                html.Div(label, className="metric-label"),
+                html.Div(f"{totals[name]:,}", className="metric-value"),
+                html.Div([html.Span(f"+{inc_1h:,} 1h"), html.Span(f"+{inc_24h:,} 24h")], className="metric-meta"),
+            ], href=f"#{tab}", className="stage live" if inc_1h else "stage")
 
+        # In the order of the pipeline, see PHASES in scripts/run_continuous_pipeline.py
         return html.Div([
-            dbc.Row([
-                count_card("newspaper", "Articles", "news", "news"),
-                count_card("brain", "Analyzed", "processed", "news"),
-                count_card("sparkles", "Predictions", "predictions", "predictions"),
-                count_card("target", "Surprises", "surprises", "statistics"),
-                count_card("shield-check", "Fact Checks", "fact_checks", "statistics"),
-                count_card("flask-conical", "Simulations", "simulations", "simulations"),
-            ], className="g-2 mb-3")
-        ])
+            stage("Articles", "news", "news"),
+            stage("Analyzed", "processed", "news"),
+            stage("Surprises", "surprises", "statistics"),
+            stage("Predictions", "predictions", "predictions"),
+            stage("Simulations", "simulations", "simulations"),
+            stage("Fact Checks", "fact_checks", "statistics"),
+        ], className="stage-flow")
     except Exception:
         logger.exception("Dashboard: the counters failed")
         return dashboard_overview.load_failed()

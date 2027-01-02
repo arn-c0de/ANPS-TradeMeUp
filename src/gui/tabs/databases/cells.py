@@ -57,7 +57,7 @@ def _simulation_cells(r: dict) -> list[html.Td]:
         html.Td(r["simulation_id"][:12] + "…", className="small text-muted font-monospace"),
         _entity_cell(r),
         html.Td(r["horizon"], className="small"),
-        html.Td(dbc.Badge(r["decision"].upper(), color=decision_color(r["decision"]))),
+        html.Td(dbc.Badge(r["decision"].upper(), color=decision_color(r["decision"]), className="decision")),
         *(html.Td(text, className=f"small {color}")
           for text, color in map(percent_change, (r["expected_return_pct"], r["actual_return_pct"]))),
         html.Td(r["risk_score"], className="small"),

@@ -19,6 +19,7 @@ from src.utils.prediction_math import (
     flat_band_pct,
     get_predicted_direction,
     get_return_sigma_pct,
+    news_freshness,
     normal_return_distribution,
 )
 
@@ -141,19 +142,22 @@ class MetaStrategyAgent:
 
     @staticmethod
     def _aggregate(
-        model_predictions: list[Prediction], weights: dict[str, float]
+        model_predictions: list[Prediction], weights: dict[str, float], now: datetime | None = None,
     ) -> tuple[dict, float, dict[str, float]]:
         """Combine predictions into (return distribution in %, confidence, direction probabilities).
 
         Probabilities are averaged, not counted as votes: a single 45% "up" call
         used to become a 100% one. The variance is that of the mixture, so the
-        interval widens when the inputs disagree.
+        interval widens when the inputs disagree. With ``now``, a prediction counts
+        less the older it is: the ensemble speaks of the time from now on, and most
+        of what a call of yesterday morning expected has happened or not by now.
         """
         # A model with no measured history still gets a say, at the weight of an
         # average model. The weights are per model, not per prediction.
         fallback_weight = sum(weights.values()) / len(weights) if weights else 1.0
         raw_weights = [
-            weights.get(pred.model_version, fallback_weight) for pred in model_predictions
+            weights.get(pred.model_version, fallback_weight) * MetaStrategyAgent._freshness(pred, now)
+            for pred in model_predictions
         ]
 
         # ``weights`` sums to 1 over all models, not over these predictions: one
@@ -199,6 +203,14 @@ class MetaStrategyAgent:
             MetaStrategyAgent._confidence_in(pred, direction) * weight
             for pred, weight in zip(model_predictions, normalized, strict=True))
         return distribution, ensemble_confidence, probabilities
+
+    @staticmethod
+    def _freshness(pred: Prediction, now: datetime | None) -> float:
+        made_at = getattr(pred, 'created_at', None)
+        if now is None or made_at is None:
+            return 1.0
+        made_at = made_at if made_at.tzinfo else made_at.replace(tzinfo=UTC)
+        return news_freshness((now - made_at).total_seconds() / 3600)
 
     def create_ensemble_prediction(
         self,
@@ -252,11 +264,11 @@ class MetaStrategyAgent:
                     logger.debug(f"Ensemble for {entity_id} ({horizon}) is up to date")
                     return None
 
+                now = datetime.now(UTC)
                 expected_return, ensemble_confidence, probabilities = self._aggregate(
-                    model_predictions, weights
+                    model_predictions, weights, now
                 )
 
-                now = datetime.now(UTC)
                 ensemble = Prediction(
                     entity_id=entity_id,
                     horizon=horizon,

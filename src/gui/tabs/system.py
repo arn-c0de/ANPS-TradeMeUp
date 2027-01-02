@@ -12,8 +12,10 @@ from sqlalchemy.orm import Session
 
 from src.gui.tabs.system_status import (
     agent_status,
+    analysis_view,
     funnel_view,
     load_agent_results,
+    load_analysis_states,
     load_funnel,
 )
 from src.gui.utils.callbacks import safe_callback
@@ -330,31 +332,9 @@ def get_db_statistics(engine):
         ])
 
 
-@cached_query(key_prefix="system:pipeline_progress", ttl=DB_STATS_TTL)
-def _pipeline_progress(engine) -> dict:
-    """How much of the ingested news has made it through NLP."""
-    with Session(engine) as db:
-        return {
-            "total_news": db.scalar(select(func.count(RawNews.news_id))) or 0,
-            "processed": db.scalar(select(func.count(ProcessedNews.news_id))) or 0,
-        }
-
-
 def get_pipeline_stats(engine):
     try:
-        counts = _pipeline_progress(engine)
-        total_news = counts["total_news"]
-        processed = counts["processed"]
-        rate = (processed / total_news * 100) if total_news > 0 else 0
-        return html.Div([
-            html.Div([
-                html.Span("Articles analysed", className="text-muted small"),
-                html.Div(f"{rate:.1f}%", className="metric-value"),
-            ], className="mb-2"),
-            dbc.Progress(value=rate, color="success", className="mb-2"),
-            html.Small(f"{processed:,} of {total_news:,} articles", className="text-muted d-block mb-3"),
-            funnel_view(load_funnel(engine)),
-        ])
+        return html.Div([analysis_view(load_analysis_states(engine)), funnel_view(load_funnel(engine))])
     except Exception:
         logger.exception("System health: the pipeline progress failed")
         return html.Div([

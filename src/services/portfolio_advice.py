@@ -62,7 +62,7 @@ DEFAULT_SIGMA_PCT = 8.0  # usual move of a stock over 20 sessions
 HIT_RATE_DAYS = 90
 ACTIVITY_DAYS = 7
 MIN_WEEKLY_SECURITIES = 5  # fewer in a week and the signals can never be evaluated
-MIN_SCORED = 100  # fewer ended predictions say nothing about the hit rate
+MIN_SCORED = 100  # fewer predicted price moves that have ended say nothing about the hit rate
 
 # Yahoo's sectors with a fund that covers each
 SECTOR_FUNDS = {
@@ -377,15 +377,26 @@ class HitRate(NamedTuple):
     always_up: float | None = None
 
 
+def _predicted_move() -> tuple:
+    """What makes predictions one piece of evidence: the same security, horizon, day and direction.
+
+    Thirty articles about one report make thirty predictions, but the price moves once.
+    Counted one by one, a single busy day looked like the 100 results it takes to judge.
+    """
+    return (Prediction.entity_id, Prediction.horizon,
+            func.date(func.timezone("UTC", Prediction.created_at)), followed_position())
+
+
 def load_hit_rate(db: Session, horizons: Iterable[str] = SIGNAL_HORIZONS) -> HitRate:
     """How often recent predictions of a rise or fall were right, and buying all of them would have been.
 
-    "Flat" is right in about a third of the cases by chance, and gives no signal.
-    Counted as well, it pulled good signals below the 50% of a coin toss.
+    Counts price moves, not predictions, see :func:`_predicted_move`. "Flat" is right in
+    about a third of the cases by chance, and gives no signal. Counted as well, it pulled
+    good signals below the 50% of a coin toss.
     """
-    count, rate, always_up = db.execute(
-        select(func.count(), func.avg(cast(PredictionOutcome.horizon_correct, Integer)),
-               func.avg(cast(PredictionOutcome.horizon_return > 0, Integer)))
+    moves = (
+        select(func.avg(cast(PredictionOutcome.horizon_correct, Integer)).label("hit"),
+               func.avg(cast(PredictionOutcome.horizon_return > 0, Integer)).label("rose"))
         .join(Prediction, Prediction.prediction_id == PredictionOutcome.prediction_id)
         .where(
             PredictionOutcome.horizon_correct.is_not(None),
@@ -394,18 +405,23 @@ def load_hit_rate(db: Session, horizons: Iterable[str] = SIGNAL_HORIZONS) -> Hit
             Prediction.model_version != ENSEMBLE_MODEL_VERSION,
             followed_position().is_not(None),
         )
-    ).one()
+        .group_by(*_predicted_move())
+    ).subquery()
+    count, rate, always_up = db.execute(
+        select(func.count(), func.avg(moves.c.hit), func.avg(moves.c.rose))).one()
     return HitRate(count, *(None if share is None else float(share) for share in (rate, always_up)))
 
 
 def judged_from(db: Session, count: int, horizons: Iterable[str] = SIGNAL_HORIZONS) -> date | None:
     """Day on which enough of the predictions made so far have ended to judge them; None if more are needed.
 
-    ``count``: how many have ended. It can take longer, as some never get a price.
+    ``count``: how many price moves have ended, as :func:`load_hit_rate` counts them. It can
+    take longer, as some never get a price.
     """
-    running = db.execute(select(Prediction.horizon, Prediction.created_at).where(
+    running = db.execute(select(Prediction.horizon, func.min(Prediction.created_at)).where(
         still_running(), Prediction.horizon.in_(tuple(horizons)),
-        Prediction.model_version != ENSEMBLE_MODEL_VERSION, followed_position().is_not(None))).all()
+        Prediction.model_version != ENSEMBLE_MODEL_VERSION, followed_position().is_not(None),
+    ).group_by(*_predicted_move())).all()
     ends = Counter(horizon_end(made, horizon).date() for horizon, made in running)
     for day in sorted(ends):
         count += ends[day]

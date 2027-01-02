@@ -63,6 +63,22 @@ def test_signals_card_judges_its_own_hit_rate():
     assert "too few to judge (12)" in shown and "90%" not in shown
     assert "'index': 'p1'" in str(card)
     assert "48% of 500" in _text(overview.signals_card({**data, "ended": 500, "hit_rate": 0.48}))
+    # Bars of predictions without a proven hit rate are hatched, and the card says so
+    for ended, hit_rate, unproven in ((12, 0.9, True), (500, 0.48, True), (500, 0.6, False)):
+        card = overview.signals_card({**data, "ended": ended, "hit_rate": hit_rate})
+        assert ("unproven" in card.className) == ("Hatched" in _text(card)) == unproven
+
+
+def test_bars_of_rises_and_falls_share_one_scale():
+    def bar(*args):
+        return overview.direction_bar(*args).children.style
+
+    assert bar(0.3, 0.6, "", "") == {"left": "50.0%", "width": "25.0%"}
+    assert bar(-9, 0.6, "", "") == {"right": "50.0%", "width": "50.0%"}
+    # Zero at a quarter: the largest fall fills the left part, the largest rise the right one
+    assert bar(-1, 1, "", "", 25) == {"right": "75.0%", "width": "25.0%"}
+    assert bar(3, 3, "", "", 25) == {"left": "25.0%", "width": "75.0%"}
+    assert bar(None, 0, "", "", 0)["width"] == "0.0%"
 
 
 def test_health_card_tells_errors_and_a_stopped_pipeline():

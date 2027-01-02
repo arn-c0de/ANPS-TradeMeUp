@@ -189,8 +189,8 @@ def _figure(result: SimulationResult) -> go.Figure:
     fig = go.Figure()
     if result.settings.monthly:
         fig.add_scatter(x=history.index, y=history["paid"], name="Paid in",
-                        line={"color": "#6d757c", "width": 1.5, "dash": "dot"})
-    for column, name, color, width in (("hold", "Nothing traded", "#929aa1", 1.5),
+                        line={"color": "#657a86", "width": 1.5, "dash": "dot"})
+    for column, name, color, width in (("hold", "Nothing traded", "#8ea1ac", 1.5),
                                        ("benchmark", "All in MSCI World", "#e5b04a", 1.5),
                                        ("simulated", "Simulated", ACCENT, 2)):
         if history[column].notna().any():

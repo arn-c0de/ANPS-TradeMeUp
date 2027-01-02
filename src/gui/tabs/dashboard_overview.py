@@ -44,6 +44,7 @@ from src.services.portfolio_advice import (
     load_hit_rate,
     load_signals,
     signals_fail,
+    signals_unproven,
     yardstick,
 )
 from src.utils.cache import cached_query
@@ -65,6 +66,7 @@ _SIMULATION_DAYS = 30
 _CONNECTION_DAYS = 7
 
 _LIST_LENGTH = 8
+_SIGNAL_COUNT = 10  # the signals have the largest card
 _TOPIC_COUNT = 6
 _FULL_MOOD = 0.6  # fills the bar; averages of several articles rarely go beyond
 _ERROR_LENGTH = 160
@@ -76,10 +78,11 @@ _MOOD_WINDOWS = ((24, "last 24 hours"), (24 * 7, "last 7 days"))
 _OLD_AFTER = timedelta(hours=24)
 
 
-# (icon, title, tab, label of the link, id of the body); dashboard_portfolio.py fills the first
+# (icon, title, tab, label of the link, id of the body); dashboard_portfolio.py fills the second.
+# The first two lead the page, the others share the row below
 _CARDS = (
-    ("briefcase", "My Portfolio", "portfolio", "Portfolio", "overview-portfolio"),
     ("target", "Strongest Signals", "predictions", "Predictions", "overview-signals"),
+    ("briefcase", "My Portfolio", "portfolio", "Portfolio", "overview-portfolio"),
     ("smile", "News Mood", "statistics", "Statistics", "overview-mood"),
     ("flask-conical", "Simulated Trades", "simulations", "Simulations", "overview-simulations"),
     ("waypoints", "Connections", "graph", "Graph", "overview-connections"),
@@ -103,7 +106,7 @@ function(hidden) {{
 """
 
 
-def _card(icon_name: str, title: str, tab: str, link: str, body_id: str) -> dbc.Col:
+def _card(icon_name: str, title: str, tab: str, link: str, body_id: str, **width) -> dbc.Col:
     return dbc.Col(dbc.Card([
         dbc.CardHeader([
             html.H5(icon_text(icon_name, title)),
@@ -113,7 +116,7 @@ def _card(icon_name: str, title: str, tab: str, link: str, body_id: str) -> dbc.
             html.Div(id=body_id, className="load-area"),
             html.Div(id="overview-portfolio-news") if body_id == "overview-portfolio" else None,
         ], className="py-2"),
-    ], className="h-100"), id=f"{body_id}-card", md=6, xl=4)
+    ], className="h-100"), id=f"{body_id}-card", **width)
 
 
 def create_overview() -> html.Div:
@@ -127,7 +130,8 @@ def create_overview() -> html.Div:
                 options=[{"label": title, "value": card} for card, title in _HIDEABLE],
             ),
         ], className="card-chooser"),
-        dbc.Row([_card(*card) for card in _CARDS], className="row-gap-3 mb-3"),
+        dbc.Row([_card(*_CARDS[0], lg=7, xl=8), _card(*_CARDS[1], lg=5, xl=4)], className="row-gap-3 mb-3 fill-row"),
+        dbc.Row([_card(*card, md=6, xxl=3) for card in _CARDS[2:]], className="row-gap-3 mb-3 fill-row"),
     ])
 
 
@@ -135,12 +139,15 @@ def kv_row(label, value) -> html.Div:
     return html.Div([label if isinstance(label, (html.Span, dbc.Button)) else html.Span(label), value], className="kv-row")
 
 
-def direction_bar(value: float | None, limit: float, tone: str, title: str) -> html.Span:
-    """Small bar from the middle to the right (rise, good) or left (fall, bad); full at ``limit``."""
-    share = min(abs(value or 0) / limit, 1) * 50 if limit else 0
-    side = "left" if (value or 0) >= 0 else "right"
-    return html.Span(html.Span(className=tone, style={side: "50%", "width": f"{share:.1f}%"}),
-                     className="direction-bar", title=title)
+def direction_bar(value: float | None, limit: float, tone: str, title: str, zero: float = 50) -> html.Span:
+    """Bar to the right (rise, good) or left (fall, bad) of ``zero``, in percent of the width; full at ``limit``."""
+    rises = (value or 0) >= 0
+    room = 100 - zero if rises else zero
+    share = min(abs(value or 0) / limit, 1) * room if limit else 0
+    side, start = ("left", zero) if rises else ("right", 100 - zero)
+    return html.Span(html.Span(className=f"{tone} {'rises' if rises else 'falls'}",
+                               style={side: f"{start:.1f}%", "width": f"{share:.1f}%"}),
+                     className="direction-bar", title=title, style={"--zero": f"{zero:.1f}%"})
 
 
 def chart_link(card: str, symbol: str, name: str) -> dbc.Button:
@@ -201,7 +208,11 @@ def signals_card(data: dict) -> html.Div:
     if not data["top"]:
         return html.Div(note(f"No predictions in the last {SIGNAL_MAX_AGE_DAYS} days."))
     rows = []
-    strongest = max(abs(signal["expected"] or 0) for signal in data["top"])
+    # One scale for all rows; without a fall the bars start at the left edge
+    moves = [signal["expected"] or 0 for signal in data["top"]]
+    highest, lowest = max(*moves, 0), -min(*moves, 0)
+    zero = lowest / (highest + lowest) * 100 if highest + lowest else 0
+    unproven = signals_unproven(data["ended"], data["hit_rate"], data.get("always_up"))
     for signal in data["top"]:
         text, tone = percent_change(signal["expected"])
         if signal["direction"] == "flat":
@@ -213,7 +224,7 @@ def signals_card(data: dict) -> html.Div:
         hint = f"Average expected return of {count} prediction{'' if count == 1 else 's'}"
         rows.append(html.Div([
             label if signal["prediction"] else html.Span(label),
-            direction_bar(signal["expected"], strongest, tone, hint),
+            direction_bar(signal["expected"], highest if (signal["expected"] or 0) >= 0 else lowest, tone, hint, zero),
             html.Strong([direction_icon(signal["direction"]), f" {text}"], className=f"{tone} text-nowrap", title=hint),
         ], className="kv-row with-bar"))
     return html.Div([
@@ -224,9 +235,10 @@ def signals_card(data: dict) -> html.Div:
         ], className="metric-meta mb-1"),
         *rows,
         _hit_rate_row(data["ended"], data["hit_rate"], data.get("always_up")),
-        html.Small(f"From the 5 and 20 day predictions of the last {SIGNAL_MAX_AGE_DAYS} days",
+        html.Small(f"From the 5 and 20 day predictions of the last {SIGNAL_MAX_AGE_DAYS} days"
+                   + (". Hatched: not proven by past results" if unproven else ""),
                    className="text-muted d-block mt-2"),
-    ])
+    ], className="signal-chart unproven" if unproven else "signal-chart")
 
 
 # ----- News mood -----
@@ -530,7 +542,7 @@ def register_callbacks(app) -> None:
 
     # One callback per card: a hidden card costs nothing, and building the graph delays no other
     for body_id, render, load in (
-        ("overview-signals", signals_card, lambda: _strongest_signals(engine, _LIST_LENGTH)),
+        ("overview-signals", signals_card, lambda: _strongest_signals(engine, _SIGNAL_COUNT)),
         ("overview-mood", mood_card, lambda: _news_mood(engine)),
         ("overview-health", health_card, lambda: {**_pipeline_health(engine), "waiting": _backlog(engine)}),
         ("overview-simulations", simulations_card, lambda: _simulated_trades(engine)),

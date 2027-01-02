@@ -112,6 +112,7 @@ def run_control_script(tmp_path, command, **extra_env):
     ("start", ["build", "up", "exec"]),
     ("restart", ["build", "down", "up", "exec"]),
     ("rebuild", ["down", "build", "up", "exec"]),
+    ("full", ["down", "build", "up", "exec"]),
     ("stop", ["down"]),
     ("maintain", ["exec"]),
 ])
@@ -123,7 +124,7 @@ def test_control_script_updates_and_maintains(tmp_path, command, expected):
 
 
 @needs_run_sh
-@pytest.mark.parametrize("command", ["start", "restart", "rebuild", "stop"])
+@pytest.mark.parametrize("command", ["start", "restart", "rebuild", "full", "stop"])
 def test_a_running_worker_is_included(tmp_path, command):
     for worker, profile in (("id", "[worker]"), ("", "[]")):
         _, _, calls = run_control_script(tmp_path, command, WORKER=worker, COMPOSE_PROFILES="")

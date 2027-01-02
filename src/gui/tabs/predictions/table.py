@@ -69,7 +69,7 @@ def _simulation_cells(simulation: TradingSimulation | None) -> tuple[html.Td, ht
     if simulation:
         decision = simulation.decision or "hold"
         decision_display = html.Td(
-            dbc.Badge(decision.upper(), color=decision_color(decision), className="px-2",
+            dbc.Badge(decision.upper(), color=decision_color(decision), className="decision",
                       title="What the simulation did with play money, no advice. Suggestions are in the Trade tab.")
         )
 
@@ -174,7 +174,8 @@ def _prediction_row(pred: Prediction, simulation: TradingSimulation | None, is_r
         html.Td(company_label(pred.entity_id, entity.entity_name) if entity else "Unknown",
                 className="cell-name"),
         html.Td([direction_icon(direction), " ", direction.upper()], className="text-nowrap"),
-        html.Td(f"{pred.confidence:.1%}" if pred.confidence is not None else "N/A",
+        html.Td([html.Span(className="meter", style={"--share": f"{pred.confidence:.0%}"}), f"{pred.confidence:.1%}"]
+                if pred.confidence is not None else "N/A",
                 className=f"{conf_color} cell-number"),
         decision_display,
         risk_display,

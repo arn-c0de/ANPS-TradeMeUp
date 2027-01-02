@@ -6,9 +6,10 @@ import plotly.graph_objects as go
 from src.gui.utils.event_names import event_name
 from src.gui.utils.plot_theme import ACCENT, DOWN, UP, apply_dark_theme
 
-NEUTRAL = "#6d757c"
-TEXT = "#d3d7da"
+NEUTRAL = "#657a86"
+TEXT = "#cfdae0"
 MAX_EVENT_TYPES = 9
+FIELD = "#2b7496"  # bars that only give the scale; the accent is left to what stands out
 
 
 def _bars(values, **options) -> go.Bar:
@@ -27,7 +28,7 @@ def event_figure(events: list[tuple]) -> go.Figure:
     counts = [count for _, count in shown]
     fig = go.Figure(_bars(
         counts, x=counts, y=[name for name, _ in shown], orientation="h",
-        marker={"color": ACCENT}, customdata=[count / total for count in counts],
+        marker={"color": [ACCENT, *[FIELD] * (len(counts) - 1)]}, customdata=[count / total for count in counts],
         hovertemplate="%{y}: %{x:,} articles (%{customdata:.1%})<extra></extra>",
     ))
     apply_dark_theme(fig, showlegend=False, dragmode=False, bargap=0.3, margin={"l": 8, "r": 48, "t": 4, "b": 4})
@@ -40,7 +41,7 @@ def quality_figure(bins: list[tuple], bin_count: int) -> go.Figure:
     lower = [float(index) / bin_count for index, _ in bins]
     fig = go.Figure(go.Bar(
         x=[start + 0.5 / bin_count for start in lower], y=[count for _, count in bins],
-        width=0.88 / bin_count, marker={"color": ACCENT},
+        width=0.94 / bin_count, marker={"color": FIELD},
         customdata=[f"{start:.2f} to {start + 1 / bin_count:.2f}" for start in lower],
         hovertemplate="Score %{customdata}: %{y:,} articles<extra></extra>",
     ))
@@ -50,15 +51,16 @@ def quality_figure(bins: list[tuple], bin_count: int) -> go.Figure:
 
 def sentiment_figure(positive: int, neutral: int, negative: int) -> go.Figure:
     """Share of positive, neutral and negative articles, always in this order."""
-    fig = go.Figure(go.Pie(
-        labels=["Positive", "Neutral", "Negative"], values=[positive, neutral, negative],
-        marker={"colors": [UP, NEUTRAL, DOWN], "line": {"color": "#121416", "width": 2}},
-        sort=False, direction="clockwise", hole=0.66, textinfo="label+percent", textposition="outside",
-        textfont={"color": TEXT}, hovertemplate="%{label}: %{value:,} articles (%{percent})<extra></extra>",
+    counts = [positive, neutral, negative]
+    total = sum(counts) or 1
+    fig = go.Figure(go.Bar(
+        x=counts, y=["Positive", "Neutral", "Negative"], orientation="h", marker={"color": [UP, NEUTRAL, DOWN]},
+        text=[f"<b>{count / total:.0%}</b>  {count:,}" for count in counts], textposition="outside", cliponaxis=False,
+        textfont={"color": TEXT, "size": 13}, hovertemplate="%{y}: %{x:,} articles<extra></extra>",
     ))
-    fig.add_annotation(text=f"<b>{positive + neutral + negative:,}</b><br>articles", showarrow=False,
-                       font={"size": 14, "color": TEXT})
-    return apply_dark_theme(fig, showlegend=False, dragmode=False, margin={"l": 60, "r": 60, "t": 24, "b": 24})
+    apply_dark_theme(fig, showlegend=False, dragmode=False, bargap=0.35, margin={"l": 8, "r": 84, "t": 8, "b": 8})
+    fig.update_xaxes(visible=False)
+    return fig.update_yaxes(autorange="reversed", automargin=True, ticksuffix="  ", showgrid=False)
 
 
 def impact_figure(low: int, medium: int, high: int) -> go.Figure:
@@ -118,7 +120,7 @@ def news_volume_figure(counts: list[tuple], hourly: bool, today: date | None = N
     filled = fill_gaps(counts, timedelta(hours=1) if hourly else timedelta(days=1))
     moments, values = [moment for moment, _ in filled], [count for _, count in filled]
     fig = go.Figure(go.Bar(
-        x=moments, y=values, name="Articles", marker={"color": ACCENT, "opacity": 0.75},
+        x=moments, y=values, name="Articles", marker={"color": FIELD},
         hovertemplate="%{y:,} articles<extra></extra>",
     ))
     if not hourly and len(values) >= 14:

@@ -33,6 +33,7 @@ from src.gui.tabs import (
     trade,
 )
 from src.gui.tabs import settings as settings_tab
+from src.gui.utils.dropdowns import enlarge_dropdown_menus
 from src.gui.utils.page_load import cache_versioned_assets
 from src.gui.utils.page_version import META_NAME, code_version, send_version
 from src.gui.utils.ticks import register_tick_callback, tick_stores
@@ -53,6 +54,8 @@ except Exception as e:
 APP_VERSION = code_version(Path(__file__).resolve().parents[1])
 
 # Plain Bootstrap in dark mode; the look comes from assets/theme_dark.css
+enlarge_dropdown_menus()  # before any layout is built
+
 app = dash.Dash(
     __name__,
     external_stylesheets=[{

@@ -27,8 +27,8 @@ def test_undecided_predictions_do_not_block_working_signals():
         def add(probabilities, right, wrong, model="test", horizon="5d"):
             for number in range(right + wrong):
                 prediction = Prediction(
-                    prediction_id=uuid.uuid4(), entity_id=entity_id, horizon=horizon, timestamp=now, created_at=now,
-                    model_version=model, direction_probabilities=probabilities, expected_return={"mean": 0.01},
+                    prediction_id=uuid.uuid4(), entity_id=entity_id, horizon=horizon, timestamp=now,
+                    created_at=now - timedelta(days=number), model_version=model, direction_probabilities=probabilities, expected_return={"mean": 0.01},
                     confidence=0.6)
                 db.add(prediction)
                 db.flush()
@@ -50,6 +50,13 @@ def test_undecided_predictions_do_not_block_working_signals():
             assert (added, right) == (110, pytest.approx(66))
             assert not signals_fail(added, right / added)
             assert 0 < always_up <= 1
+            # Thirty articles on one report are one price move, right or wrong once
+            for _ in range(30):
+                add(UP, 0, 1)
+            assert load_hit_rate(db).count == new_count
+            for _ in range(30):
+                add(DOWN, 0, 1)
+            assert load_hit_rate(db).count == new_count + 1
         finally:
             db.rollback()
 
@@ -62,15 +69,16 @@ def test_without_enough_running_predictions_no_day_is_named():
 def test_the_day_on_which_predictions_can_be_judged():
     now = utc_now()
     with SessionLocal() as db:
-        entity_id = f"T{uuid.uuid4().hex[:8].upper()}"
-        db.add(Entity(entity_id=entity_id, entity_type="company", entity_name=entity_id))
+        entities = [f"T{uuid.uuid4().hex[:8].upper()}" for _ in range(200)]
+        db.add_all([Entity(entity_id=entity, entity_type="company", entity_name=entity) for entity in entities])
         db.flush()
 
         def add(number, probabilities, horizon):
+            # Two each: the second prediction of a day for a security is no new evidence
             db.add_all([Prediction(
-                prediction_id=uuid.uuid4(), entity_id=entity_id, horizon=horizon, timestamp=now, created_at=now,
+                prediction_id=uuid.uuid4(), entity_id=entity, horizon=horizon, timestamp=now, created_at=now,
                 model_version="test", direction_probabilities=probabilities, expected_return={"mean": 0.01},
-                confidence=0.6) for _ in range(number)])
+                confidence=0.6) for entity in entities[:number] for _ in range(2)])
             db.flush()
 
         try:

@@ -83,7 +83,7 @@ body:not(:has(.tab-pane.active #chart-workspace)) #chart-news-panel { display: n
 .chart-price-tag { position: absolute; z-index: 5; padding: 0 4px; font-size: 11px; line-height: 17px; color: var(--text-strong); background: var(--border-strong); border-radius: 2px; transform: translateY(-50%); pointer-events: none; font-variant-numeric: tabular-nums; }
 
 /* Same bar in the other charts while pointing at one of them */
-.chart-linked-line { position: absolute; z-index: 4; width: 0; border-left: 1px dotted #6d757c; pointer-events: none; }
+.chart-linked-line { position: absolute; z-index: 4; width: 0; border-left: 1px dotted #657a86; pointer-events: none; }
 
 /* Measured range: covers the price pane and clips its content */
 #chart-display-area.measuring .nsewdrag { cursor: crosshair !important; }
@@ -97,7 +97,7 @@ body:not(:has(.tab-pane.active #chart-workspace)) #chart-news-panel { display: n
 .chart-latest[hidden], .chart-linked-line[hidden] { display: none; }
 
 /* Names at the end of compared lines, over the numbers of the axis */
-.chart-line-name { position: absolute; z-index: 3; max-width: 62px; padding: 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.68rem; font-weight: 600; line-height: 16px; color: #0a0b0c; border-radius: 2px; pointer-events: none; }
+.chart-line-name { position: absolute; z-index: 3; max-width: 62px; padding: 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.68rem; font-weight: 600; line-height: 16px; color: #0b151b; border-radius: 2px; pointer-events: none; }
 
 /* Offer to open a closed chart again, also above the fullscreen view */
 .chart-undo { position: fixed; z-index: 3200; left: 50%; bottom: 1.5rem; transform: translateX(-50%); display: flex; align-items: center; gap: 1rem; padding: 0.5rem 1rem; font-size: 0.82rem; color: var(--text-strong); background: var(--surface-3); border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4); }
