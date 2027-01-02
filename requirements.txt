@@ -9,7 +9,7 @@ uvicorn[standard]==0.58.0
 sqlalchemy==2.0.59
 alembic==1.20.1
 psycopg[binary]==3.3.11
-pgvector>=0.4.2
+pgvector>=0.5.1
 
 # Configuration
 pydantic==2.14.4
