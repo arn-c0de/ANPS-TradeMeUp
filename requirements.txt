@@ -6,7 +6,7 @@ fastapi==0.170.9
 uvicorn[standard]==0.58.0
 
 # Database
-sqlalchemy==2.0.59
+sqlalchemy==2.1.10
 alembic==1.20.1
 psycopg[binary]==3.3.11
 pgvector>=0.4.2
@@ -47,7 +47,7 @@ dash-bootstrap-components==2.0.4
 
 # Testing
 pytest==9.2.0
-httpx==0.28.1
+httpx==0.29.0
 
 # Utilities
 tenacity==9.2.1
