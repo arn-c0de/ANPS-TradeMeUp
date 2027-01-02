@@ -7,13 +7,14 @@ import pandas as pd
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from src.models.analysis import ImpactScore, MarketRegime, SurpriseScore
+from src.models.analysis import ImpactScore, SurpriseScore
 from src.models.entities import NewsEntityMapping
 from src.models.processed_news import ProcessedNews
 from src.services.entity_queries import predictable_entity_ids
 from src.services.horizon_outcomes import completed_bars, forward_return, normalize_daily_bars
 from src.services.market_data import market_data
-from src.utils.prediction_math import FLAT_RETURN_TOLERANCE_PCT
+from src.services.market_regime import latest_regime
+from src.utils.prediction_math import FLAT_BAND_SIGMAS, FLAT_RETURN_TOLERANCE_PCT
 
 logger = logging.getLogger(__name__)
 
@@ -146,9 +147,7 @@ class FeatureEngineer:
                 features['surprise_direction'] = 0
 
             # 4. Regime features
-            regime = self.db.scalar(select(MarketRegime).where(
-                MarketRegime.timestamp <= as_of_date
-            ).order_by(MarketRegime.timestamp.desc()).limit(1))
+            regime = latest_regime(self.db, as_of_date)
 
             if regime:
                 reg_data = regime.regime or {}
@@ -169,6 +168,7 @@ class FeatureEngineer:
             features.update(self._price_features(entity_id, as_of_date))
 
             # 6. Time features
+            features['news_age_hours'] = self._news_age_hours(impact, as_of_date)
             features['hour_of_day'] = as_of_date.hour
             features['day_of_week'] = as_of_date.weekday()
 
@@ -178,6 +178,24 @@ class FeatureEngineer:
             logger.error(f"Error extracting features: {e}")
             # Return default features
             return self._get_default_features()
+
+    # A week; older articles are not analysed at all
+    MAX_NEWS_AGE_HOURS = 168.0
+
+    def _news_age_hours(self, impact: ImpactScore | None, as_of: datetime | None = None) -> float:
+        """Age of the article at ``as_of``, in hours; without it, when its impact was scored.
+
+        0.0 when unknown, and for scores from before the age was stored: those
+        already contain the decay, which must not be applied a second time.
+        """
+        age = ((impact.impact_breakdown or {}) if impact else {}).get('news_age_hours')
+        if not isinstance(age, (int, float)) or isinstance(age, bool):
+            return 0.0
+        scored_at = getattr(impact, 'created_at', None)
+        if as_of and scored_at:
+            # An article can wait for its prediction, and its effect fades meanwhile
+            age += max(0.0, (as_of - scored_at).total_seconds() / 3600)
+        return float(min(max(age, 0.0), self.MAX_NEWS_AGE_HOURS))
 
     def _price_features(self, ticker: str, as_of: datetime) -> dict:
         """Volatility and momentum from the sessions completed before ``as_of``.
@@ -234,6 +252,7 @@ class FeatureEngineer:
             'daily_volatility': 0.0,
             'momentum_5d': 0.0,
             'momentum_20d': 0.0,
+            'news_age_hours': 0.0,
             'hour_of_day': 12,
             'day_of_week': 2
         }
@@ -306,7 +325,9 @@ class FeatureEngineer:
 
                 # Realised return over the horizon, as a decimal fraction
                 features['target_return'] = target_return
-                features['target_direction'] = self._return_to_direction(target_return)
+                features['target_direction'] = self._return_to_direction(
+                    target_return, features.get('daily_volatility'), horizon_days
+                )
 
                 data.append(features)
 
@@ -324,14 +345,19 @@ class FeatureEngineer:
 
         return df
 
-    def _return_to_direction(self, return_fraction: float) -> str:
+    def _return_to_direction(
+        self, return_fraction: float, daily_volatility: float | None = None, horizon_days: int = 1
+    ) -> str:
         """Bucket a realised return into the up/flat/down label space.
 
-        The band matches FLAT_RETURN_TOLERANCE_PCT used when scoring
-        predictions, so training labels and evaluation agree on what "flat"
-        means.
+        The band is the one predictions are scored with: FLAT_BAND_SIGMAS
+        deviations of the stock over the horizon, from the volatility known
+        before the article. Without a price history it is the fixed band.
         """
-        threshold = FLAT_RETURN_TOLERANCE_PCT / 100.0
+        if daily_volatility and daily_volatility > 0:
+            threshold = FLAT_BAND_SIGMAS * daily_volatility * math.sqrt(horizon_days)
+        else:
+            threshold = FLAT_RETURN_TOLERANCE_PCT / 100.0
         if return_fraction > threshold:
             return 'up'
         if return_fraction < -threshold:
@@ -407,6 +433,7 @@ class FeatureEngineer:
             'daily_volatility',
             'momentum_5d',
             'momentum_20d',
+            'news_age_hours',
             'hour_of_day',
             'day_of_week'
         ]

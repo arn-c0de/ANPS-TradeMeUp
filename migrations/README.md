@@ -81,7 +81,7 @@ The `optimize_popup_queries.sql` migration adds these indexes:
 
 The popup optimization also includes code changes in:
 
-- `src/gui/helpers/prediction_details_popup.py`
+- `src/gui/helpers/prediction_details/popup.py`
   - Added eager loading with `joinedload()`
   - Combined 3 news queries into 1 JOIN query
   - Optimized database access patterns

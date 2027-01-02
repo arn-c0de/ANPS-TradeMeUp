@@ -29,6 +29,9 @@ def test_local_dashboard_requires_trusted_host_and_origin(dashboard):
     assert headers["X-Frame-Options"] == "DENY"
     assert headers["X-Content-Type-Options"] == "nosniff"
     assert headers["Referrer-Policy"] == "same-origin"
+    assert headers["Cache-Control"] == "no-store"
+    assert headers["Cross-Origin-Resource-Policy"] == "same-origin"
+    assert "frame-ancestors 'none'" in headers["Content-Security-Policy"]
     assert client.get("/", base_url="http://untrusted.example").status_code == 400
     assert client.post("/_dash-update-component").status_code == 403
     assert client.post(
@@ -81,3 +84,24 @@ def test_dashboard_rejects_oversize_json_before_dispatch(dashboard, monkeypatch)
     )
 
     assert response.status_code == 413
+
+
+def test_the_code_version_changes_with_the_code_only(tmp_path):
+    from src.gui.utils.page_version import code_version
+
+    (tmp_path / "a.py").write_text("1")
+    (tmp_path / "notes.txt").write_text("1")
+    first = code_version(tmp_path)
+    (tmp_path / "notes.txt").write_text("2")
+    assert code_version(tmp_path) == first
+    (tmp_path / "a.py").write_text("2")
+    assert code_version(tmp_path) != first
+
+
+def test_page_and_responses_carry_the_same_version():
+    from src.gui.app import APP_VERSION, app
+
+    response = app.server.test_client().get("/", base_url="http://localhost:8050")
+    assert f'name="app-version" content="{APP_VERSION}"' in response.text
+    assert response.headers["X-App-Version"] == APP_VERSION
+    assert 'integrity="sha384-' in response.text

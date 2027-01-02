@@ -8,19 +8,20 @@ OPTIMIZED VERSION:
 - ✅ No session state leaks between batches
 """
 import logging
-import math
 import uuid
 from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from src.models.analysis import ImpactScore, MarketRegime, SurpriseScore
+from src.models.analysis import ImpactScore, SurpriseScore
 from src.models.data_quality import DataQualityScore
 from src.models.database import get_scoped_session
 from src.models.entities import Entity, NewsEntityMapping
 from src.models.processed_news import ProcessedNews
 from src.models.raw_news import RawNews
+from src.services.market_data import market_data
+from src.services.market_regime import latest_regime
 from src.utils.json_helpers import bounded_number, ensure_dict
 
 logger = logging.getLogger(__name__)
@@ -78,6 +79,21 @@ class ImpactScoringAgent:
         'default': 1.0
     }
 
+    # Sector names as the quote provider and the extraction spell them
+    SECTOR_CODES = {
+        'technology': 'TECH',
+        'financial services': 'FIN', 'finance': 'FIN', 'financial': 'FIN',
+        'healthcare': 'HEALTH',
+        'energy': 'ENERGY',
+        'consumer': 'CONSUMER', 'consumer cyclical': 'CONSUMER', 'consumer defensive': 'CONSUMER',
+    }
+
+    # How much of an article's weight reaches an entity by the kind of its
+    # exposure. Set so that, at the prediction threshold of 0.4, a direct
+    # mention passes from a mapping confidence of about 0.6 and an indirect
+    # one from about 0.75.
+    EXPOSURE_WEIGHTS = {'direct': 1.0, 'supply_chain': 0.9, 'indirect': 0.8}
+
     # Regime sensitivity multipliers
     REGIME_MULTIPLIERS = {
         'high_volatility': 1.5,
@@ -115,7 +131,8 @@ class ImpactScoringAgent:
         NOTE: No database session parameter!
         Sessions are created per-operation for isolation.
         """
-        pass  # No db parameter!
+        # Companies whose quote was already asked for a sector
+        self._sector_looked_up: set[str] = set()
 
     def _get_source_authority(self, source: str | None) -> float:
         """Get authority score for news source."""
@@ -135,6 +152,29 @@ class ImpactScoringAgent:
     def _get_event_severity(self, event_type: str) -> float:
         """Get severity score for event type."""
         return self.EVENT_SEVERITY.get(event_type, self.EVENT_SEVERITY['other'])
+
+    def _sector_code(self, entity: Entity) -> str:
+        """Sensitivity code of the entity's sector, 'default' if unknown.
+
+        The extraction names no sector per company, so the metadata had none
+        and every entity scored with the default. The sector of a company now
+        comes from its quote and is kept in the metadata.
+        """
+        if entity.entity_type == 'sector':
+            return entity.entity_id
+        meta = ensure_dict(entity.metadata_)
+        sector = meta.get('sector')
+        if not sector and entity.entity_type == 'company' and entity.entity_id not in self._sector_looked_up:
+            self._sector_looked_up.add(entity.entity_id)
+            try:
+                sector = (market_data.get_live_price(entity.entity_id) or {}).get('sector')
+            except Exception as exc:
+                logger.debug("No sector for %s (%s)", entity.entity_id, type(exc).__name__)
+            if sector:
+                entity.metadata_ = {**meta, 'sector': sector}
+        if not isinstance(sector, str):
+            return 'default'
+        return self.SECTOR_CODES.get(sector.strip().lower(), sector.strip().upper())
 
     def _get_sector_sensitivity(self, sector_code: str) -> float:
         """Get sector sensitivity multiplier."""
@@ -170,10 +210,7 @@ class ImpactScoringAgent:
 
     def _get_current_regime(self, db: Session) -> dict:
         """Get current market regime."""
-        # Get most recent regime
-        regime = db.scalar(select(MarketRegime).order_by(
-            MarketRegime.timestamp.desc()
-        ).limit(1))
+        regime = latest_regime(db)
 
         if regime:
             return regime.regime
@@ -269,27 +306,26 @@ class ImpactScoringAgent:
         # For MVP, assume all entities are liquid (score = 1.0)
         return 0.95
 
-    def _calculate_time_decay(self, published_at: datetime) -> float:
-        """
-        Calculate time decay factor (0-1).
+    def _relevance(self, mapping: NewsEntityMapping) -> float:
+        """Share of an article's weight that falls on a mapped entity, 0.2-1.
 
-        News becomes less relevant over time.
+        The kind of exposure times the confidence of the mapping. Unknown
+        kinds count as indirect, an unknown confidence as an even one.
         """
-        # Use timezone-aware datetime for PostgreSQL compatibility
-        now = datetime.now(UTC)
-        # Ensure published_at is timezone-aware
+        exposure = self.EXPOSURE_WEIGHTS.get(
+            mapping.exposure_type, self.EXPOSURE_WEIGHTS['indirect']
+        )
+        confidence = bounded_number(mapping.confidence, 0.0, 1.0, 0.5)
+        return max(0.2, exposure * confidence)
+
+    @staticmethod
+    def _news_age_hours(published_at: datetime | None) -> float | None:
+        """Hours since the article was published, None if that is unknown."""
+        if published_at is None:
+            return None
         if published_at.tzinfo is None:
             published_at = published_at.replace(tzinfo=UTC)
-
-        hours_old = (now - published_at).total_seconds() / 3600
-
-        # Exponential decay: exp(-λ * hours)
-        # λ = 0.05 means half-life of ~14 hours
-        lambda_rate = 0.05
-        decay = math.exp(-lambda_rate * hours_old)
-
-        # Floor avoids complete decay; the cap covers timestamps in the future
-        return min(1.0, max(0.1, decay))
+        return max(0.0, (datetime.now(UTC) - published_at).total_seconds() / 3600)
 
     def process_batch(self, limit: int = 30) -> dict:
         """
@@ -439,7 +475,8 @@ class ImpactScoringAgent:
                     result = self._calculate_impact(
                         db, news_id, mapping.entity_id, current_regime,
                         # The results of one company are no surprise about the others
-                        surprise_factor if mapping.exposure_type == 'direct' else 1.0
+                        surprise_factor if mapping.exposure_type == 'direct' else 1.0,
+                        relevance=self._relevance(mapping),
                     )
 
                     if result:
@@ -485,7 +522,8 @@ class ImpactScoringAgent:
         news_id: uuid.UUID,
         entity_id: str,
         current_regime: dict,
-        surprise_factor: float
+        surprise_factor: float,
+        relevance: float = 1.0,
     ) -> dict | None:
         """
         Calculate impact score for a news-entity pair.
@@ -531,18 +569,7 @@ class ImpactScoringAgent:
 
             regime_sensitivity = self._calculate_regime_sensitivity(current_regime)
 
-            # Determine sector sensitivity from entity metadata (use metadata_ column)
-            try:
-                import json as _json
-                if entity.metadata_:
-                    meta = entity.metadata_ if isinstance(entity.metadata_, dict) else _json.loads(entity.metadata_)
-                else:
-                    meta = {}
-            except Exception:
-                meta = {}
-
-            sector_code = meta.get('sector') if meta else None
-            sector_sensitivity = self._get_sector_sensitivity(sector_code or 'default')
+            sector_sensitivity = self._get_sector_sensitivity(self._sector_code(entity))
 
             historical_reaction = self._calculate_historical_reaction(
                 event_type=processed.event_type or 'other',
@@ -551,7 +578,7 @@ class ImpactScoringAgent:
 
             liquidity_adjustment = self._calculate_liquidity_adjustment(entity_id)
 
-            time_decay = self._calculate_time_decay(news.published_at)
+            news_age_hours = self._news_age_hours(news.published_at)
 
             # Weighted impact score. Every term must land in 0-1 for the
             # weights to mean what they say: regime_sensitivity was divided by
@@ -566,9 +593,13 @@ class ImpactScoringAgent:
                 self.WEIGHTS['liquidity_adjustment'] * liquidity_adjustment
             )
 
-            # Apply time decay, then clamp: impact_score is documented and
-            # consumed as a 0-1 score.
-            impact_score = min(1.0, max(0.0, impact_base * time_decay))
+            # How much the article matters, as a 0-1 score. Its age is kept
+            # next to it and applied where a prediction is made: multiplied
+            # in here, the score mostly measured how long the pipeline took,
+            # and a backlog pushed every article below the prediction threshold.
+            # ...and how much of it concerns this entity: the company an
+            # article is about and one it names in passing scored the same.
+            impact_score = min(1.0, max(0.0, impact_base * relevance))
 
             # Determine time horizon
             if processed.event_type in ['earnings', 'guidance']:
@@ -590,7 +621,8 @@ class ImpactScoringAgent:
                     'historical_reaction': historical_reaction,
                     'surprise_factor': surprise_factor,
                     'liquidity_adjustment': liquidity_adjustment,
-                    'time_decay': time_decay,
+                    'news_age_hours': news_age_hours,
+                    'relevance': relevance,
                     'current_regime': current_regime
                 },
                 'confidence': processed.confidence,

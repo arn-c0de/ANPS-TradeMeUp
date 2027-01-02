@@ -18,4 +18,5 @@ def silence_third_party_warnings() -> None:
         warnings.filterwarnings('ignore', category=Pandas4Warning)
     except ImportError:
         pass
-    logging.getLogger('yfinance').setLevel(logging.ERROR)
+    # It reports every delisted symbol as an error; callers handle missing prices
+    logging.getLogger('yfinance').setLevel(logging.CRITICAL)

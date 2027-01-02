@@ -1,10 +1,10 @@
 """Activity Logger — real-time agent activity tracking and central DB log store."""
 
-import os
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from src.utils.local_files import open_local_file
 from src.utils.log_retention import prune_system_logs
 from src.utils.redact import redact_log_details, redact_text
 
@@ -21,10 +21,16 @@ _LEVEL_MAP = {
 }
 
 _PRUNE_INTERVAL = 200      # prune check every N writes
+MAX_LOG_BYTES = 10 * 1024 * 1024  # a larger file is set aside as <name>.1, replacing the one before
 
 
-def _open_private_log(path, flags):
-    return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0), 0o600)
+def _set_aside(path: Path) -> None:
+    """Start a new file once this one is full. Never raises: logging goes on in the old one."""
+    try:
+        if path.stat().st_size >= MAX_LOG_BYTES:
+            path.replace(path.with_name(path.name + ".1"))
+    except OSError:
+        pass
 
 
 class ActivityLogger:
@@ -54,10 +60,12 @@ class ActivityLogger:
         log_entry = f"[{timestamp}] {level}: {line}\n"
 
         # ── file writes (always, non-blocking) ───────────────────────────────
+        _set_aside(self.activity_log)
+        _set_aside(self.dashboard_log)
         try:
-            with open(self.activity_log, "a", encoding="utf-8", opener=_open_private_log) as f:
+            with open(self.activity_log, "a", encoding="utf-8", opener=open_local_file) as f:
                 f.write(log_entry)
-            with open(self.dashboard_log, "a", encoding="utf-8", opener=_open_private_log) as f:
+            with open(self.dashboard_log, "a", encoding="utf-8", opener=open_local_file) as f:
                 f.write(log_entry)
         except OSError:
             pass

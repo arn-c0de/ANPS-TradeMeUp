@@ -27,10 +27,16 @@ from src.models.database import get_scoped_session
 from src.models.entities import Entity
 from src.models.predictions import Prediction
 from src.models.processed_news import ProcessedNews
-from src.services.entity_queries import is_predictable, predictable_entity_ids
+from src.services.entity_queries import awaits_prediction, is_predictable
 from src.services.market_data import market_data
 from src.utils.json_helpers import ensure_list
-from src.utils.prediction_math import FLAT_RETURN_TOLERANCE_PCT, normal_return_distribution
+from src.utils.prediction_math import (
+    FLAT_BAND_SIGMAS,
+    FLAT_RETURN_TOLERANCE_PCT,
+    direction_from_probabilities,
+    news_freshness,
+    normal_return_distribution,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -163,7 +169,11 @@ class PredictionAgent:
     def _horizon_adjusted_confidence(self, raw_confidence: float, horizon: str) -> float:
         """Damp confidence for longer horizons and keep it in a sane band."""
         factor = self.HORIZON_CONFIDENCE_FACTOR.get(horizon, 0.92)
-        return float(np.clip(raw_confidence * factor, 0.30, 0.95))
+        # Damp what the call claims beyond a coin flip. Multiplying the whole
+        # value turned an even 20-day call into a confidence of 0.40.
+        if raw_confidence > 0.5:
+            raw_confidence = 0.5 + (raw_confidence - 0.5) * factor
+        return float(np.clip(raw_confidence, 0.30, 0.95))
 
     def _daily_volatility(self, features: dict) -> float:
         """Daily volatility of the ticker, or that of an average stock if unknown."""
@@ -269,12 +279,19 @@ class PredictionAgent:
             else:
                 key_drivers = []
 
+            # Any gain is right for "up" and any loss for "down" (see
+            # _probability_call_is_right), so half of the flat outcomes count as well
+            direction = direction_from_probabilities(direction_probabilities)
+            confidence = direction_probabilities[direction]
+            if direction != 'flat':
+                confidence += direction_probabilities['flat'] / 2
+
             return {
                 'direction_probabilities': direction_probabilities,
                 'expected_return': self._build_return_distribution(
                     expected_mean, horizon, self._daily_volatility(features)
                 ),
-                'confidence': self._horizon_adjusted_confidence(float(max(probas)), horizon),
+                'confidence': self._horizon_adjusted_confidence(float(confidence), horizon),
                 'key_drivers': key_drivers,
                 'source': 'model',
             }
@@ -324,9 +341,10 @@ class PredictionAgent:
         a band it had never priced.
         """
         sigma = self._horizon_sigma(horizon, daily_volatility)
-        band = FLAT_RETURN_TOLERANCE_PCT / 100.0
+        band = FLAT_BAND_SIGMAS * sigma
 
         if sigma <= 0:
+            band = FLAT_RETURN_TOLERANCE_PCT / 100.0
             # Degenerate, but do not divide by zero: everything is the mean.
             if expected_mean > band:
                 return {'up': 1.0, 'flat': 0.0, 'down': 0.0}
@@ -345,6 +363,24 @@ class PredictionAgent:
             'down': float(down / total),
         }
 
+    def _probability_call_is_right(
+        self, direction_probabilities: dict, expected_mean: float, horizon: str,
+        daily_volatility: float,
+    ) -> float:
+        """Probability that the most likely direction is scored as correct.
+
+        Follows ``prediction_math.direction_was_correct``: "up" is right for
+        any gain, "down" for any loss, "flat" inside the tolerance band.
+        """
+        direction = direction_from_probabilities(direction_probabilities)
+        if direction == 'flat':
+            return float(direction_probabilities['flat'])
+        sigma = self._horizon_sigma(horizon, daily_volatility)
+        if sigma <= 0:
+            return 1.0
+        signed_mean = expected_mean if direction == 'up' else -expected_mean
+        return _normal_cdf(signed_mean / sigma)
+
     def _predict_with_heuristics(self, features: dict, horizon: str) -> dict:
         """
         Generate prediction using simple heuristics (when no model).
@@ -362,8 +398,11 @@ class PredictionAgent:
         impact = float(features.get('impact_score', 0.5))
         tilt = self._directional_tilt(features)
 
+        # What is left of the effect at the age of the article
+        freshness = news_freshness(features.get('news_age_hours'))
+
         expected_mean = (
-            tilt * impact * self.HEURISTIC_MOVE_PER_IMPACT
+            tilt * impact * freshness * self.HEURISTIC_MOVE_PER_IMPACT
             * self._move_scale(features, horizon)
         )
         volatility = self._daily_volatility(features)
@@ -385,12 +424,16 @@ class PredictionAgent:
             {'driver': 'regime_sensitivity', 'importance': 0.10}
         ]
 
-        # Confidence follows how one-sided the call is, not merely how loud
-        # the article was: an important article with no directional signal is
-        # a weak prediction, however high its impact score.
-        edge = abs(direction_probabilities['up'] - direction_probabilities['down'])
-        base_confidence = 0.40 + (impact * 0.15)
-        confidence = np.clip(base_confidence + edge * 0.35, 0.40, 0.85)
+        # Confidence is the probability that the call turns out right, read off
+        # the same distribution. The former score (0.40 plus small bonuses for
+        # impact and edge) stayed below the 0.55 the simulator asks for even
+        # for a clear signal, and meant nothing the calibration could check.
+        confidence = np.clip(
+            self._probability_call_is_right(
+                direction_probabilities, expected_mean, horizon, volatility
+            ),
+            0.40, 0.85,
+        )
 
         return {
             'direction_probabilities': direction_probabilities,
@@ -522,11 +565,12 @@ class PredictionAgent:
                         (impact.entity_id, str(impact.news_id)), set()
                     )
 
-                    # The features describe the article, not the horizon
+                    # The features describe the article, not the horizon. They are those
+                    # of now: the prediction counts from now, however long it waited.
                     features = feature_engineer.extract_features_for_prediction(
                         entity_id=impact.entity_id,
                         news_id=str(impact.news_id),
-                        as_of_date=impact.created_at,
+                        as_of_date=datetime.now(UTC),
                         impact=impact
                     )
 
@@ -609,9 +653,7 @@ class PredictionAgent:
         min_impact_threshold = settings.min_prediction_impact_threshold
 
         impact_scores = db.scalars(select(ImpactScore).where(
-            ImpactScore.impact_score >= min_impact_threshold,  # Only significant impact
-            ImpactScore.created_at >= cutoff_date,  # Recent only
-            ImpactScore.entity_id.in_(predictable_entity_ids())
+            *awaits_prediction(cutoff_date)
         ).order_by(
             ImpactScore.created_at.desc()  # Newest first
         ).limit(limit * 5)).all()  # Get more candidates for filtering
@@ -720,7 +762,7 @@ class PredictionAgent:
                 features = feature_engineer.extract_features_for_prediction(
                     entity_id=entity_id,
                     news_id=news_id,
-                    as_of_date=impact.created_at,
+                    as_of_date=datetime.now(UTC),
                     impact=impact
                 )
 

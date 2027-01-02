@@ -11,6 +11,7 @@ from dash import Input, Output, Patch, State, callback_context, html
 from src.gui.tabs.charts.chart_options import chart_type
 from src.gui.tabs.charts.overlay_utils import flatten_overlay_items
 from src.gui.tabs.charts.panel import chart_panel, panel_class
+from src.gui.utils.ticks import active_tab_state, tab_opened
 from src.services.market_data import market_data
 
 # Number of charts in each view
@@ -35,7 +36,7 @@ def visible_tabs(tabs_data: dict | None, quad_data: dict | None) -> list[dict]:
 
 
 # After these, every chart needs new prices or its saved position
-REDRAW_ALL = {"refresh-all-panels", "chart-update-interval", "chart-redraw", "tabs"}
+REDRAW_ALL = {"refresh-all-panels", "chart-update-interval", "chart-redraw", "opened-charts"}
 
 
 def panel_key(tab: dict, overlays: dict | None, loaded: dict | None, symbols: list[str]) -> str:
@@ -59,13 +60,15 @@ def register_render_callbacks(app):
          Input("chart-update-interval", "n_intervals"),
          Input("chart-loaded-data-store", "data"),
          Input("chart-redraw", "data"),
-         Input("tabs", "active_tab")],
+         tab_opened("charts")],
         # Only read: redrawing after every pan would interrupt the gesture
-        [State("chart-view-state", "data"),
+        [active_tab_state(),
+         State("chart-view-state", "data"),
          State("chart-drawn", "data")],
+        prevent_initial_call=True,
     )
     def render_chart_display(tabs_data, quad_data, overlays_data, preset, _refresh, _tick, loaded_data, _redraw,
-                             active_main_tab, view_data, drawn):
+                             _opened, active_main_tab, view_data, drawn):
         """Draw the charts of the current view while the charts tab is open.
 
         If the same charts stay visible, only the changed ones are replaced.

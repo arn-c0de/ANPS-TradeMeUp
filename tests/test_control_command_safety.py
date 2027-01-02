@@ -7,7 +7,7 @@ validation that keeps such values out of a shell.
 
 import pytest
 
-from src.gui.tabs.control import _coerce_batch_size, _validate_args
+from src.gui.tabs.control.processes import _coerce_batch_size, _validate_args
 
 INJECTION_PAYLOADS = [
     "1; touch /tmp/pwned",

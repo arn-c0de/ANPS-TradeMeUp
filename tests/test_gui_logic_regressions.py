@@ -7,8 +7,8 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-from src.gui.helpers import prediction_details_popup as popup
-from src.gui.tabs import databases
+from src.gui.helpers.prediction_details import performance as popup
+from src.gui.tabs.databases import transfer
 from src.services.market_data import MarketDataProvider
 
 
@@ -44,23 +44,23 @@ def test_weekend_prediction_includes_mondays_move(monkeypatch):
 
 
 def test_custom_range_includes_its_last_day():
-    start, end = databases._cutoff_from_range("custom", "2026-01-31", "2026-01-31")
-    assert start == datetime(2026, 1, 31, tzinfo=UTC)
-    assert start < datetime(2026, 1, 31, 23, 59, tzinfo=UTC) < end
+    start, end = transfer._cutoff_from_range("custom", "2026-01-31", "2026-01-31")
+    assert start == datetime(2026, 1, 31).astimezone()
+    assert start < datetime(2026, 1, 31, 23, 59).astimezone() < end
 
 
 def test_import_keeps_long_texts():
     text = "x" * 25_000
-    assert databases._coerce_row({"full_text": text}, "raw_news")["full_text"] == text
+    assert transfer._coerce_row({"full_text": text}, "raw_news")["full_text"] == text
 
 
 def test_failed_export_raises(monkeypatch):
     def broken(_engine):
         raise RuntimeError("database gone")
 
-    monkeypatch.setattr(databases, "Session", broken)
+    monkeypatch.setattr(transfer, "Session", broken)
     with pytest.raises(RuntimeError):
-        databases._export_db(["raw_news"])
+        transfer._export_db(["raw_news"])
 
 
 def test_page_is_built_per_request():
@@ -89,8 +89,8 @@ def test_manual_dates_replace_the_quick_filter():
 def test_simulation_views_handle_sells_and_missing_values():
     from sqlalchemy import delete
 
-    from src.gui.tabs.dashboard import get_top_performers
-    from src.gui.tabs.simulations import get_simulation_table
+    from src.gui.tabs.dashboard.performers import get_top_performers
+    from src.gui.tabs.simulations.table import get_simulation_table
     from src.models.database import SessionLocal, engine
     from src.models.entities import Entity
     from src.models.predictions import Prediction
@@ -131,6 +131,14 @@ def test_simulation_views_handle_sells_and_missing_values():
             db.commit()
 
 
+def test_small_amounts_keep_their_sign():
+    from src.gui.utils.price_format import format_money
+
+    assert format_money(-0.004, "USD") == "-$0.0040"
+    assert format_money(0.004, "USD", signed=True) == "+$0.0040"
+    assert format_money(-0.00001, "USD") == "$0.0000"
+
+
 @pytest.mark.parametrize("value, expected", [
     (-0.004, ("0.00%", "text-muted")), (0.0, ("0.00%", "text-muted")), (None, ("N/A", "text-muted")),
     (1.204, ("+1.20%", "text-success")), (-0.006, ("-0.01%", "text-danger")),
@@ -139,3 +147,56 @@ def test_a_change_shown_as_zero_is_no_gain_and_no_loss(value, expected):
     from src.gui.utils.price_format import percent_change
 
     assert percent_change(value, missing="N/A") == expected
+
+
+def test_statistics_date_bounds_are_local_days():
+    from src.gui.tabs.statistics.utils import _parse_date_range
+
+    start, end = _parse_date_range(("2026-01-31", "2026-01-31"))
+    assert start == datetime(2026, 1, 31).astimezone()
+    assert end.tzinfo and end.date() == start.date() and end > start
+    assert _parse_date_range((datetime(2026, 1, 1, 8), None))[0] == datetime(2026, 1, 1, 8).astimezone()
+
+
+def test_sentiment_bar_shows_shares_not_counts():
+    from src.gui.tabs.statistics.entity_details import _sentiment_breakdown_column
+
+    stats = {'positive': 6, 'neutral': 3, 'negative': 1, 'avg': 0.2, 'total': 10}
+    bars = _sentiment_breakdown_column(stats).children[1].children[0].children
+    assert [bar.value for bar in bars] == pytest.approx([60, 30, 10])
+
+
+def test_entity_lists_leave_out_the_unsorted_remainder():
+    from src.api.routers import entities as entity_api
+    from src.gui.tabs.statistics import entities, metrics, sentiment
+    from src.services import relationship_graph
+
+    class Recorder:
+        """Database session that only notes the statements."""
+
+        def __init__(self):
+            self.statements = []
+
+        def execute(self, statement, *_):
+            self.statements.append(statement)
+            return self
+
+        scalar = execute
+
+        def all(self):
+            return []
+
+        def __iter__(self):
+            return iter(())
+
+    def leaves_it_out(query) -> bool:
+        db = Recorder()
+        query(db)
+        return any("OTHER" in map(str, s.compile().params.values()) for s in db.statements)
+
+    now = datetime.now(UTC)
+    assert leaves_it_out(lambda db: sentiment._query_entity_sentiment_stats(db, None, None))
+    assert leaves_it_out(lambda db: entities._query_entity_details(db, "", None, None, None, None))
+    assert leaves_it_out(metrics._count_unique_mentioned_entities)
+    assert leaves_it_out(lambda db: relationship_graph._load_mentions(db, now, []))
+    assert leaves_it_out(lambda db: entity_api.get_entity_statistics(db=db))

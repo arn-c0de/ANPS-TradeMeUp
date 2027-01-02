@@ -8,7 +8,7 @@ from src.config.settings import settings
 from src.models.analysis import FactVerification, ImpactScore, SignalDecayModel, SurpriseScore
 from src.models.data_quality import MIN_ANALYSIS_QUALITY, DataQualityScore
 from src.models.database import utc_now
-from src.models.entities import NewsEntityMapping
+from src.models.entities import NewsEntityMapping, NewsRelation, NewsTopic
 from src.models.news_fingerprint import NewsFingerprint
 from src.models.processed_news import ProcessedNews
 from src.models.raw_news import RawNews
@@ -16,7 +16,7 @@ from src.models.raw_news import RawNews
 # Tables whose rows point at raw_news.news_id. They have to be emptied before the
 # article, or PostgreSQL rejects the delete with a foreign-key violation.
 NEWS_CHILDREN = (DataQualityScore, ProcessedNews, NewsEntityMapping, ImpactScore,
-                 SurpriseScore, SignalDecayModel, FactVerification)
+                 SurpriseScore, SignalDecayModel, FactVerification, NewsRelation, NewsTopic)
 
 # Results of processing_state()
 PROCESSING_STATES = ("analyzed", "failed", "duplicate", "skipped", "outdated", "waiting")
@@ -40,6 +40,13 @@ def processing_state():
         (~is_recent(), "outdated"),
         else_="waiting",
     )
+
+
+def count_missing(db, related_model, *criteria) -> int:
+    """Number of ProcessedNews rows without a matching row in ``related_model``."""
+    return db.scalar(select(func.count()).select_from(select(ProcessedNews).outerjoin(
+        related_model, ProcessedNews.news_id == related_model.news_id
+    ).where(related_model.news_id.is_(None), *criteria).subquery()))
 
 
 def lock_unchanged(db, articles) -> set[str]:

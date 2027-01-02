@@ -1,7 +1,11 @@
 """Figures of the statistics tab and the accuracy chart of the dashboard."""
 from datetime import date, datetime, timedelta
 
-from src.gui.tabs.dashboard import build_accuracy_figure
+import pytest
+from sqlalchemy import create_engine
+
+from src.gui.tabs.dashboard.accuracy import build_accuracy_figure, get_daily_accuracy
+from src.gui.tabs.statistics import charts, entities
 from src.gui.tabs.statistics.figures import (
     entity_sentiment_figure,
     event_figure,
@@ -57,6 +61,29 @@ def test_remaining_distributions():
     assert list(sentiment_figure(1, 2, 3).data[0]["values"]) == [1, 2, 3]
     assert list(impact_figure(0, 0, 0).data[0].y) == [0, 0, 0]
     assert quality_figure([(19, 4)], 20).data[0].customdata[0] == "0.95 to 1.00"
+
+
+@pytest.mark.parametrize("chart", [
+    charts.get_event_distribution_chart, charts.get_quality_distribution_chart, charts.get_sentiment_distribution_chart,
+    charts.get_impact_distribution_chart, charts.get_entity_sentiment_chart, charts.get_news_volume_chart,
+])
+def test_database_errors_are_logged_and_not_shown_as_missing_data(chart, caplog):
+    without_tables = create_engine("sqlite://")
+    assert chart(without_tables).layout.annotations[0].text == charts.LOAD_FAILED
+    assert "Error" in caplog.text
+
+
+def test_failed_accuracy_query_differs_from_no_predictions():
+    assert get_daily_accuracy(create_engine("sqlite://")) is None
+
+
+def test_one_strong_article_does_not_top_the_entity_ranking():
+    def stats(avg, total):
+        return {"avg": avg, "total": total, "positive": 1, "negative": 1}
+
+    ranked = {"Single": stats(1.0, 1), "Many": stats(0.5, 90), "Bad": stats(-0.4, 60), "Worst once": stats(-1.0, 1)}
+    assert [name for name, _ in entities._rank_by_sentiment(ranked, "positive")] == ["Many", "Single"]
+    assert [name for name, _ in entities._rank_by_sentiment(ranked, "negative")][:2] == ["Bad", "Worst once"]
 
 
 def test_sentiment_is_printed_by_python_and_zero_has_no_sign():

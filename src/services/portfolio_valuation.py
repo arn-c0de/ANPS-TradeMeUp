@@ -10,11 +10,8 @@ from sqlalchemy import select
 
 from src.models.database import get_scoped_session
 from src.models.portfolio import PortfolioAsset, PortfolioCash, PortfolioTransaction
-from src.services.market_data import market_data, period_covering
+from src.services.market_data import MINOR_UNITS, market_data, period_covering
 from src.services.portfolio_ledger import Dividend, Ledger, Lot, Sale, replay
-
-# Yahoo quotes some exchanges in hundredths of the currency
-_MINOR_UNITS = {"GBp": "GBP", "GBX": "GBP", "ZAc": "ZAR", "ILA": "ILS"}
 
 FUND_TYPES = frozenset({"ETF", "MUTUALFUND"})
 MAX_HISTORY_DAYS = 5 * 365
@@ -29,8 +26,8 @@ def quote_price(quote: dict | None) -> tuple[float, str] | None:
     if not quote or not quote.get("price") or not quote.get("currency"):
         return None
     currency = quote["currency"]
-    if currency in _MINOR_UNITS:
-        return quote["price"] / 100, _MINOR_UNITS[currency]
+    if currency in MINOR_UNITS:
+        return quote["price"] / 100, MINOR_UNITS[currency]
     return quote["price"], currency
 
 
@@ -107,6 +104,11 @@ class Holding:
         return self.asset_type in FUND_TYPES
 
     @property
+    def worth(self) -> float:
+        """The value, or the cost while there is no price: better than counting it as nothing."""
+        return self.value or self.cost or 0.0
+
+    @property
     def gain(self) -> float | None:
         return None if self.value is None or self.cost is None else self.value - self.cost
 
@@ -133,6 +135,13 @@ class Portfolio:
         """Cash at today's exchange rates, at all brokers or some."""
         return sum(float(entry.amount) * (self.fx.rate(entry.currency) or 0.0)
                    for entry in self.cash if not brokers or entry.broker in brokers)
+
+    def unconverted(self) -> list[str]:
+        """Currencies without an exchange rate; totals leave out what is in them."""
+        currencies = {entry.currency for entry in self.cash if entry.amount}
+        currencies |= {h.currency for h in self.holdings if h.currency}
+        currencies |= {t.currency for t in self.transactions if t.kind != "split"}
+        return sorted(currency for currency in currencies if self.fx.rate(currency) is None)
 
     def dividend_value(self, dividend: Dividend) -> float | None:
         rate = self.fx.rate(dividend.currency, dividend.paid_on)
@@ -289,7 +298,8 @@ def value_history(
     fund_shares: dict[date, float] = defaultdict(float)
     for symbol in traded:
         closes = daily_closes(symbol, period)
-        priced = quote_price(market_data.get_live_price(symbol))
+        quote = market_data.get_live_price(symbol)
+        priced = quote_price(quote)
         quantities: dict[date, float] = defaultdict(float)
         costs: dict[date, float | None] = defaultdict(float)
         held: dict[str, float] = defaultdict(float)  # by broker
@@ -323,7 +333,7 @@ def value_history(
             missing.append(symbol)
             continue
         # The quote tells whether the closes are in hundredths of the currency
-        scale = priced[0] / market_data.get_live_price(symbol)["price"]
+        scale = priced[0] / quote["price"]
         prices = closes.reindex(closes.index.union(days)).ffill().bfill().reindex(days) * scale
         if rates is not None:
             prices = prices * rates.reindex(rates.index.union(days)).ffill().bfill().reindex(days)
@@ -335,6 +345,42 @@ def value_history(
     if world is not None and fund_shares:
         benchmark = daily(fund_shares) * world.reindex(world.index.union(days)).ffill().bfill().reindex(days)
     return pd.DataFrame({"value": value, "cost": cost, "benchmark": benchmark}, index=days), missing
+
+
+def holdings_history(
+    portfolio: Portfolio, brokers: set[str] | None = None, symbols: set[str] | None = None, days: int = 365,
+) -> tuple[pd.DataFrame, list[str]]:
+    """Daily ``value`` that today's holdings had in the past, and the symbols without prices.
+
+    Stands in for ``value_history`` while all purchases are too recent to have a past.
+    ``benchmark`` is the value of the first day, had it been in a world fund.
+    """
+    held: dict[str, float] = defaultdict(float)
+    for h in portfolio.holdings:
+        if (not brokers or h.brokers[0] in brokers) and (symbols is None or h.symbol in symbols):
+            held[h.symbol] += h.quantity
+    today = date.today()
+    index = pd.date_range(today - timedelta(days=days), today, freq="D")
+    period = period_covering(days + 7)
+    market_data.warm_up(sorted(held), period=period)
+
+    def on_days(closes: pd.Series) -> pd.Series:
+        return closes.reindex(closes.index.union(index)).ffill().bfill().reindex(index)
+
+    value, missing = pd.Series(0.0, index=index), []
+    for symbol, quantity in sorted(held.items()):
+        closes = _closes_in_base(symbol, period, portfolio.fx)
+        if closes is None:
+            missing.append(symbol)
+        else:
+            value += on_days(closes) * quantity
+    if len(missing) == len(held):
+        return pd.DataFrame(columns=["value", "benchmark"]), missing
+    world, benchmark = _closes_in_base(BENCHMARK, period, portfolio.fx), None
+    if world is not None:
+        world = on_days(world)
+        benchmark = world * (value.iloc[0] / world.iloc[0])
+    return pd.DataFrame({"value": value, "benchmark": benchmark}, index=index), missing
 
 
 def unrecorded_splits(portfolio: Portfolio) -> list[tuple[str, str, date, float]]:
@@ -369,7 +415,10 @@ def unrecorded_splits(portfolio: Portfolio) -> list[tuple[str, str, date, float]
                 foreign = portfolio.fx.rate(priced[1], t.traded_on)
                 if t.traded_on >= day or past.empty or not rate or not foreign:
                     continue
-                paid = float(t.price) * rate / foreign / (float(past.iloc[-1]) * scale)
+                # Splits that were entered already explain their part of the difference
+                known = math.prod(float(s.quantity) for s in trades
+                                  if s.kind == "split" and s.traded_on > t.traded_on)
+                paid = float(t.price) * rate / foreign / (float(past.iloc[-1]) * scale) / known
                 if abs(math.log(paid / ratio)) < abs(math.log(paid)):
                     found.append((symbol, broker, day, ratio))
                     break

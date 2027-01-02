@@ -2,30 +2,34 @@
 import logging
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session, joinedload
 
 from src.config.settings import settings
 from src.models.analysis import FactVerification, ImpactScore
 from src.models.processed_news import ProcessedNews
+from src.models.raw_news import RawNews
 from src.services.entity_queries import predictable_entity_ids
 from src.services.llm_service import is_provider_failure, llm_service, map_llm_calls
-from src.services.news_records import lock_unchanged
+from src.services.news_records import is_recent, lock_unchanged
 from src.utils.json_helpers import bounded_number, ensure_list, plain_text
 
 logger = logging.getLogger(__name__)
 
 
 def worth_verifying():
-    """SQL criterion: the article matters enough to have its facts checked.
+    """SQL criterion: the article matters enough, and is new enough, to have its facts checked.
 
     Uses the conditions that decide whether an article leads to predictions.
     All other articles cost an LLM call whose result nobody acts on.
     """
-    return ProcessedNews.news_id.in_(select(ImpactScore.news_id).where(
-        ImpactScore.impact_score >= settings.min_prediction_impact_threshold,
-        ImpactScore.entity_id.in_(predictable_entity_ids()),
-    ))
+    return and_(
+        ProcessedNews.news_id.in_(select(ImpactScore.news_id).where(
+            ImpactScore.impact_score >= settings.min_prediction_impact_threshold,
+            ImpactScore.entity_id.in_(predictable_entity_ids()),
+        )),
+        ProcessedNews.news_id.in_(select(RawNews.news_id).where(is_recent())),
+    )
 
 
 class FactVerificationAgent:

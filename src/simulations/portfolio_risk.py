@@ -12,6 +12,12 @@ from src.models.trading_simulation import TradingSimulation
 logger = logging.getLogger(__name__)
 
 
+def _position_value_usd(sim: TradingSimulation) -> float:
+    """Value of the position: from the metadata, which is most accurate, or else from its column."""
+    value = (sim.simulation_metadata or {}).get("position_info", {}).get("position_value_usd", 0.0)
+    return sim.position_value_usd if value <= 0 and sim.position_value_usd else value
+
+
 @dataclass
 class PortfolioRiskMetrics:
     """
@@ -212,15 +218,7 @@ class PortfolioRiskCalculator:
             if sim.decision not in ["buy", "sell"]:
                 continue
 
-            # Primary: Get position value from simulation_metadata (most accurate)
-            metadata = sim.simulation_metadata or {}
-            position_info = metadata.get("position_info", {})
-            position_value = position_info.get("position_value_usd", 0.0)
-
-            # Fallback: Use the model's position_value_usd field
-            if position_value <= 0 and sim.position_value_usd:
-                position_value = sim.position_value_usd
-
+            position_value = _position_value_usd(sim)
             if position_value > 0:
                 total_exposure += position_value
 
@@ -254,15 +252,7 @@ class PortfolioRiskCalculator:
             # The key is usually present but null when no sector was extracted
             sector = (metadata_by_entity[sim.entity_id] or {}).get("sector") or "Unknown"
 
-            # Primary: Get position value from simulation_metadata (most accurate)
-            metadata = sim.simulation_metadata or {}
-            position_info = metadata.get("position_info", {})
-            position_value = position_info.get("position_value_usd", 0.0)
-
-            # Fallback: Use the model's position_value_usd field
-            if position_value <= 0 and sim.position_value_usd:
-                position_value = sim.position_value_usd
-
+            position_value = _position_value_usd(sim)
             if position_value > 0:
                 sector_exposure[sector] = sector_exposure.get(sector, 0.0) + position_value
                 total_exposure += position_value

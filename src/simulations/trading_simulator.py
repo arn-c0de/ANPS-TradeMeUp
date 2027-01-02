@@ -11,22 +11,26 @@ from src.models.analysis import MarketRegime
 from src.models.database import get_scoped_session
 from src.models.entities import Entity
 from src.models.predictions import Prediction, PredictionOutcome
+from src.models.processed_news import ProcessedNews
 from src.models.trading_simulation import TradingSimulation
 from src.services.entity_queries import priced_entity_ids
-from src.services.market_data import MarketDataProvider
+from src.services.market_data import MINOR_UNITS, MarketDataProvider
+from src.services.market_regime import latest_regime
 from src.services.prediction_performance_service import PredictionPerformanceService
-from src.simulations.exit_strategy import ExitStrategyCalculator
+from src.simulations.exit_strategy import ATR_HISTORY_PERIOD, ExitStrategyCalculator
 from src.simulations.penny_stocks import (
     DEFAULT_MIN_VALID_PRICE_USD,
     DEFAULT_PENNY_THRESHOLD_USD,
     DEFAULT_ULTRA_PENNY_THRESHOLD_USD,
-    is_penny_stock,
-    is_ultra_penny_stock,
-    min_valid_price,
-    penny_config,
 )
-from src.simulations.risk_calculations import RiskCalculator, RiskInputs
-from src.utils.json_helpers import clean_numpy_types, to_python_type
+from src.simulations.risk_calculations import (
+    RiskCalculator,
+    RiskInputs,
+    configured_weights,
+    risk_position_factor,
+)
+from src.simulations.transaction_costs import TransactionCostModel
+from src.utils.json_helpers import clean_numpy_types, ensure_list, to_python_type
 from src.utils.prediction_math import (
     get_actual_direction,
     get_expected_return_pct,
@@ -36,19 +40,19 @@ from src.utils.prediction_math import (
 logger = logging.getLogger(__name__)
 
 
-# Calendar days a position is held. Horizons count trading sessions, while
-# financing and borrow costs also accrue over the weekend.
-HOLDING_DAYS = {"1d": 1, "5d": 7, "20d": 28}
+# Horizons a simulation trades on any news, and the kinds of report that also
+# justify a longer one
+ALWAYS_TRADED_HORIZONS = ("1d",)
+LONGER_HORIZON_EVENT_TYPES = ("earnings", "guidance")
 
 # Portfolio and position the simulation assumes before the risk adjustment
 ASSUMED_PORTFOLIO_USD = 5000
 BASELINE_POSITION_USD = 250
 
 
-class TradingSimulationEngine:
+class TradingSimulationEngine(TransactionCostModel):
     """Simulate trades based on predictions and risk framework."""
 
-    DEFAULT_SHARES = 100
     MIN_CONFIDENCE = 0.55
     MIN_EXPECTED_RETURN_PCT = 0.75
     MAX_RISK_SCORE = 0.65
@@ -65,13 +69,13 @@ class TradingSimulationEngine:
         from src.services.market_data import market_data as _global_market_data
         self.market_data_provider = market_data_provider or _global_market_data
         self.performance_service = performance_service or PredictionPerformanceService()
-        self.risk_calculator = risk_calculator or RiskCalculator()
         self._market_cache: dict[str, dict] = {}
         self._market_cache_ttl = timedelta(minutes=10)
 
         # Load simulation parameters from config
         self.config = self._load_config(config_path)
         self._update_thresholds_from_config()
+        self.risk_calculator = risk_calculator or RiskCalculator(weights=configured_weights(self.config))
 
         # Initialize exit strategy calculator
         self.exit_calculator = ExitStrategyCalculator(config=self.config)
@@ -135,6 +139,16 @@ class TradingSimulationEngine:
 
     def _update_thresholds_from_config(self):
         """Update decision thresholds from loaded config."""
+        # Costs depend on the size of the position: the minimum commission is
+        # 40 bps of 250 USD and 2 bps of 5,000 USD. Both values should match
+        # the capital entered on the Simulations tab, which only the browser knows.
+        constraints = self.config.get("position_constraints", {})
+        self.portfolio_usd = constraints.get("assumed_portfolio_usd", ASSUMED_PORTFOLIO_USD)
+        self.baseline_position_usd = constraints.get(
+            "baseline_position_usd",
+            self.portfolio_usd * BASELINE_POSITION_USD / ASSUMED_PORTFOLIO_USD,
+        )
+
         thresholds = self.config.get("decision_thresholds", {})
         self.MIN_CONFIDENCE = thresholds.get("min_confidence", self.MIN_CONFIDENCE)
         self.MIN_EXPECTED_RETURN_PCT = thresholds.get("min_expected_return_pct", self.MIN_EXPECTED_RETURN_PCT)
@@ -150,10 +164,7 @@ class TradingSimulationEngine:
         return get_predicted_direction(prediction)
 
     def _get_latest_regime(self, db: Session) -> MarketRegime | None:
-        # Order by timestamp, the regime's own effective time and the indexed
-        # column. created_at is the insert time; ordering by it could pick a
-        # different regime than the rest of the pipeline sees.
-        return db.scalar(select(MarketRegime).order_by(MarketRegime.timestamp.desc()).limit(1))
+        return latest_regime(db)
 
     def _regime_liquidity_stress(self, regime: MarketRegime | None) -> float:
         if not regime or not isinstance(regime.regime, dict):
@@ -164,369 +175,6 @@ class TradingSimulationEngine:
         if liquidity == "abundant":
             return 0.2
         return 0.5
-
-    def _is_penny_stock(self, price: float) -> bool:
-        """Check if a stock qualifies as a penny stock based on configuration."""
-        return is_penny_stock(self.config, price)
-
-    def _is_ultra_penny_stock(self, price: float) -> bool:
-        """Check if a stock qualifies as an ultra-penny stock (< $0.001)."""
-        return is_ultra_penny_stock(self.config, price)
-
-    def _calculate_dynamic_shares(self, price: float, base_shares: int | None = None) -> int:
-        """
-        Calculate appropriate number of shares based on price to achieve realistic position sizes.
-
-        For ultra-penny stocks (< $0.001), use much higher share counts to ensure
-        minimum position value is reasonable.
-
-        Args:
-            price: Current price per share
-            base_shares: Base number of shares (default: DEFAULT_SHARES)
-
-        Returns:
-            Adjusted number of shares
-        """
-        if base_shares is None:
-            base_shares = self.DEFAULT_SHARES
-
-        if price <= 0:
-            return base_shares
-
-        penny_cfg = penny_config(self.config)
-
-        # Ultra-penny stocks: scale up shares to achieve minimum position value
-        if self._is_ultra_penny_stock(price):
-            targets = penny_cfg.get("position_value_targets", {}).get("ultra_penny", {})
-            target_position_value = targets.get("min_position_value_usd", 10.0)
-
-            # Calculate shares needed to reach target position value
-            shares_needed = int(target_position_value / price)
-
-            # Cap at reasonable maximum (e.g., 10 million shares)
-            max_shares = 10_000_000
-            shares = min(shares_needed, max_shares)
-
-            logger.info(f"Ultra-penny stock (${price:.6f}): using {shares:,} shares (target: ${shares * price:.2f} position)")
-            return shares
-
-        # Regular penny stocks: use moderate increase
-        elif self._is_penny_stock(price):
-            # For prices $0.001-$1.00, use modest multiplier
-            multiplier = penny_cfg.get("penny_share_multiplier", 10)
-            shares = base_shares * multiplier
-
-            logger.info(f"Penny stock (${price:.4f}): using {shares:,} shares")
-            return shares
-
-        # Normal stocks: use base shares
-        return base_shares
-
-    def _estimate_penny_stock_costs(
-        self,
-        price: float,
-        shares: int,
-        cost_method: str,
-        predicted_direction: str,
-        horizon: str,
-    ) -> tuple[float, dict]:
-        """
-        Estimate costs for penny stocks using alternative methods.
-
-        Args:
-            price: Current price per share
-            shares: Number of shares to trade
-            cost_method: Cost calculation method (per_share_only, flat_dollar, capped_bps)
-            predicted_direction: Trade direction (for overnight/borrow costs)
-            horizon: Prediction horizon (for time-based costs)
-
-        Returns:
-            Tuple of (total_bps, breakdown_dict with 'cost_method' field)
-        """
-        penny_cfg = penny_config(self.config)
-        methods_config = penny_cfg.get("methods", {})
-
-        position_value = price * shares
-        if position_value <= 0:
-            return 0.0, {"cost_method": "skipped_zero_value"}
-
-        breakdown = {"cost_method": cost_method}
-
-        if cost_method == "per_share_only":
-            # Only use per-share commission, skip spread/slippage/etc
-            method_config = methods_config.get("per_share_only", {})
-            commission_per_share = method_config.get("commission_per_share", 0.005)
-            min_commission = method_config.get("min_commission", 1.0)
-
-            # For ultra-penny stocks with very high share counts, use only minimum commission
-            # to avoid absurd costs (e.g., 100k shares * $0.005 = $500 is unrealistic)
-            if shares > 10000:  # Ultra-high share count
-                total_commission = min_commission
-                logger.info(f"Ultra-high share count ({shares:,}) - using min commission only: ${min_commission}")
-            else:
-                total_commission = max(commission_per_share * shares, min_commission)
-
-            commission_bps = (total_commission / position_value) * 10000
-
-            # Add overnight and borrow costs (still relevant for penny stocks)
-            overnight_bps = self._calculate_overnight_costs(predicted_direction, horizon)
-            borrow_bps = self._calculate_borrow_costs(predicted_direction, horizon)
-
-            total_bps = commission_bps + overnight_bps + borrow_bps
-
-            breakdown.update({
-                "commission_bps": round(commission_bps, 3),
-                "spread_bps": 0.0,
-                "slippage_bps": 0.0,
-                "market_impact_bps": 0.0,
-                "overnight_cost_bps": round(overnight_bps, 3),
-                "borrow_cost_bps": round(borrow_bps, 3),
-                "regulatory_bps": 0.0,
-                "total_bps": round(total_bps, 3),
-            })
-
-        elif cost_method == "flat_dollar":
-            # Use a flat dollar amount
-            method_config = methods_config.get("flat_dollar", {})
-            total_cost_usd = method_config.get("total_cost_usd", 5.0)
-
-            total_bps = (total_cost_usd / position_value) * 10000
-
-            breakdown.update({
-                "commission_bps": 0.0,
-                "spread_bps": 0.0,
-                "slippage_bps": 0.0,
-                "market_impact_bps": 0.0,
-                "overnight_cost_bps": 0.0,
-                "borrow_cost_bps": 0.0,
-                "regulatory_bps": 0.0,
-                "flat_cost_usd": total_cost_usd,
-                "total_bps": round(total_bps, 3),
-            })
-
-        elif cost_method == "capped_bps":
-            # Calculate normal BPS but cap at maximum
-            method_config = methods_config.get("capped_bps", {})
-            max_bps = method_config.get("max_bps", 1000)
-
-            # Use standard calculation but will be capped
-            cost_params = self.config.get("cost_parameters", {})
-            commission_config = cost_params.get("commission", {})
-            commission_per_share = commission_config.get("per_share", 0.005)
-            min_commission = commission_config.get("min_commission", 1.0)
-
-            total_commission = max(commission_per_share * shares, min_commission)
-            commission_bps = min((total_commission / position_value) * 10000, max_bps / 2)
-
-            # Simplified other costs for penny stocks
-            spread_bps = min(20.0, max_bps / 10)
-            slippage_bps = min(15.0, max_bps / 10)
-            overnight_bps = self._calculate_overnight_costs(predicted_direction, horizon)
-            borrow_bps = self._calculate_borrow_costs(predicted_direction, horizon)
-
-            total_bps = min(
-                commission_bps + spread_bps + slippage_bps + overnight_bps + borrow_bps,
-                max_bps
-            )
-
-            breakdown.update({
-                "commission_bps": round(commission_bps, 3),
-                "spread_bps": round(spread_bps, 3),
-                "slippage_bps": round(slippage_bps, 3),
-                "market_impact_bps": 0.0,
-                "overnight_cost_bps": round(overnight_bps, 3),
-                "borrow_cost_bps": round(borrow_bps, 3),
-                "regulatory_bps": 0.0,
-                "max_bps_cap": max_bps,
-                "total_bps": round(total_bps, 3),
-            })
-        else:
-            # Fallback to per_share_only
-            return self._estimate_penny_stock_costs(
-                price, shares, "per_share_only", predicted_direction, horizon
-            )
-
-        # penny_stock_handling.max_cost_bps_cap is the config's declared ceiling
-        # ("prevent unrealistic BPS calculations"), but only the capped_bps method
-        # bounded its own total. per_share_only did not, so a $0.0001 share price
-        # produced ~1,000,000 bps from the minimum commission alone. Apply the
-        # ceiling to every method.
-        max_cost_bps = penny_cfg.get("max_cost_bps_cap")
-        if max_cost_bps is not None and total_bps > max_cost_bps:
-            logger.warning(
-                "Penny stock cost %.1f bps exceeds max_cost_bps_cap %s - capping",
-                total_bps,
-                max_cost_bps,
-            )
-            breakdown["uncapped_total_bps"] = round(total_bps, 3)
-            breakdown["max_cost_bps_cap"] = max_cost_bps
-            total_bps = float(max_cost_bps)
-            breakdown["total_bps"] = total_bps
-
-        return total_bps, breakdown
-
-    def _estimate_costs_bps(
-        self,
-        price: float,
-        volatility_regime: str,
-        predicted_direction: str,
-        horizon: str,
-        shares: int = DEFAULT_SHARES,
-        daily_volume: float | None = None,
-    ) -> tuple[float, dict]:
-        """
-        Estimate comprehensive transaction costs in basis points.
-
-        Args:
-            price: Current price per share
-            volatility_regime: Market volatility regime (low/medium/high/stressed)
-            predicted_direction: Trade direction (up/down/flat) - affects overnight & borrow costs
-            horizon: Prediction horizon (1d/5d/20d) - affects time-based costs
-            shares: Number of shares to trade
-            daily_volume: Average daily trading volume (for liquidity analysis)
-
-        Returns:
-            Tuple of (total_bps, breakdown_dict)
-        """
-        if price <= 0:
-            return 0.0, {}
-
-        # FIRST: Check for extremely small prices that are too cheap even for
-        # penny stock handling - these are considered invalid/unreliable.
-        # Same threshold the penny-stock classifiers use, so a price can never
-        # be "too cheap to cost" and "a penny stock" at the same time.
-        floor_price = min_valid_price(self.config)
-        if price < floor_price:
-            logger.warning(f"Price ${price:.6f} below min_valid_price_usd ${floor_price} - skipping cost estimation")
-            return 0.0, {}
-
-        # SECOND: Check if this is a penny stock (price between min_valid and threshold)
-        # and use alternative cost calculation
-        if self._is_penny_stock(price):
-            cost_method = penny_config(self.config).get("cost_method", "per_share_only")
-            logger.info(f"Penny stock detected (price: ${price:.4f}) - using '{cost_method}' cost method")
-            return self._estimate_penny_stock_costs(
-                price, shares, cost_method, predicted_direction, horizon
-            )
-
-        cost_params = self.config.get("cost_parameters", {})
-
-        # 1. Commission costs
-        commission_config = cost_params.get("commission", {})
-        commission_per_share = commission_config.get("per_share", 0.005)
-        min_commission = commission_config.get("min_commission", 1.0)
-        commission = max(commission_per_share * shares, min_commission)
-        commission_bps = (commission / (price * shares)) * 10000
-
-        # 2. Spread costs (volatility-dependent)
-        vol_key = (volatility_regime or "medium").lower()
-        spread_config = cost_params.get("spread_bps", {})
-        spread_bps = spread_config.get(f"{vol_key}_volatility", spread_config.get("medium_volatility", 8.0))
-
-        # 3. Slippage costs
-        slippage_config = cost_params.get("slippage_bps", {})
-        slippage_bps = slippage_config.get("high_volatility", 9.0) if vol_key == "high" or vol_key == "stressed" else slippage_config.get("normal", 5.0)
-
-        # 4. Market impact (volume-aware if daily_volume provided)
-        impact_bps = self._calculate_market_impact(price, shares, daily_volume, vol_key)
-
-        # 5. Overnight financing costs (time-based, direction-dependent)
-        overnight_bps = self._calculate_overnight_costs(predicted_direction, horizon)
-
-        # 6. Short borrow costs (only for short positions)
-        borrow_bps = self._calculate_borrow_costs(predicted_direction, horizon)
-
-        # 7. Regulatory fees (SEC + FINRA)
-        regulatory_config = cost_params.get("regulatory_fees", {})
-        sec_fee_bps = regulatory_config.get("sec_fee_bps", 0.278)
-        finra_fee_bps = regulatory_config.get("finra_taf_bps", 0.013)
-        regulatory_bps = sec_fee_bps + finra_fee_bps
-
-        # Total costs
-        total_bps = (
-            commission_bps +
-            spread_bps +
-            slippage_bps +
-            impact_bps +
-            overnight_bps +
-            borrow_bps +
-            regulatory_bps
-        )
-
-        breakdown = {
-            "commission_bps": round(commission_bps, 3),
-            "spread_bps": round(spread_bps, 3),
-            "slippage_bps": round(slippage_bps, 3),
-            "market_impact_bps": round(impact_bps, 3),
-            "overnight_cost_bps": round(overnight_bps, 3),
-            "borrow_cost_bps": round(borrow_bps, 3),
-            "regulatory_bps": round(regulatory_bps, 3),
-            "total_bps": round(total_bps, 3),
-        }
-        return total_bps, breakdown
-
-    def _calculate_market_impact(
-        self,
-        price: float,
-        shares: int,
-        daily_volume: float | None,
-        vol_regime: str
-    ) -> float:
-        """Calculate dynamic market impact based on order size vs daily volume."""
-        impact_config = self.config.get("cost_parameters", {}).get("market_impact_bps", {})
-
-        if daily_volume and daily_volume > 0:
-            # Volume-aware calculation
-            participation_pct = (shares / daily_volume) * 100
-            volume_threshold = impact_config.get("volume_threshold_pct", 1.0)
-
-            if participation_pct <= volume_threshold:
-                return impact_config.get("small_order", 6.0)
-            elif participation_pct <= volume_threshold * 3:
-                return impact_config.get("medium_order", 12.0)
-            else:
-                # Large order - exponential penalty
-                base_impact = impact_config.get("large_order", 25.0)
-                # Add penalty for stressed vol
-                stress_multiplier = 1.5 if vol_regime == "stressed" else 1.0
-                return base_impact * stress_multiplier
-        else:
-            # Fallback to simple share-based calculation
-            return impact_config.get("small_order", 6.0) if shares <= 100 else impact_config.get("medium_order", 12.0)
-
-    def _calculate_overnight_costs(self, predicted_direction: str, horizon: str) -> float:
-        """Calculate overnight financing fees based on holding period."""
-        financing_config = self.config.get("cost_parameters", {}).get("overnight_financing", {})
-
-        # Convert horizon to days
-        horizon_days = HOLDING_DAYS.get(horizon, HOLDING_DAYS["5d"])
-
-        # Direction determines if long or short position
-        if predicted_direction == "down":
-            # Short position - higher overnight costs
-            cost_per_day = financing_config.get("short_position_bps_per_day", 1.4)
-        else:
-            # Long position (up or flat)
-            cost_per_day = financing_config.get("long_position_bps_per_day", 1.1)
-
-        return cost_per_day * horizon_days
-
-    def _calculate_borrow_costs(self, predicted_direction: str, horizon: str) -> float:
-        """Calculate short-selling borrow costs (only applies to short positions)."""
-        if predicted_direction != "down":
-            return 0.0  # No borrow costs for long positions
-
-        borrow_config = self.config.get("cost_parameters", {}).get("short_borrow_costs", {})
-
-        # Assume "easy to borrow" for most liquid stocks
-        # In production, this should be determined by stock-specific data
-        annual_pct = borrow_config.get("easy_to_borrow_annual_pct", 0.5)
-
-        # Convert to bps for the holding period
-        horizon_days = HOLDING_DAYS.get(horizon, HOLDING_DAYS["5d"])
-        borrow_bps = (annual_pct / 100) * (horizon_days / 365) * 10000
-
-        return borrow_bps
 
     def _get_market_snapshot(self, ticker: str) -> dict | None:
         now = datetime.now(UTC)
@@ -540,6 +188,16 @@ class TradingSimulationEngine:
 
         self._market_cache[ticker] = {"timestamp": now, "data": data}
         return data
+
+    def _price_in_usd(self, snapshot: dict | None) -> float | None:
+        """Price of a quote in USD, in which the costs and limits are; None without an exchange rate."""
+        price, currency = (snapshot or {}).get("price") or 0.0, (snapshot or {}).get("currency") or "USD"
+        if currency in MINOR_UNITS:
+            price, currency = price / 100, MINOR_UNITS[currency]
+        if currency == "USD":
+            return price
+        rate = (self._get_market_snapshot(f"{currency}USD=X") or {}).get("price")
+        return price * rate if rate else None
 
     def _calculate_decision(
         self,
@@ -613,6 +271,24 @@ class TradingSimulationEngine:
 
         return "hold", constraint_info
 
+    def _horizon_is_traded(self, db: Session, prediction: Prediction) -> bool:
+        """Whether a call over this horizon is acted on, or only observed.
+
+        News predicts returns for a session or two. Beyond that the evidence
+        is limited to reports that prices keep drifting after, such as earnings.
+        """
+        thresholds = self.config.get("decision_thresholds", {})
+        if prediction.horizon in thresholds.get("always_traded_horizons", ALWAYS_TRADED_HORIZONS):
+            return True
+        news_ids = ensure_list(getattr(prediction, "related_news_ids", None), [])
+        if not news_ids:
+            return False
+        event_types = db.scalars(
+            select(ProcessedNews.event_type).where(ProcessedNews.news_id.in_(news_ids))
+        ).all()
+        drifting = thresholds.get("longer_horizon_event_types", LONGER_HORIZON_EVENT_TYPES)
+        return any(event_type in drifting for event_type in event_types)
+
     def _resolve_actual_return(
         self,
         db: Session,
@@ -633,7 +309,7 @@ class TradingSimulationEngine:
         ).limit(1))
         if outcome and outcome.horizon_return is not None:
             return {
-                "actual_direction": get_actual_direction(outcome.horizon_return),
+                "actual_direction": get_actual_direction(outcome.horizon_return, prediction),
                 "horizon_ended": True,
             }, outcome.horizon_return
 
@@ -721,14 +397,8 @@ class TradingSimulationEngine:
         if actual_return_pct is not None:
             divergence_pct = expected_return_pct - actual_return_pct
 
-        # A finished trade is history. Simulating it again would replace its
-        # decision and exit levels with ones based on today's price and regime.
         if existing and existing.decision and performance and performance.get("horizon_ended"):
-            existing.actual_return_pct = to_python_type(actual_return_pct)
-            existing.divergence_pct = to_python_type(existing.expected_return_pct - actual_return_pct
-                                                     if existing.expected_return_pct is not None
-                                                     else divergence_pct)
-            return existing
+            return self._finish_simulation(existing, actual_return_pct, divergence_pct)
 
         # Convert numpy types to Python native types for PostgreSQL compatibility
         actual_return_pct = to_python_type(actual_return_pct)
@@ -759,15 +429,21 @@ class TradingSimulationEngine:
             market_snapshot.get("average_volume") or market_snapshot.get("volume")
         ) if market_snapshot else None
 
+        # Share counts, costs and limits are in USD; taken as dollars, 3,000 yen a share
+        # made the commission vanish and every stock look liquid. Without an exchange
+        # rate the price counts as it is, and the volume in USD is unknown.
+        converted = self._price_in_usd(market_snapshot)
+        price_usd = price if converted is None else converted
+
         # Calculate dynamic share count based on price (higher shares for ultra-pennies)
-        shares = self._calculate_dynamic_shares(price)
-        if price > 0 and not self._is_penny_stock(price):
+        shares = self._calculate_dynamic_shares(price_usd)
+        if price_usd > 0 and not self._is_penny_stock(price_usd):
             # Costs belong to the position that is taken. A fixed share count
             # spread the minimum commission over 50,000 USD at 500 USD a share.
-            shares = BASELINE_POSITION_USD / price
+            shares = self.baseline_position_usd / price_usd
 
         total_cost_bps, cost_breakdown = self._estimate_costs_bps(
-            price=price,
+            price=price_usd,
             volatility_regime=volatility_regime,
             predicted_direction=predicted_direction,
             horizon=prediction.horizon,
@@ -786,15 +462,12 @@ class TradingSimulationEngine:
         expected_return_bps = abs(expected_return_pct) * 100.0
         cost_ratio = total_cost_bps / expected_return_bps if expected_return_bps > 0 else 1.0
 
-        # Calculate risk-adjusted position size
-        # Start with a FIXED DOLLAR AMOUNT baseline (not fixed shares!)
-        baseline_position_size_pct = (BASELINE_POSITION_USD / ASSUMED_PORTFOLIO_USD) * 100
-
         # Calculate daily volume and initial metrics for risk calculation
-        daily_volume_usd = (daily_volume * price) if daily_volume and price > 0 else 0
+        daily_volume_usd = daily_volume * converted if daily_volume and converted else 0
 
-        # First, calculate risk WITHOUT position adjustment
-        risk_inputs = RiskInputs(
+        # Risk of the unreduced position: a FIXED DOLLAR AMOUNT baseline (not fixed shares!)
+        baseline_position_size_pct = (self.baseline_position_usd / self.portfolio_usd) * 100
+        risk_result = self.risk_calculator.calculate(RiskInputs(
             model_uncertainty=1.0 - min(max(confidence, 0.0), 1.0),
             # Known only afterwards. Feeding it in let the outcome decide
             # position size, exit levels and the trade itself.
@@ -807,25 +480,9 @@ class TradingSimulationEngine:
             correlation_breakdown=None,
             position_size_pct=baseline_position_size_pct,
             daily_volume_usd=daily_volume_usd,
-        )
-        risk_result = self.risk_calculator.calculate(risk_inputs)
-
-        # Now adjust position size based on risk score (INVERSE relationship)
-        # Higher risk = smaller position
-        # risk_result is a Dict with keys: risk_score, components, weights
-        risk_score = risk_result["risk_score"]
-        max_position_pct = self.config.get("position_constraints", {}).get("max_position_size_pct", 10.0)
-
-        # Risk-adjusted position sizing: reduce position as risk increases
-        # Formula: baseline * (1 - risk_score) with floor at 20% of baseline
-        risk_adjustment_factor = max(0.2, 1.0 - risk_score)
-        position_size_pct = baseline_position_size_pct * risk_adjustment_factor
-
-        # Cap at max_position_pct
-        position_size_pct = min(position_size_pct, max_position_pct)
-
-        # Calculate actual position value based on adjusted size
-        position_value = (ASSUMED_PORTFOLIO_USD * position_size_pct) / 100
+        ))
+        position_size_pct = self._risk_adjusted_size_pct(baseline_position_size_pct, risk_result["risk_score"])
+        position_value = (self.portfolio_usd * position_size_pct) / 100
 
         # Convert numeric values to Python native types for PostgreSQL
         risk_score = to_python_type(risk_result["risk_score"])
@@ -847,6 +504,10 @@ class TradingSimulationEngine:
             position_constraints=position_constraints,
         )
 
+        if decision != "hold" and not self._horizon_is_traded(db, prediction):
+            decision = "hold"
+            constraint_info["blocked_by"].append(f"horizon ({prediction.horizon} without a report)")
+
         # Calculate exit strategy (stop loss and take profit)
         exit_strategy = self.exit_calculator.calculate_exit_levels(
             entry_price=price,
@@ -856,7 +517,8 @@ class TradingSimulationEngine:
             confidence=confidence,
             horizon=prediction.horizon,
             market_data_provider=self.market_data_provider,
-            ticker=entity.entity_id
+            ticker=entity.entity_id,
+            price_usd=price_usd,
         )
 
         simulation_payload = {
@@ -865,6 +527,8 @@ class TradingSimulationEngine:
             "strategy_result": performance.get("strategy_result") if performance else None,
             "market_snapshot": {
                 "price": price,
+                "price_usd": price_usd if converted is not None else None,
+                "currency": market_snapshot.get("currency") if market_snapshot else None,
                 "change_percent": market_snapshot.get("change_percent") if market_snapshot else None,
                 "timestamp": market_snapshot.get("timestamp").isoformat() if market_snapshot else None,
                 "volume": daily_volume,
@@ -875,7 +539,8 @@ class TradingSimulationEngine:
                 "shares_base": self.DEFAULT_SHARES,
                 "position_value_usd": position_value,
                 "position_size_pct": position_size_pct,
-                "assumed_portfolio_value": ASSUMED_PORTFOLIO_USD,
+                "baseline_position_size_pct": baseline_position_size_pct,
+                "assumed_portfolio_value": self.portfolio_usd,
             },
             "constraints": constraint_info,
             "cost_details": {
@@ -883,77 +548,86 @@ class TradingSimulationEngine:
                 "cost_ratio": cost_ratio,
                 "expected_return_bps": expected_return_bps,
             },
-            "penny_stock_info": {
-                "is_penny_stock": self._is_penny_stock(price),
-                "is_ultra_penny_stock": self._is_ultra_penny_stock(price),
-                "price": price,
-                "cost_method": cost_breakdown.get("cost_method", "standard"),
-                "shares_used": shares,
-                "shares_multiplier": shares / self.DEFAULT_SHARES if self.DEFAULT_SHARES > 0 else 1.0,
-            },
+            "penny_stock_info": self._penny_stock_info(price_usd, shares, cost_breakdown),
             "exit_strategy": exit_strategy.get("exit_strategy_metadata", {})
         }
 
+        return self._store(db, prediction, existing, {
+            "decision": decision,
+            "expected_return_pct": expected_return_pct,
+            "actual_return_pct": actual_return_pct,
+            "divergence_pct": divergence_pct,
+            "risk_score": risk_score,
+            "confidence": confidence,
+            "calibrated_confidence": to_python_type(prediction.calibrated_confidence),
+            "transaction_cost_bps": total_cost_bps,
+            "overnight_cost_bps": to_python_type(cost_breakdown.get("overnight_cost_bps")),
+            "borrow_cost_bps": to_python_type(cost_breakdown.get("borrow_cost_bps")),
+            "position_size_pct": position_size_pct,
+            "position_value_usd": position_value,
+            "cost_breakdown": clean_numpy_types(cost_breakdown),
+            "risk_breakdown": clean_numpy_types(risk_result["components"]),
+            **self._exit_columns(exit_strategy),
+            "simulation_metadata": clean_numpy_types(simulation_payload),
+            "created_at": datetime.now(UTC),
+        })
+
+    @staticmethod
+    def _finish_simulation(existing: TradingSimulation, actual_return_pct, divergence_pct) -> TradingSimulation:
+        """Add the result to a finished trade and change nothing else.
+
+        It is history: simulating it again would replace its decision and exit
+        levels with ones based on today's price and regime.
+        """
+        existing.actual_return_pct = to_python_type(actual_return_pct)
+        existing.divergence_pct = to_python_type(existing.expected_return_pct - actual_return_pct
+                                                 if existing.expected_return_pct is not None
+                                                 else divergence_pct)
+        return existing
+
+    def _risk_adjusted_size_pct(self, baseline_pct: float, risk_score: float) -> float:
+        """Position size in percent of the portfolio: the higher the risk, the smaller."""
+        max_position_pct = self.config.get("position_constraints", {}).get("max_position_size_pct", 10.0)
+        return min(baseline_pct * risk_position_factor(risk_score), max_position_pct)
+
+    def _penny_stock_info(self, price: float, shares: float, cost_breakdown: dict) -> dict:
+        return {
+            "is_penny_stock": self._is_penny_stock(price),
+            "is_ultra_penny_stock": self._is_ultra_penny_stock(price),
+            "price": price,
+            "cost_method": cost_breakdown.get("cost_method", "standard"),
+            "shares_used": shares,
+            "shares_multiplier": shares / self.DEFAULT_SHARES if self.DEFAULT_SHARES > 0 else 1.0,
+        }
+
+    @staticmethod
+    def _store(db: Session, prediction: Prediction, existing: TradingSimulation | None,
+               values: dict) -> TradingSimulation:
+        """Write the values to the existing simulation, or to a new one."""
         if existing:
-            existing.decision = decision
-            existing.expected_return_pct = expected_return_pct
-            existing.actual_return_pct = actual_return_pct
-            existing.divergence_pct = divergence_pct
-            existing.risk_score = risk_score
-            existing.confidence = confidence
-            existing.calibrated_confidence = to_python_type(prediction.calibrated_confidence)
-            existing.transaction_cost_bps = total_cost_bps
-            existing.overnight_cost_bps = to_python_type(cost_breakdown.get("overnight_cost_bps"))
-            existing.borrow_cost_bps = to_python_type(cost_breakdown.get("borrow_cost_bps"))
-            existing.position_size_pct = position_size_pct
-            existing.position_value_usd = position_value
-            existing.cost_breakdown = clean_numpy_types(cost_breakdown)
-            existing.risk_breakdown = clean_numpy_types(risk_result["components"])
-            # Exit strategy fields
-            existing.stop_loss_price = to_python_type(exit_strategy.get("stop_loss_price"))
-            existing.stop_loss_pct = to_python_type(exit_strategy.get("stop_loss_pct"))
-            existing.stop_loss_type = exit_strategy.get("method")
-            existing.trailing_stop_price = to_python_type(exit_strategy.get("trailing_stop_price"))
-            existing.take_profit_price = to_python_type(exit_strategy.get("take_profit_price"))
-            existing.take_profit_pct = to_python_type(exit_strategy.get("take_profit_pct"))
-            existing.risk_reward_ratio = to_python_type(exit_strategy.get("risk_reward_ratio"))
-            existing.exit_strategy = clean_numpy_types(exit_strategy)
-            existing.simulation_metadata = clean_numpy_types(simulation_payload)
-            existing.created_at = datetime.now(UTC)
+            for name, value in values.items():
+                setattr(existing, name, value)
             return existing
 
         simulation = TradingSimulation(
             prediction_id=prediction.prediction_id,
             entity_id=prediction.entity_id,
             horizon=prediction.horizon,
-            decision=decision,
-            expected_return_pct=expected_return_pct,
-            actual_return_pct=actual_return_pct,
-            divergence_pct=divergence_pct,
-            risk_score=risk_score,
-            confidence=confidence,
-            calibrated_confidence=to_python_type(prediction.calibrated_confidence),
-            transaction_cost_bps=total_cost_bps,
-            overnight_cost_bps=to_python_type(cost_breakdown.get("overnight_cost_bps")),
-            borrow_cost_bps=to_python_type(cost_breakdown.get("borrow_cost_bps")),
-            position_size_pct=position_size_pct,
-            position_value_usd=position_value,
-            cost_breakdown=clean_numpy_types(cost_breakdown),
-            risk_breakdown=clean_numpy_types(risk_result["components"]),
-            # Exit strategy fields
-            stop_loss_price=to_python_type(exit_strategy.get("stop_loss_price")),
-            stop_loss_pct=to_python_type(exit_strategy.get("stop_loss_pct")),
-            stop_loss_type=exit_strategy.get("method"),
-            trailing_stop_price=to_python_type(exit_strategy.get("trailing_stop_price")),
-            take_profit_price=to_python_type(exit_strategy.get("take_profit_price")),
-            take_profit_pct=to_python_type(exit_strategy.get("take_profit_pct")),
-            risk_reward_ratio=to_python_type(exit_strategy.get("risk_reward_ratio")),
-            exit_strategy=clean_numpy_types(exit_strategy),
-            simulation_metadata=clean_numpy_types(simulation_payload),
-            created_at=datetime.now(UTC),
+            **values,
         )
         db.add(simulation)
         return simulation
+
+    @staticmethod
+    def _exit_columns(exit_strategy: dict) -> dict:
+        """Columns of the simulation that hold the stop loss and take profit."""
+        numbers = ("stop_loss_price", "stop_loss_pct", "trailing_stop_price", "take_profit_price",
+                   "take_profit_pct", "risk_reward_ratio")
+        return {
+            **{name: to_python_type(exit_strategy.get(name)) for name in numbers},
+            "stop_loss_type": exit_strategy.get("method"),
+            "exit_strategy": clean_numpy_types(exit_strategy),
+        }
 
     @staticmethod
     def _empty_stats() -> dict:
@@ -974,6 +648,9 @@ class TradingSimulationEngine:
             TradingSimulation.prediction_id.in_([p.prediction_id for p in predictions])
         ))}
 
+        # Otherwise every entity waits for its own download of quote and daily bars
+        self.market_data_provider.warm_up(entities, period=ATR_HISTORY_PERIOD)
+
         for prediction in predictions:
             try:
                 entity = entities.get(prediction.entity_id)
@@ -987,7 +664,9 @@ class TradingSimulationEngine:
                     continue
 
                 existing = simulations.get(prediction.prediction_id)
-                simulation = self.simulate_prediction(db, prediction, entity, existing=existing)
+                # Otherwise one row that the database refuses fails the whole batch
+                with db.begin_nested():
+                    simulation = self.simulate_prediction(db, prediction, entity, existing=existing)
                 if not simulation:
                     logger.debug("Simulation skipped for prediction %s", prediction.prediction_id)
                     stats["skipped"] += 1
@@ -1012,14 +691,26 @@ class TradingSimulationEngine:
         ).limit(1))
 
     def process_batch(self, limit: int = 50, lookback_days: int = 7) -> dict:
-        """Simulate trades for recent predictions."""
-        cutoff = datetime.now(UTC) - timedelta(days=lookback_days)
+        """Simulate trades for recent predictions, and update those of the newest ones.
+
+        Up to half of the batch goes to predictions without a simulation, for example
+        because prices were unavailable. Newest first, they would never get a turn
+        again. They are picked at random, so those without any price block no others.
+        """
+        recent = select(Prediction).where(
+            Prediction.created_at >= datetime.now(UTC) - timedelta(days=lookback_days),
+            Prediction.entity_id.in_(priced_entity_ids()),
+        )
+        simulated = select(TradingSimulation.simulation_id).where(
+            TradingSimulation.prediction_id == Prediction.prediction_id
+        ).exists()
 
         with get_scoped_session() as db:
-            predictions = db.scalars(select(Prediction).where(
-                Prediction.created_at >= cutoff,
-                Prediction.entity_id.in_(priced_entity_ids()),
-            ).order_by(Prediction.created_at.desc()).limit(limit)).all()
+            predictions = list(db.scalars(recent.where(~simulated).order_by(func.random()).limit(limit // 2)))
+            predictions += db.scalars(
+                recent.where(Prediction.prediction_id.not_in([p.prediction_id for p in predictions]))
+                .order_by(Prediction.created_at.desc()).limit(limit - len(predictions))
+            )
 
             if not predictions:
                 return self._empty_stats()

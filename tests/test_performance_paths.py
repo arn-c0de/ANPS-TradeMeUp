@@ -1,5 +1,7 @@
 """Behaviour of the code paths that were rewritten for speed."""
+import json
 import logging
+import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -9,7 +11,7 @@ from types import SimpleNamespace
 
 import pandas as pd
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import create_engine, delete, select
 
 from src.agents import correlation_analysis_agent as correlation_module
 from src.agents.correlation_analysis_agent import CorrelationAnalysisAgent
@@ -48,6 +50,16 @@ def test_log_tail_hides_oversized_lines_and_retains_neighboring_records(tmp_path
     assert tail_lines(path, 3) == ["before", "[Log line exceeds the display limit]", "after"]
 
 
+def test_log_tail_drops_the_partial_line_at_its_read_limit(tmp_path, monkeypatch):
+    from src.utils import file_tail
+
+    path = tmp_path / "long.log"
+    path.write_text("before\n" + "x" * 250_000 + "secret-fragment\nafter\n", encoding="utf-8")
+    monkeypatch.setattr(file_tail, "_MAX_TAIL_BYTES", 13)
+
+    assert tail_lines(path, 10) == ["[Earlier log content exceeds the display limit]", "after"]
+
+
 def test_every_live_callback_listens_to_its_tab_tick():
     from src.gui.app import app
     from src.gui.utils.ticks import LIVE_TABS
@@ -59,7 +71,9 @@ def test_every_live_callback_listens_to_its_tab_tick():
     for tab in LIVE_TABS:
         assert any(source == f"tick-{tab}" for _, source in inputs), tab
     on_global_interval = {out for out, source in inputs if source == "interval-component"}
-    assert len(on_global_interval) == 2  # navbar clock and the ticks themselves
+    # Only the ticks themselves and the top bar, which is visible in every tab
+    top_bar = {out for out in on_global_interval if "live-status." in out or "continuous-status." in out}
+    assert len(top_bar) == 2 and len(on_global_interval) == 3
 
 
 @pytest.mark.requires_database
@@ -354,7 +368,7 @@ def test_prediction_coverage_and_direction_summary():
             db.add(row)
             return row
 
-        scored = add("1d", [wanted], {"up": 0.5, "down": 0.5})            # a tie counts as up
+        scored = add("1d", [wanted], {"up": 0.5, "down": 0.5})            # a tie is no direction
         add("5d", [other, wanted], {"up": 0.1, "down": 0.6, "flat": 0.3})
         add("20d", [other], {"up": None, "flat": 1.0})
         add("20d", [other], '{"down": 1.0}')                              # SQLite-era string
@@ -371,9 +385,9 @@ def test_prediction_coverage_and_direction_summary():
         assert agent._existing_horizons_by_news(db, []) == {}
 
         after = get_statistics(db)
-        assert after["bullish_predictions"] - before["bullish_predictions"] == 1
+        assert after["bullish_predictions"] - before["bullish_predictions"] == 0
         assert after["bearish_predictions"] - before["bearish_predictions"] == 2
-        assert after["neutral_predictions"] - before["neutral_predictions"] == 1
+        assert after["neutral_predictions"] - before["neutral_predictions"] == 2
 
         rows = predictions_with_outcomes(db, Prediction.model_version == run)
         assert [(row.prediction_id, row.actual_return) for row in rows] == [(scored.prediction_id, 2.0)]
@@ -390,6 +404,114 @@ def test_large_tables_are_only_built_while_their_tab_is_open():
     for hidden in ("dashboard", None):
         with pytest.raises(dash.exceptions.PreventUpdate):
             require_active_tab(hidden, "predictions")
+
+
+def test_opening_a_tab_asks_the_server_only_for_that_tab():
+    """Callbacks on ``tabs.active_tab`` ran for every tab and delayed the opened one."""
+    from src.gui.app import app
+
+    app._setup_server()
+    listeners = [
+        callback["output"] for callback in app._callback_list
+        if not callback["clientside_function"]
+        and {"id": "tabs", "property": "active_tab"} in callback["inputs"]
+    ]
+    assert listeners == []
+
+
+def test_page_load_starts_only_what_the_dashboard_shows():
+    from src.gui.app import app
+
+    app._setup_server()
+    hidden = ("chart-", "layout-", "overlay-", "quick-", "settings-", "btn-run-single", "toggle-fullscreen")
+    started = [
+        callback["output"] for callback in app._callback_list
+        if not callback["clientside_function"] and not callback["prevent_initial_call"]
+        and callback["output"].lstrip(".").startswith(hidden)
+    ]
+    assert started == []
+
+
+def test_placeholder_charts_keep_the_page_small():
+    from src.gui.utils.plot_theme import loading_figure
+
+    figure = loading_figure()
+    assert len(json.dumps(figure)) < 1000
+    assert figure["layout"]["annotations"][0]["text"] == "Loading..."
+    assert figure["layout"]["paper_bgcolor"] == "rgba(0,0,0,0)"
+    assert not figure["layout"]["xaxis"]["visible"]
+
+
+def test_preloading_runs_once_and_hides_private_errors(caplog):
+    from flask import Flask
+
+    from src.gui.utils.page_load import cache_versioned_assets, preload_on_page_load
+
+    server, started = Flask(__name__), threading.Event()
+    calls = []
+
+    def load():
+        calls.append(1)
+        started.set()
+        raise ValueError("7 shares of ACME")
+
+    server.add_url_rule("/_dash-layout", "layout", lambda: "{}")
+    server.add_url_rule("/assets/<name>", "assets", lambda name: name)
+    preload_on_page_load(server, load)
+    cache_versioned_assets(server)
+    client = server.test_client()
+    client.get("/assets/a.js")
+    assert not calls
+    for _ in range(3):
+        assert client.get("/_dash-layout").status_code == 200
+    assert started.wait(5)
+    for thread in threading.enumerate():
+        if thread.name == "preload":
+            thread.join(5)
+    assert len(calls) == 1
+    assert "ACME" not in caplog.text
+
+    assert "immutable" in client.get("/assets/a.js?m=1").headers["Cache-Control"]
+    assert "immutable" not in client.get("/assets/a.js").headers.get("Cache-Control", "")
+    assert "immutable" not in client.get("/assets/missing/a.js?m=1").headers.get("Cache-Control", "")
+
+
+def test_outdated_market_data_is_shown_while_it_is_renewed(monkeypatch):
+    from src.services.market_data import serve_stale
+
+    downloads, release = [], threading.Event()
+    release.set()
+
+    def download(kind, result):
+        def fetch(*_):
+            release.wait(5)
+            downloads.append(kind)
+            return result()
+        return fetch
+
+    provider = _provider(
+        monkeypatch,
+        fetch_history=download("history", lambda: pd.DataFrame({"Close": [float(len(downloads))]})),
+        fetch_quote=download("quote", lambda: {"price": float(len(downloads)), "timestamp": datetime.now()}),
+    )
+    assert provider.get_live_price("ACME")["price"] == 1.0
+    assert provider.get_historical_data("ACME")["Close"].tolist() == [2.0]
+    provider.cache_timeout = 0
+    monkeypatch.setattr(MARKET_DATA_MODULE, "HISTORICAL_CACHE_TTL", 0)
+
+    release.clear()  # Yahoo does not answer
+    with serve_stale():
+        for _ in range(3):
+            assert provider.get_multiple_quotes(["ACME"])["ACME"]["price"] == 1.0
+            assert provider.get_historical_data("ACME")["Close"].tolist() == [2.0]
+    release.set()
+    provider._renewals.shutdown(wait=True)
+    assert sorted(downloads) == ["history", "history", "quote", "quote"]  # one renewal each
+
+    # Everyone else waits for current data
+    before = len(downloads)
+    provider.get_live_price("ACME")
+    assert len(downloads) == before + 1
 
 
 def test_unchanged_table_is_not_sent_again():
@@ -446,3 +568,82 @@ def test_live_callback_keeps_arguments_and_skips_unchanged_content():
     with pytest.raises(dash.exceptions.PreventUpdate):
         registered["func"]("a", 1, digest)
     assert registered["func"]("a", 2, digest)[1] == 2
+
+
+class _MemoryCache:
+    """Stands in for Redis: values pass through JSON, as they do there."""
+
+    enabled = True
+
+    def __init__(self):
+        self.values = {}
+
+    def get(self, key):
+        return json.loads(self.values[key]) if key in self.values else None
+
+    def set(self, key, value, ttl):
+        self.values[key] = json.dumps(value, default=str)
+
+
+def test_concurrent_callers_of_a_cached_query_share_one_run(monkeypatch):
+    cache_module = import_module("src.utils.cache")
+    monkeypatch.setattr(cache_module, "db_cache", _MemoryCache())
+    runs = []
+
+    @cache_module.cached_query(key_prefix="test:shared")
+    def slow(window):
+        runs.append(window)
+        time.sleep(0.05)
+        return {"window": window}
+
+    with ThreadPoolExecutor(6) as pool:
+        results = list(pool.map(slow, ["30d"] * 3 + ["7d"] * 3))
+    assert sorted(runs) == ["30d", "7d"]
+    assert results == [{"window": "30d"}] * 3 + [{"window": "7d"}] * 3
+    assert cache_module._flights == {}
+
+
+def test_dashboard_views_read_cached_values(monkeypatch):
+    accuracy = import_module("src.gui.tabs.dashboard.accuracy")
+    performers = import_module("src.gui.tabs.dashboard.performers")
+    monkeypatch.setattr(import_module("src.utils.cache"), "db_cache", cache := _MemoryCache())
+    now = datetime.now(UTC)
+    rows = [{
+        "entity_id": "ACME", "entity_name": "Acme", "prediction_id": str(uuid.uuid4()), "decision": "sell",
+        "expected_return_pct": -4.0, "risk_score": None, "horizon": "5d",
+        "predicted_at": (now - timedelta(days=1)).isoformat(), "actual_return": -1.5,
+        "evaluated_at": (now - timedelta(hours=2)).isoformat(),
+    }]
+    cache.set("dashboard:top_performers:_top_performer_rows:'24h':10", rows, 30)
+    cache.set("dashboard:daily_accuracy:_daily_accuracy:30", [["2026-12-31", 3, 4]], 60)
+
+    # Without tables: a query would fail
+    engine = create_engine("sqlite://")
+    shown = str(performers.get_top_performers(engine, "24h", 10))
+    assert "-4.00%" in shown and "-1.50%" in shown and "SELL" in shown
+    assert "Error" not in shown
+    assert accuracy.get_daily_accuracy(engine, 30) == [(datetime(2026, 12, 31).date(), 3, 4)]
+
+
+def test_moving_date_ranges_share_a_cache_key_within_a_minute():
+    window = import_module("src.gui.tabs.statistics.sentiment")._cache_window
+    start = datetime(2026, 12, 1, 8, 30, 12, 5, tzinfo=UTC)
+    end = datetime(2026, 12, 2, 8, 30, 12, 5, tzinfo=UTC)
+    later = timedelta(seconds=30)
+    assert window(start, end) == window(start + later, end + later)
+    # Never narrower than asked for
+    assert window(start, end) == ("2026-12-01T08:30:00+00:00", "2026-12-02T08:31:00+00:00")
+    assert window(None, None) == (None, None)
+
+
+def test_failed_queries_are_not_kept(monkeypatch):
+    cache_module = import_module("src.utils.cache")
+    monkeypatch.setattr(cache_module, "db_cache", cache := _MemoryCache())
+    replies = [[], [{"value": "ACME"}], [{"value": "other"}]]
+
+    @cache_module.cached_query(key_prefix="test:options", skip_empty=True)
+    def options():
+        return replies.pop(0)
+
+    assert [options(), options(), options()] == [[], [{"value": "ACME"}], [{"value": "ACME"}]]
+    assert len(cache.values) == 1

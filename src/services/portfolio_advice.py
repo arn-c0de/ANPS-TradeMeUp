@@ -8,21 +8,35 @@ the achieved hit rate next to them.
 import math
 from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass
-from datetime import timedelta
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+from functools import lru_cache
+from types import SimpleNamespace
 
 from sqlalchemy import Integer, cast, func, select
 from sqlalchemy.orm import Session
 
 from src.agents.meta_strategy_agent import ENSEMBLE_MODEL_VERSION
-from src.models.database import utc_now
-from src.models.entities import Entity
+from src.models.database import get_scoped_session, utc_now
+from src.models.entities import Entity, NewsEntityMapping
 from src.models.predictions import Prediction, PredictionOutcome
+from src.models.processed_news import ProcessedNews, sentiment_overall_sql
 from src.models.raw_news import RawNews
 from src.services.entity_queries import predictable_entity_ids
 from src.services.horizon_outcomes import HORIZON_SESSIONS
 from src.services.market_data import market_data
-from src.services.portfolio_valuation import FUND_TYPES, Holding, quote_price, sector_of
+from src.services.outcome_queries import followed_position
+from src.services.portfolio_paste import plain_name
+from src.services.portfolio_valuation import (
+    FUND_TYPES,
+    CurrencyConverter,
+    Holding,
+    Portfolio,
+    combine_brokers,
+    load_portfolio,
+    quote_price,
+    sector_of,
+)
 from src.utils.json_helpers import ensure_dict, ensure_list
 from src.utils.prediction_math import get_expected_return_pct, get_return_sigma_pct
 
@@ -38,11 +52,14 @@ REDUCE_SHARE = 0.25  # part of a position to sell on a negative signal
 
 MIN_IDEA_PREDICTIONS = 2  # one article is not enough for a new position
 MAX_IDEAS = 8
-MIN_MARKET_CAP = 300e6  # smaller companies move too wildly on thin trading
+MIN_MARKET_CAP = 300e6  # in the base currency; smaller companies move too wildly on thin trading
 MIN_ORDER = 50.0  # below this, fees eat the gain
+MAX_FEE_SHARE = 0.01  # of an order, for buying and selling it again
 DEFAULT_SIGMA_PCT = 8.0  # usual move of a stock over 20 sessions
 
 HIT_RATE_DAYS = 90
+ACTIVITY_DAYS = 7
+MIN_WEEKLY_SECURITIES = 5  # fewer in a week and the signals can never be evaluated
 MIN_SCORED = 100  # fewer ended predictions say nothing about the hit rate
 
 # Yahoo's sectors with a fund that covers each
@@ -64,13 +81,31 @@ class Signal:
     sigma_pct: float  # over 20 sessions
     predictions: int
     latest_news_id: str | None
+    news_ids: tuple[str, ...] = ()  # all articles behind the predictions, newest prediction first
 
 
 @dataclass(frozen=True)
 class Limits:
-    """Largest shares of the portfolio, as fractions. Funds are exempt."""
+    """Largest shares of the portfolio, as fractions. Funds are exempt.
+
+    ``risk`` is what a position may lose in a usual month. It keeps securities with
+    wild prices smaller than ``position`` alone would.
+    """
     position: float = 0.10
     sector: float = 0.30
+    risk: float = 0.01
+
+
+@dataclass(frozen=True)
+class OrderRules:
+    """What the user's broker allows and charges."""
+    fee: float = 0.0  # per order
+    whole_shares: bool = False
+
+    @property
+    def smallest(self) -> float:
+        """Smallest order worth its fees."""
+        return max(MIN_ORDER, 2 * self.fee / MAX_FEE_SHARE)
 
 
 @dataclass(frozen=True)
@@ -81,6 +116,7 @@ class Candidate:
     is_fund: bool
     signal: Signal
     value: float = 0.0  # already held
+    price: float | None = None  # of one share, in the base currency
 
 
 @dataclass(frozen=True)
@@ -91,6 +127,65 @@ class Advice:
     action: str
     weight: float
     amount: float = 0.0
+
+
+@dataclass(frozen=True)
+class Plan:
+    """Everything the suggestions consist of."""
+    portfolio: Portfolio
+    holdings: list[Holding]  # one per security, linked to its news
+    signals: dict[str, Signal]
+    ideas: list[Candidate]
+    advice: list[Advice]
+    orders: dict[str, float]  # amounts for the ideas
+    budget: float
+    cash: float
+    hit_count: int
+    hit_rate: float | None
+    capital: float  # holdings and money, what the limits are measured against
+    limits: Limits
+    rules: OrderRules
+    paused: bool = False  # no purchases while the emergency mode is on
+
+    @property
+    def failing(self) -> bool:
+        return signals_fail(self.hit_count, self.hit_rate)
+
+    @property
+    def spent(self) -> float:
+        return sum(self.orders.values()) + sum(a.amount for a in self.advice if a.action == "buy")
+
+    @property
+    def fees(self) -> float:
+        """Fees of the purchases, which the budget pays as well."""
+        return self.rules.fee * (len(self.orders) + sum(a.action == "buy" for a in self.advice))
+
+    def obstacle(self, idea: Candidate) -> str:
+        """Why no amount is suggested for an idea."""
+        if self.failing:
+            return "the predictions were recently no better than a coin toss"
+        if self.paused:
+            return "purchases are paused by the emergency mode"
+        if self.budget <= 0:
+            return "there is no money to invest"
+        if self.budget < self.rules.smallest + self.rules.fee:
+            return "your money is less than the smallest sensible order"
+        sectors = defaultdict(float, sector_values(self.holdings, estimate=True))
+        for other in self.ideas:
+            sectors[other.sector] += self.orders.get(other.symbol, 0.0)
+        for item in self.advice:
+            if item.action == "buy":
+                sectors[item.holding.sector] += item.amount
+        if not idea.is_fund and self.limits.sector * self.capital - sectors[idea.sector] < self.rules.smallest:
+            return f"your limit for the sector {idea.sector} is reached"
+        most = room(idea, self.capital, sectors, self.limits)
+        if most < self.rules.smallest:
+            return "your limits per stock allow less than the smallest sensible order"
+        if self.rules.whole_shares and not idea.price:
+            return "its price in your currency is unknown"
+        if _tradable(min(most, self.budget - self.rules.fee), idea.price, self.rules) < self.rules.smallest:
+            return "one share costs more than your money or limits allow"
+        return "the money went to stronger signals"
 
 
 def combine_predictions(rows: Iterable, now) -> dict[str, Signal]:
@@ -114,9 +209,10 @@ def combine_predictions(rows: Iterable, now) -> dict[str, Signal]:
             expected += weight * get_expected_return_pct(row)
             variance += weight * sigma ** 2
         news = ensure_list(items[0].related_news_ids, [])
+        all_news = dict.fromkeys(str(i) for row in items for i in ensure_list(row.related_news_ids, []))
         signals[entity_id] = Signal(
             entity_id, items[0].entity_name, score / total, expected / total,
-            math.sqrt(variance / total), len(items), str(news[0]) if news else None,
+            math.sqrt(variance / total), len(items), str(news[0]) if news else None, tuple(all_news),
         )
     return signals
 
@@ -143,6 +239,61 @@ def load_signals(db: Session) -> dict[str, Signal]:
     return combine_predictions(rows, now)
 
 
+def first_prediction_time() -> datetime | None:
+    """When the oldest stored prediction that gives a signal was made."""
+    with get_scoped_session() as db:
+        return db.scalar(select(func.min(Prediction.created_at)).where(
+            Prediction.horizon.in_(SIGNAL_HORIZONS), Prediction.model_version != ENSEMBLE_MODEL_VERSION,
+            Prediction.entity_id.in_(predictable_entity_ids())))
+
+
+def load_past_predictions(since: datetime) -> list[SimpleNamespace]:
+    """Predictions since a date, newest first, to rebuild past signals with :func:`combine_predictions`."""
+    with get_scoped_session() as db:
+        rows = db.execute(
+            select(
+                Prediction.entity_id, Entity.entity_name, Prediction.horizon, Prediction.created_at,
+                Prediction.direction_probabilities, Prediction.expected_return, Prediction.confidence,
+            )
+            .join(Entity, Entity.entity_id == Prediction.entity_id)
+            .where(Prediction.created_at >= since, Prediction.horizon.in_(SIGNAL_HORIZONS),
+                   Prediction.model_version != ENSEMBLE_MODEL_VERSION,
+                   Prediction.entity_id.in_(predictable_entity_ids()))
+            .order_by(Prediction.created_at.desc())
+        ).mappings().all()
+    # Without the calibrated confidence: it may have been added with later knowledge
+    return [SimpleNamespace(**row, calibrated_confidence=None, related_news_ids=None) for row in rows]
+
+
+# Words that news usually leave out of a company name
+_OPTIONAL_WORDS = frozenset({"technologies", "technology", "international"})
+
+
+@lru_cache(maxsize=4096)
+def _news_name(name: str) -> str:
+    plain = plain_name(name)
+    return " ".join(word for word in plain.split() if word not in _OPTIONAL_WORDS) or plain
+
+
+def link_news(holdings: list[Holding], signals: dict[str, Signal]) -> list[Holding]:
+    """Holdings with the entity whose news apply, found by company name if necessary.
+
+    News know companies by their US ticker: SAP for SAP.DE. A ticker the user entered
+    stays. The symbol without its exchange is no help, as DTE is not Deutsche Telekom.
+    """
+    by_name: dict[str, list[str]] = defaultdict(list)
+    for signal in signals.values():
+        by_name[_news_name(signal.name)].append(signal.entity_id)
+    linked = []
+    for holding in holdings:
+        matches = by_name.get(_news_name(holding.name), [])
+        if (holding.prediction_ticker == holding.symbol and holding.symbol not in signals
+                and not holding.is_fund and len(matches) == 1):
+            holding = replace(holding, prediction_ticker=matches[0])
+        linked.append(holding)
+    return linked
+
+
 def load_headlines(db: Session, signals: Iterable[Signal]) -> dict[str, tuple[str, str]]:
     """Title and URL of the latest article behind each signal, by entity."""
     wanted = {s.entity_id: s.latest_news_id for s in signals if s.latest_news_id}
@@ -157,8 +308,33 @@ def load_headlines(db: Session, signals: Iterable[Signal]) -> dict[str, tuple[st
     return {entity: articles[news] for entity, news in wanted.items() if news in articles}
 
 
+def load_evidence(db: Session, signals: Iterable[Signal]) -> dict[str, list[dict]]:
+    """Articles behind each signal by entity, newest first. ``sentiment`` is the one towards the entity."""
+    wanted = {s.entity_id: s.news_ids for s in signals if s.news_ids}
+    ids = {news_id for news_ids in wanted.values() for news_id in news_ids}
+    if not ids:
+        return {}
+    articles = {str(row.news_id): dict(row._mapping) for row in db.execute(
+        select(RawNews.news_id, RawNews.title, RawNews.url, RawNews.source, RawNews.published_at,
+               sentiment_overall_sql().label("sentiment"))
+        .outerjoin(ProcessedNews, ProcessedNews.news_id == RawNews.news_id).where(RawNews.news_id.in_(ids)))}
+    moods = {(entity, str(news_id)): mood for entity, news_id, mood in db.execute(
+        select(NewsEntityMapping.entity_id, NewsEntityMapping.news_id, func.avg(NewsEntityMapping.sentiment))
+        .where(NewsEntityMapping.news_id.in_(ids), NewsEntityMapping.entity_id.in_(wanted),
+               NewsEntityMapping.sentiment.is_not(None))
+        .group_by(NewsEntityMapping.entity_id, NewsEntityMapping.news_id))}
+    return {entity: sorted(
+        ({**articles[i], "sentiment": moods.get((entity, i), articles[i]["sentiment"])}
+         for i in news_ids if i in articles),
+        key=lambda article: article["published_at"], reverse=True) for entity, news_ids in wanted.items()}
+
+
 def load_hit_rate(db: Session) -> tuple[int, float | None]:
-    """Number of recently ended predictions, and the share with the right direction."""
+    """Number of recently ended predictions of a rise or fall, and the share that was right.
+
+    "Flat" is right in about a third of the cases by chance, and gives no signal.
+    Counted as well, it pulled good signals below the 50% of a coin toss.
+    """
     count, rate = db.execute(
         select(func.count(), func.avg(cast(PredictionOutcome.horizon_correct, Integer)))
         .join(Prediction, Prediction.prediction_id == PredictionOutcome.prediction_id)
@@ -167,9 +343,22 @@ def load_hit_rate(db: Session) -> tuple[int, float | None]:
             PredictionOutcome.horizon_resolved_at >= utc_now() - timedelta(days=HIT_RATE_DAYS),
             Prediction.horizon.in_(SIGNAL_HORIZONS),
             Prediction.model_version != ENSEMBLE_MODEL_VERSION,
+            followed_position().is_not(None),
         )
     ).one()
     return count, None if rate is None else float(rate)
+
+
+def load_activity(db: Session) -> tuple[int, datetime | None]:
+    """Securities with new predictions in the last days, and the time of the latest prediction."""
+    usable = (Prediction.horizon.in_(SIGNAL_HORIZONS), Prediction.model_version != ENSEMBLE_MODEL_VERSION,
+              Prediction.entity_id.in_(predictable_entity_ids()))
+    since = utc_now() - timedelta(days=ACTIVITY_DAYS)
+    return db.execute(select(
+        select(func.count(Prediction.entity_id.distinct())).where(*usable, Prediction.created_at >= since)
+        .scalar_subquery(),
+        select(func.max(Prediction.created_at)).where(*usable).scalar_subquery(),
+    )).one()
 
 
 def signals_fail(count: int, rate: float | None) -> bool:
@@ -177,12 +366,12 @@ def signals_fail(count: int, rate: float | None) -> bool:
     return count >= MIN_SCORED and rate is not None and rate <= 0.5
 
 
-def sector_values(holdings: Iterable[Holding]) -> dict[str, float]:
-    """Value per sector, largest first; holdings without a price are left out."""
+def sector_values(holdings: Iterable[Holding], estimate: bool = False) -> dict[str, float]:
+    """Value per sector, largest first; holdings without a price are left out or estimated by their cost."""
     values: dict[str, float] = defaultdict(float)
     for holding in holdings:
-        if holding.value:
-            values[holding.sector] += holding.value
+        if value := holding.worth if estimate else holding.value:
+            values[holding.sector] += value
     return dict(sorted(values.items(), key=lambda item: -item[1]))
 
 
@@ -192,60 +381,94 @@ def effective_positions(holdings: Iterable[Holding]) -> float:
     return sum(values) ** 2 / sum(value ** 2 for value in values) if values else 0.0
 
 
+def room(candidate: Candidate, total: float, sectors: dict[str, float], limits: Limits) -> float:
+    """Most that can be added to a position within all limits."""
+    if candidate.is_fund:
+        return math.inf
+    largest = min(limits.position, limits.risk / (max(candidate.signal.sigma_pct, 1.0) / 100)) * total
+    return min(largest - candidate.value, limits.sector * total - sectors.get(candidate.sector, 0.0))
+
+
 def allocate(
     budget: float, candidates: Iterable[Candidate], total: float,
-    sectors: dict[str, float], limits: Limits,
+    sectors: dict[str, float], limits: Limits, rules: OrderRules = OrderRules(),
 ) -> dict[str, float]:
     """Split ``budget`` over the candidates without exceeding the limits.
 
     Strong signals, calm prices and sectors with little weight get more. ``total``
     is the portfolio including the budget. Money that fits nowhere is left over.
+    The budget pays the fees as well; the amounts are without them.
     """
-    if budget < MIN_ORDER or total <= 0:
+    smallest, fee = rules.smallest, rules.fee
+    if budget < smallest + fee or total <= 0:
         return {}
     sectors = dict(sectors)
-
-    def room(candidate: Candidate) -> float:
-        if candidate.is_fund:
-            return math.inf
-        return min(limits.position * total - candidate.value,
-                   limits.sector * total - sectors.get(candidate.sector, 0.0))
 
     def priority(candidate: Candidate) -> float:
         filled = 0.0 if candidate.is_fund else sectors.get(candidate.sector, 0.0) / (limits.sector * total)
         return candidate.signal.score / max(candidate.signal.sigma_pct, 1.0) * (1 - 0.5 * min(filled, 1.0))
 
+    def possible(candidate: Candidate) -> bool:
+        most = min(room(candidate, total, sectors, limits), budget - fee)
+        return most >= smallest and _tradable(most, candidate.price, rules) >= smallest
+
     ranked = sorted(
-        ((priority(c), c) for c in candidates if room(c) >= MIN_ORDER), key=lambda item: -item[0],
-    )[:int(budget // MIN_ORDER)]
+        ((priority(c), c) for c in candidates if possible(c)), key=lambda item: -item[0],
+    )[:int(budget // (smallest + fee))]
     orders, left = {}, budget
     remaining = sum(weight for weight, _ in ranked)
     for weight, candidate in ranked:
         # Whatever a limit keeps from one candidate goes to those after it
-        amount = min(max(left * weight / remaining, MIN_ORDER), left, room(candidate))
+        amount = min(max(left * weight / remaining - fee, smallest), left - fee,
+                     room(candidate, total, sectors, limits))
+        amount = _tradable(amount, candidate.price, rules)
         remaining -= weight
-        if amount < MIN_ORDER:
+        if amount < smallest:
             continue
         orders[candidate.symbol] = amount
         sectors[candidate.sector] = sectors.get(candidate.sector, 0.0) + amount
-        left -= amount
+        left -= amount + fee
     return orders
+
+
+def _tradable(amount: float, price: float | None, rules: OrderRules) -> float:
+    """The part of an amount that buys whole shares, if only those can be bought."""
+    if not rules.whole_shares:
+        return amount
+    return math.floor(amount / price + 1e-9) * price if price else 0.0
+
+
+def _sellable(amount: float, holding: Holding, rules: OrderRules) -> float:
+    """Amount of a sale: worth its fee, or all there is, and in whole shares if only those can be sold."""
+    smallest = min(rules.smallest, holding.value)
+    amount = max(amount, smallest)
+    if not rules.whole_shares:
+        return amount
+    price = holding.value / holding.quantity
+    shares = max(round(amount / price), math.ceil(smallest / price - 1e-9))
+    return min(shares, holding.quantity) * price
 
 
 def advise(
     holdings: list[Holding], signals: dict[str, Signal], ideas: list[Candidate],
-    budget: float, limits: Limits,
+    budget: float, limits: Limits, rules: OrderRules = OrderRules(), capital: float | None = None,
+    trust_signals: bool = True,
 ) -> tuple[list[Advice], dict[str, float]]:
-    """Advice per holding (one per security), and the amounts for the new ideas."""
+    """Advice per holding (one per security), and the amounts for the new ideas.
+
+    The limits are shares of ``capital``, by default the holdings and the budget.
+    Without ``trust_signals``, bad news are no reason to sell.
+    """
     value = sum(holding.value or 0.0 for holding in holdings)
-    total = value + budget
-    sectors = sector_values(holdings)
+    total = sum(holding.worth for holding in holdings) + budget if capital is None else capital
+    sectors = sector_values(holdings, estimate=True)
     buys = [
-        Candidate(h.symbol, h.sector, h.is_fund, signals[h.prediction_ticker], h.value)
+        Candidate(h.symbol, h.sector, h.is_fund, signals[h.prediction_ticker], h.value,
+                  h.value / h.quantity)
         for h in holdings
         if h.value and h.prediction_ticker in signals and signals[h.prediction_ticker].score >= BUY_SCORE
     ]
-    orders = allocate(budget, [*buys, *ideas], total, sectors, limits)
+    orders = allocate(budget, [*buys, *ideas], total, sectors, limits, rules)
 
     advice = []
     for holding in holdings:
@@ -254,12 +477,13 @@ def advise(
             advice.append(Advice(holding, signal, "unknown", 0.0))
             continue
         weight = holding.value / value
-        # Measured like the room for purchases, which counts the money to invest
+        # Measured like the room for purchases, which counts the money as well
         excess = 0.0 if holding.is_fund else max(holding.value - limits.position * total, 0.0)
-        if signal and signal.score <= REDUCE_SCORE:
-            item = Advice(holding, signal, "reduce", weight, max(excess, REDUCE_SHARE * holding.value))
-        elif excess:
-            item = Advice(holding, signal, "overweight", weight, excess)
+        if trust_signals and signal and signal.score <= REDUCE_SCORE:
+            amount = _sellable(max(excess, REDUCE_SHARE * holding.value), holding, rules)
+            item = Advice(holding, signal, "reduce", weight, amount)
+        elif excess >= rules.smallest:  # nobody pays a fee to trim a few euros
+            item = Advice(holding, signal, "overweight", weight, _sellable(excess, holding, rules))
         elif holding.symbol in orders:
             item = Advice(holding, signal, "buy", weight, orders[holding.symbol])
         else:
@@ -278,16 +502,44 @@ def idea_signals(signals: dict[str, Signal], holdings: Iterable[Holding]) -> lis
     )
 
 
-def find_ideas(signals: dict[str, Signal], holdings: Iterable[Holding]) -> list[Candidate]:
-    """New positions worth considering; looks up sector and size of each."""
+def find_ideas(
+    signals: dict[str, Signal], holdings: Iterable[Holding], fx: CurrencyConverter,
+) -> list[Candidate]:
+    """New positions worth considering; looks up sector, size and price of each."""
     ranked = idea_signals(signals, holdings)[:3 * MAX_IDEAS]
     quotes = market_data.get_multiple_quotes([signal.entity_id for signal in ranked])
     ideas = []
     for signal in ranked:
         quote = quotes.get(signal.entity_id)
-        if quote_price(quote) is None or 0 < (quote.get("market_cap") or 0) < MIN_MARKET_CAP:
+        priced = quote_price(quote)
+        if priced is None:
+            continue
+        # Yahoo states the size in the currency of the listing
+        if 0 < (quote.get("market_cap") or 0) * (fx.rate(priced[1]) or 1.0) < MIN_MARKET_CAP:
             continue
         kind = quote.get("asset_type")
-        ideas.append(Candidate(signal.entity_id, sector_of(kind, quote.get("sector")),
-                               kind in FUND_TYPES, signal))
-    return ideas[:MAX_IDEAS]
+        ideas.append((Candidate(signal.entity_id, sector_of(kind, quote.get("sector")),
+                                kind in FUND_TYPES, signal), *priced))
+    return [replace(idea, price=price * rate if (rate := fx.rate(currency)) else None)
+            for idea, price, currency in ideas[:MAX_IDEAS]]
+
+
+def make_plan(base: str, budget: float | None, limits: Limits, rules: OrderRules,
+              paused: bool = False) -> Plan:
+    """Suggestions for the stored portfolio. Without a budget, the cash is invested."""
+    portfolio = load_portfolio(base)
+    cash = portfolio.cash_value()
+    budget = max(cash if budget is None else budget, 0.0)
+    with get_scoped_session() as db:
+        signals = load_signals(db)
+        hit_count, hit_rate = load_hit_rate(db)
+    holdings = link_news(combine_brokers(portfolio.holdings), signals)
+    ideas = find_ideas(signals, holdings, portfolio.fx)
+    # Cash that is not to be invested is still part of what the user owns
+    capital = sum(holding.worth for holding in holdings) + max(budget, cash)
+    failing = signals_fail(hit_count, hit_rate)
+    if paused or failing:
+        budget = 0.0
+    advice, orders = advise(holdings, signals, ideas, budget, limits, rules, capital, not failing)
+    return Plan(portfolio, holdings, signals, ideas, advice, orders, budget, cash, hit_count, hit_rate,
+                capital, limits, rules, paused)

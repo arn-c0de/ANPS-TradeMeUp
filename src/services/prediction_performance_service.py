@@ -3,9 +3,11 @@ Prediction Performance Service
 Tracks and validates predictions against actual market data
 """
 import logging
+import math
 import uuid
 from datetime import UTC, datetime
 
+import pandas as pd
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -51,6 +53,21 @@ def _convert_to_python_type(value):
         return float(value)
     except (ValueError, TypeError):
         return value
+
+
+def previous_close(bars: pd.DataFrame) -> float | None:
+    """Last known close before the newest bar, which may still be open and without a close."""
+    closes = bars['Close'].iloc[:-1].dropna()
+    return float(closes.iloc[-1]) if len(closes) else None
+
+
+def range_since(bars: pd.DataFrame, current_price: float) -> tuple[float, float]:
+    """Lowest and highest price since the close of the first bar, which is the entry.
+
+    The high and low of that bar itself came before its close.
+    """
+    later, known = bars.iloc[1:], [bars['Close'].iloc[0], current_price]
+    return (float(min([*known, *later['Low'].dropna()])), float(max([*known, *later['High'].dropna()])))
 
 
 class PredictionPerformanceService:
@@ -131,6 +148,13 @@ class PredictionPerformanceService:
                 logger.warning(f"❌ No historical data available for {ticker} (period={period}) - Check ticker validity or market data source")
                 return None
 
+            yesterday_price = previous_close(hist_data)
+            # A session without a close gave a NaN return, stored as a wrong prediction
+            hist_data = hist_data.dropna(subset=['Close'])
+            if hist_data.empty:
+                logger.warning("No closing prices for %s", ticker)
+                return None
+
             logger.debug(f"Got {len(hist_data)} historical data points for {ticker}")
 
             # Find price at or near prediction time. Both sides are compared as
@@ -165,15 +189,14 @@ class PredictionPerformanceService:
             total_return = ((current_price - prediction_price) / prediction_price) * 100
 
             # Get 24h performance
-            yesterday_price = hist_data.iloc[-2]['Close'] if len(hist_data) >= 2 else None
             if yesterday_price and yesterday_price > 0:
                 return_24h = ((current_price - yesterday_price) / yesterday_price) * 100
             else:
-                return_24h = 0.0
+                return_24h = None  # a single session has no day before
 
             # Determine if prediction was correct
             predicted_direction = get_predicted_direction(prediction, default='unknown')
-            actual_direction = get_actual_direction(total_return)
+            actual_direction = get_actual_direction(total_return, prediction)
 
             # Same rule as the final score at the end of the horizon. Comparing
             # the directions instead marked an "up" call with +0.5% as wrong
@@ -191,10 +214,12 @@ class PredictionPerformanceService:
                 )
 
             since_prediction = hist_data.iloc[closest_idx:]
+            low, high = range_since(since_prediction, current_price)
 
             return {
                 'ticker': ticker,
                 'current_price': current_price,
+                'currency': current_data.get('currency'),
                 'prediction_price': prediction_price,
                 'prediction_date': prediction_actual_date,
                 'total_return_pct': total_return,
@@ -208,8 +233,8 @@ class PredictionPerformanceService:
                 'days_since_prediction': days_since_prediction,
                 'timestamp': datetime.now(UTC),
                 # Additional data
-                'high_since_prediction': since_prediction['High'].max(),
-                'low_since_prediction': since_prediction['Low'].min(),
+                'high_since_prediction': high,
+                'low_since_prediction': low,
                 'volatility': since_prediction['Close'].pct_change().std() * 100,
             }
 
@@ -234,12 +259,15 @@ class PredictionPerformanceService:
             Dict mapping prediction_id to performance data
         """
         results = {}
+        # One query for all entities, not one per prediction
+        entities = {
+            entity.entity_id: entity for entity in db_session.scalars(
+                select(Entity).where(Entity.entity_id.in_({pred.entity_id for pred in predictions}))
+            )
+        } if predictions else {}
 
         for pred in predictions:
-            # Get entity
-            entity = db_session.scalar(select(Entity).where(
-                Entity.entity_id == pred.entity_id
-            ).limit(1))
+            entity = entities.get(pred.entity_id)
 
             if not entity:
                 continue
@@ -346,17 +374,16 @@ class PredictionPerformanceService:
         """
         try:
             # Convert all values from NumPy/pandas types to Python native types
-            actual_return_value = _convert_to_python_type(performance_data.get('total_return_pct', 0))
+            actual_return_value = _convert_to_python_type(performance_data.get('total_return_pct'))
+            # Saved as zero or NaN, an unknown return counts as a result and spoils the averages
+            if actual_return_value is None or not math.isfinite(actual_return_value):
+                logger.warning("Unknown return of prediction %s is not saved", prediction_id)
+                return False
+            actual_return_value = float(actual_return_value)
             is_correct_value = bool(performance_data.get('is_correct', False))
 
             # None when the prediction stores no p05/p95 interval
             within_interval = performance_data.get('within_confidence_interval')
-
-            # Ensure we have a valid float
-            if actual_return_value is None:
-                actual_return_value = 0.0
-            else:
-                actual_return_value = float(actual_return_value)
 
             # Prediction error is |predicted - actual|. Storing |actual| instead
             # reported a large error for every accurate prediction of a big move.

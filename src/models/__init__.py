@@ -7,7 +7,13 @@ from src.models.analysis import ImpactScore, MarketRegime, SurpriseScore
 from src.models.chart_overlays import ChartOverlay
 from src.models.data_quality import DataQualityScore
 from src.models.database import Base, get_db
-from src.models.entities import Entity, EntityRelationship, NewsEntityMapping
+from src.models.entities import (
+    Entity,
+    EntityRelationship,
+    NewsEntityMapping,
+    NewsRelation,
+    NewsTopic,
+)
 from src.models.news_fingerprint import NewsFingerprint
 from src.models.portfolio import PortfolioAsset, PortfolioCash, PortfolioTransaction
 from src.models.predictions import Prediction, PredictionOutcome
@@ -26,6 +32,8 @@ __all__ = [
     "Entity",
     "NewsEntityMapping",
     "EntityRelationship",
+    "NewsRelation",
+    "NewsTopic",
     "ProcessedNews",
     "DataQualityScore",
     "MarketRegime",

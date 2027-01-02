@@ -170,6 +170,8 @@ def test_ollama_usage_capture(monkeypatch, prompt_eval_count, eval_count, expect
     service._usage_lock = Lock()
 
     class _Response:
+        is_redirect = False
+
         def raise_for_status(self):
             return None
 

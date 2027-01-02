@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,22 @@ ROOT = Path(__file__).resolve().parents[1]
 pytestmark = pytest.mark.skipif(
     os.name == "nt" or not shutil.which("bash"), reason="needs a POSIX bash"
 )
+
+
+@pytest.mark.parametrize(("encoding", "message"), [
+    ("utf-8", "DOCTYPE is not permitted"),
+    ("utf-16-le", "report must be UTF-8"),
+])
+def test_junit_reader_rejects_doctype(tmp_path, encoding, message):
+    report, details = tmp_path / "report.xml", tmp_path / "details.txt"
+    report.write_text('<?xml version="1.0"?><!DOCTYPE testsuites><testsuites/>', encoding=encoding)
+    result = subprocess.run(
+        [sys.executable, ROOT / "scripts/lib/junit_report.py", report, details],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 2
+    assert message in result.stderr
+    assert not details.exists()
 
 
 def test_service_typo_does_not_stop_everything(tmp_path):
@@ -129,16 +146,61 @@ def test_a_backup_is_only_kept_if_it_is_complete(tmp_path, dump, restore_status,
         'esac\n'
     )
     docker.chmod(0o755)
+    date = tmp_path / "date"
+    date.write_text("#!/bin/sh\necho 20270102-140000\n", encoding="utf-8")
+    date.chmod(0o755)
     backups = tmp_path / "backups"
     env = {**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
            "BACKUP_DIR": str(backups)}
     env.pop("SUDO_UID", None)
     result = subprocess.run(["bash", ROOT / "run.sh", "backup"], env=env,
                             capture_output=True, text=True, timeout=30)
-    files = list(backups.iterdir())
     assert (result.returncode == 0) is kept, result.stderr
-    assert [file.read_text() for file in files] == (["content\n"] if kept else [])
+    if kept:
+        second = subprocess.run(["bash", ROOT / "run.sh", "backup"], env=env,
+                                capture_output=True, text=True, timeout=30)
+        assert second.returncode == 0, second.stderr
+    files = list(backups.iterdir())
+    assert [file.read_text() for file in files] == (["content\n"] * 2 if kept else [])
     assert all(file.suffix == ".backup" and file.stat().st_mode & 0o077 == 0 for file in files)
+
+
+def test_restore_rejects_plain_sql_before_touching_postgres(tmp_path):
+    psql = tmp_path / "psql"
+    marker = tmp_path / "psql-used"
+    psql.write_text(f'#!/bin/sh\ntouch "{marker}"\n', encoding="utf-8")
+    psql.chmod(0o755)
+    restore = tmp_path / "pg_restore"
+    restore.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    restore.chmod(0o755)
+    (tmp_path / "old.sql").write_text("SELECT 1;\n", encoding="utf-8")
+    env = {**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"}
+
+    result = subprocess.run(
+        ["bash", ROOT / "scripts/db/setup_postgresql_from_backup.sh", "old.sql"],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == 2
+    assert "--allow-plain-sql" in result.stderr
+    assert not marker.exists()
+
+
+@needs_run_sh
+def test_backtest_passes_its_arguments_to_the_container(tmp_path):
+    result, steps, calls = run_control_script(tmp_path, "backtest")
+    assert result.returncode == 0, result.stderr
+    call = next(line for line in calls.splitlines() if line.startswith("compose run"))
+    assert steps == []
+    assert "--rm --no-deps" in call and ":/app/src:ro" in call
+    assert "gui python scripts/backtest.py" in call
+
+
+@needs_run_sh
+def test_start_tells_whether_the_pipeline_runs(tmp_path):
+    for worker, running in (("id", True), ("", False)):
+        result, _, _ = run_control_script(tmp_path, "restart", WORKER=worker, COMPOSE_PROFILES="")
+        assert result.returncode == 0, result.stderr
+        assert ("Start Auto" in result.stdout) is not running
 
 
 @needs_run_sh

@@ -17,6 +17,7 @@ from src.gui.tabs.charts.fullscreen_manager import (
     toggle_fullscreen_state,
 )
 from src.gui.tabs.charts.overlay_utils import load_overlays_from_db, normalize_overlay_store
+from src.gui.utils.ticks import tab_opened
 from src.gui.utils.triggers import parse_component_id
 
 from .render import VIEW_PANELS, view_mode
@@ -66,7 +67,7 @@ def register_charts_core(app):
     @app.callback(
         Output("chart-workspace", "className"),
         Input("chart-fullscreen-state", "data"),
-        prevent_initial_call=False,
+        prevent_initial_call=True,
     )
     def update_chart_display_classname(fullscreen_data):
         return get_container_classname(get_fullscreen_state(fullscreen_data))
@@ -109,7 +110,7 @@ def register_charts_core(app):
             Output("toggle-fullscreen-btn", "color"),
         ],
         Input("chart-fullscreen-state", "data"),
-        prevent_initial_call="initial_duplicate",
+        prevent_initial_call=True,
     )
     def update_fullscreen_ui(fullscreen_data):
         is_fs = get_fullscreen_state(fullscreen_data)
@@ -118,9 +119,10 @@ def register_charts_core(app):
 
     @app.callback(
         [*(Output(f"layout-{mode}", "active") for mode in VIEW_PANELS), Output("layout-preset", "className")],
-        Input("quad-mode-store", "data"),
+        [Input("quad-mode-store", "data"), tab_opened("charts")],
+        prevent_initial_call=True,
     )
-    def highlight_view_mode(quad_data):
+    def highlight_view_mode(quad_data, _opened):
         """Mark the selected view; the column widths only matter with two columns."""
         selected = view_mode(quad_data)
         preset_class = "" if selected in ("split-h", "quad") else "d-none"
@@ -163,15 +165,15 @@ def register_charts_core(app):
             Output("chart-overlays-store", "data", allow_duplicate=True),
             Output("chart-view-state", "data", allow_duplicate=True),
         ],
-        Input("url", "pathname"),
+        tab_opened("charts"),
         [
             State("chart-tabs-store", "data"),
             State("chart-overlays-store", "data"),
             State("chart-view-state", "data"),
         ],
-        prevent_initial_call="initial_duplicate",
+        prevent_initial_call=True,
     )
-    def migrate_tab_ids(pathname, tabs_data, overlays_data, view_state):
+    def migrate_tab_ids(_opened, tabs_data, overlays_data, view_state):
         if not tabs_data or not tabs_data.get("tabs"):
             return dash.no_update, dash.no_update, dash.no_update
         tabs = tabs_data["tabs"]
@@ -209,10 +211,11 @@ def register_charts_core(app):
 
     @app.callback(
         Output("chart-overlays-store", "data"),
-        Input("chart-tabs-store", "data"),
+        [Input("chart-tabs-store", "data"), tab_opened("charts")],
         State("chart-overlays-store", "data"),
+        prevent_initial_call=True,
     )
-    def sync_chart_overlays(tabs_data, overlays_data):
+    def sync_chart_overlays(tabs_data, _opened, overlays_data):
         overlays = normalize_overlay_store(copy.deepcopy(overlays_data))
         tabs = tabs_data.get("tabs", []) if isinstance(tabs_data, dict) else []
         tab_ids = {t.get("id") for t in tabs if t.get("id")}

@@ -7,6 +7,7 @@
     'use strict';
 
     const PADDING = 0.06; // same as Y_PADDING in price_figure.py
+    const TOP_MARGIN = 32; // the same there
     const AREA = '#chart-display-area';
     const meta = gd => (gd.layout && gd.layout.meta) || {};
     const isNumber = value => typeof value === 'number' && Number.isFinite(value);
@@ -52,8 +53,8 @@
         return low <= high ? [low, high] : null;
     }
 
-    function fitAxes(gd) {
-        const range = gd._fullLayout.xaxis.range;
+    /** Ranges of the value axes that show all bars of a part of the time axis. */
+    function fittedRanges(gd, range) {
         const first = Math.max(0, Math.ceil(range[0]));
         const last = Math.floor(range[1]);
         const changes = {};
@@ -73,10 +74,37 @@
             const pad = (macd[1] - macd[0]) * PADDING || 1;
             changes[`${macdAxis}.range`] = [macd[0] - pad, macd[1] + pad];
         }
-        if (Object.keys(changes).length) window.Plotly.relayout(gd, changes);
+        return changes;
     }
 
-    const goHome = gd => meta(gd).home && window.Plotly.relayout(gd, { 'xaxis.range': [...meta(gd).home] });
+    /** Keeps some bars in view: there is nothing to see beyond the first and the last one. */
+    function insideRange(gd, left, right) {
+        const total = barsOf(gd).x.length;
+        const span = Math.min(right - left, Math.max(total * 1.2, 10));
+        const room = span * 0.25;
+        const start = span < right - left ? (left + right - span) / 2 : left;
+        const inside = Math.max(-0.5 - room, Math.min(start, total - 0.5 + room - span));
+        return [inside, inside + span];
+    }
+
+    /** Moves all axes at once: every further relayout would draw the whole chart again. */
+    function moveTo(gd, left, right) {
+        const range = insideRange(gd, left, right);
+        window.Plotly.relayout(gd, { 'xaxis.range': range, ...fittedRanges(gd, range) });
+    }
+
+    /** The same after Plotly moved the time axis itself, by dragging or with the wheel. */
+    function followMove(gd) {
+        const range = insideRange(gd, ...gd._fullLayout.xaxis.range);
+        const changes = Object.entries({ 'xaxis.range': range, ...fittedRanges(gd, range) }).filter(([key, wanted]) => {
+            const shown = gd._fullLayout[key.split('.')[0]].range;
+            const tolerance = Math.abs(wanted[1] - wanted[0]) * 1e-6;
+            return wanted.some((value, i) => Math.abs(value - shown[i]) > tolerance);
+        });
+        if (changes.length) window.Plotly.relayout(gd, Object.fromEntries(changes));
+    }
+
+    const goHome = gd => meta(gd).home && moveTo(gd, ...meta(gd).home);
 
     /* ----- Values under the crosshair ----- */
 
@@ -312,21 +340,55 @@
         if (element && element.textContent !== text) element.textContent = text;
     }
 
+    /** Whether a quote is from the time of the last bar; a later one belongs to a bar yet to come. */
+    function inLastBar(gd, { market_time: time }) {
+        const [start, end] = meta(gd).lastBar || [];
+        return isNumber(time) && time >= start && time < end;
+    }
+
+    /** Moves the last bar to a quote from its own time. Returns the opening price of a moved candle. */
+    function moveLastBar(gd, quote) {
+        if (!inLastBar(gd, quote)) return undefined;
+        const { price } = quote;
+        const bars = gd.data[0];
+        const last = barsOf(gd).x.length - 1;
+        // New arrays: Plotly redraws them together with the price line
+        const put = (key, value) => { bars[key] = Object.assign(Array.from(traces(gd)[0][key]), { [last]: value }); };
+        if (traces(gd)[0].type !== 'candlestick') {
+            put('y', price);
+            return undefined;
+        }
+        const { open, high, low } = traces(gd)[0];
+        put('high', Math.max(high[last], price));
+        put('low', Math.min(low[last], price));
+        put('close', price);
+        return open[last];
+    }
+
     function applyQuote(gd) {
         const { symbol, base } = meta(gd);
         const price = quotes[symbol] && quotes[symbol].price;
         if (!isNumber(price) || price <= 0) return;
         const panel = gd.closest('.chart-panel');
         if (panel) {
-            setText(panel.querySelector('.chart-price'), `$${format(price)}`);
+            setText(panel.querySelector('.chart-price'), `${meta(gd).prefix || ''}${format(price)}`);
             const changed = panel.querySelector('.chart-change');
             if (changed && isNumber(base) && base) {
                 const change = price - base;
+                const digits = price < 1 ? 4 : 2;
                 setText(changed, `${change >= 0 ? '+' : '-'}${Math.abs(change).toLocaleString('en-US', {
-                    minimumFractionDigits: 2, maximumFractionDigits: 2,
+                    minimumFractionDigits: digits, maximumFractionDigits: digits,
                 })} (${format((price / base - 1) * 100, '%')})`);
                 changed.classList.toggle('text-success', change >= 0);
                 changed.classList.toggle('text-danger', change < 0);
+            }
+            if (inLastBar(gd, quotes[symbol])) {
+                for (const [key, better] of [['high', Math.max], ['low', Math.min]]) {
+                    const fact = panel.querySelector(`[data-${key}]`);
+                    if (!fact) continue;
+                    fact.dataset[key] = better(Number(fact.dataset[key]), price);
+                    setText(fact, `${meta(gd).prefix || ''}${format(Number(fact.dataset[key]))}`);
+                }
             }
             panel.querySelectorAll('.level-chip [data-price]').forEach(distance => {
                 const share = (Number(distance.dataset.price) / price - 1) * 100;
@@ -334,22 +396,38 @@
             });
         }
         const guide = traces(gd).findIndex(trace => trace.meta === 'guide');
-        if (guide < 0 || gd._quote === price) return;
-        gd._quote = price;
-        window.Plotly.update(gd, { y: [[price, price]] }, {
-            'annotations[0].y': isLog(gd) ? Math.log10(price) : price, 'annotations[0].text': format(price),
-        }, [guide]);
+        // Dash draws the same figure again after every move: nothing to do then
+        if (guide < 0 || traces(gd)[guide].y[0] === price) return;
+        const opened = moveLastBar(gd, quotes[symbol]);
+        const height = isLog(gd) ? Math.log10(price) : price;
+        const layout = { 'annotations[0].y': height, 'annotations[0].text': format(price) };
+        const style = { y: [[price, price]] };
+        if (isNumber(opened)) {
+            const { increasing, decreasing } = traces(gd)[0];
+            const color = (price >= opened ? increasing : decreasing).line.color;
+            layout['annotations[0].bgcolor'] = color;
+            style['line.color'] = color;
+        }
+        const { xaxis, yaxis: { range: [low, high] } } = gd._fullLayout;
+        const visible = xaxis.range[1] >= barsOf(gd).x.length - 1;
+        // Part of the same update: a relayout would count as a move and load older bars
+        if (visible && (height < low || height > high)) {
+            const pad = (high - low) * PADDING;
+            layout['yaxis.range'] = [Math.min(low, height - pad), Math.max(high, height + pad)];
+        }
+        window.Plotly.update(gd, style, layout, [guide]);
+        if (!gd.matches(':hover')) showReadout(gd, -1);
     }
 
     /** A message that stays until it is closed: the price may cross while nobody is looking. */
-    function showAlert(symbol, name, level, price, rising) {
+    function showMessage(message, rising) {
         const area = document.getElementById('chart-alerts');
         if (!area) return;
         const alert = document.createElement('div');
         alert.className = `chart-alert ${rising ? 'up' : 'down'}`;
         const text = document.createElement('span');
         const time = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-        text.textContent = `${time}  ${symbol} ${rising ? 'rose above' : 'fell below'} ${name} $${format(level)}, now $${format(price)}`;
+        text.textContent = `${time}  ${message}`;
         const close = document.createElement('button');
         close.type = 'button';
         close.className = 'btn-close btn-close-sm';
@@ -359,6 +437,8 @@
         area.prepend(alert);
         while (area.children.length > MAX_ALERTS) area.lastChild.remove();
     }
+
+    const onNotice = notice => { if (notice) showMessage(notice.text, false); };
 
     function checkLevels(before, now, overlays, tabs) {
         const checked = new Set();
@@ -372,7 +452,10 @@
                 for (const line of lines[group] || []) {
                     const level = Number(line.price);
                     if (line.visible === false || (from < level) === (to < level)) continue;
-                    showAlert(tab.symbol, line.name || (group === 'brackets' ? 'bracket' : 'break'), level, to, to > from);
+                    const rising = to > from;
+                    const prefix = now[tab.symbol].prefix || '';
+                    const name = line.name || (group === 'brackets' ? 'bracket' : 'break');
+                    showMessage(`${tab.symbol} ${rising ? 'rose above' : 'fell below'} ${name} ${prefix}${format(level)}, now ${prefix}${format(to)}`, rising);
                 }
             }
         }
@@ -386,10 +469,6 @@
     }
 
     /* ----- Moving with buttons and keys ----- */
-
-    function moveTo(gd, left, right) {
-        window.Plotly.relayout(gd, { 'xaxis.range': [left, right] });
-    }
 
     const pan = (gd, share) => {
         const [left, right] = gd._fullLayout.xaxis.range;
@@ -457,14 +536,45 @@
         if (!axis || !labels.length) return;
         const width = String(labels[labels.length - 1]).length * 6.5 + 24;
         const count = Math.max(2, Math.min(8, Math.floor(axis._length / width)));
-        if (axis.nticks !== count) window.Plotly.relayout(gd, { 'xaxis.nticks': count });
+        const changes = {};
+        if (axis.nticks !== count) changes['xaxis.nticks'] = count;
+        // The values above the plot need several rows in a narrow chart with many indicators
+        const box = gd.querySelector(':scope > .chart-readout');
+        const shown = gd._fullLayout.margin.t;
+        const top = box && box.offsetHeight ? Math.max(TOP_MARGIN, box.offsetTop + box.offsetHeight + 6) : shown;
+        // Their width changes under the pointer; the plot must not jump back and forth then
+        if (top > shown || (top < shown && !gd.matches(':hover'))) changes['margin.t'] = top;
+        if (Object.keys(changes).length) window.Plotly.relayout(gd, changes);
+    }
+
+    /** Names the lines of a comparison at their last visible value, without overlapping. */
+    function nameLines(gd) {
+        gd.querySelectorAll(':scope > .chart-line-name').forEach(label => label.remove());
+        if (!meta(gd).unit) return;
+        const { xaxis, yaxis } = gd._fullLayout;
+        const last = Math.min(Math.floor(xaxis.range[1]), barsOf(gd).x.length - 1);
+        const height = 17;
+        const names = traces(gd).filter(trace => isNumber(trace.y[last]))
+            .map(trace => ({ trace, top: yaxis.l2p(trace.y[last]) - height / 2 }))
+            .sort((a, b) => a.top - b.top);
+        names.forEach((name, i) => { name.top = Math.max(name.top, i ? names[i - 1].top + height : 0); });
+        names.reduceRight((limit, name) => (name.top = Math.min(name.top, limit)) - height, yaxis._length - height);
+        for (const { trace, top } of names) {
+            const label = document.createElement('span');
+            label.className = 'chart-line-name';
+            label.textContent = trace.name;
+            label.title = trace.name;
+            label.style.cssText = `left: ${xaxis._offset + xaxis._length + 2}px; top: ${yaxis._offset + top}px;`;
+            label.style.backgroundColor = trace.line.color;
+            gd.appendChild(label);
+        }
     }
 
     function attach(gd) {
         if (gd._priceChart || typeof gd.on !== 'function' || !gd._fullLayout) return;
         gd._priceChart = true;
         gd.on('plotly_relayout', changes => {
-            if (Object.keys(changes).some(key => key.startsWith('xaxis.range'))) fitAxes(gd);
+            if (Object.keys(changes).some(key => key.startsWith('xaxis.range'))) followMove(gd);
         });
         gd.on('plotly_hover', event => {
             const point = event.points.find(candidate => !isHelper(candidate.fullData));
@@ -477,14 +587,15 @@
         gd.addEventListener('mousemove', event => showPriceTag(gd, event));
         gd.addEventListener('mouseleave', () => showPriceTag(gd, null));
         gd.on('plotly_doubleclick', () => goHome(gd));
-        gd.on('plotly_react', () => { gd._quote = null; showReadout(gd, -1); applyQuote(gd); });
-        gd.on('plotly_afterplot', () => { fitLabels(gd); drawMeasure(gd); updateLatestButton(gd); });
+        gd.on('plotly_react', () => { showReadout(gd, -1); applyQuote(gd); });
+        gd.on('plotly_afterplot', () => { fitLabels(gd); drawMeasure(gd); updateLatestButton(gd); nameLines(gd); });
         gd.on('plotly_relayouting', () => drawMeasure(gd));
         gd.addEventListener('mousedown', event => startMeasure(gd, event), true);
         gd.addEventListener('wheel', event => onWheel(event, gd), { passive: false, capture: true });
         showReadout(gd, -1);
         fitLabels(gd);
         updateLatestButton(gd);
+        nameLines(gd);
         applyQuote(gd);
     }
 
@@ -519,6 +630,7 @@
         document.querySelectorAll(`${AREA} .js-plotly-plot`).forEach(attach);
         markPressed();
         openSymbolSearch();
+        showActiveTab();
     }
 
     /* ----- Called by Dash after every pan and zoom (callbacks/scroll.py) ----- */
@@ -529,7 +641,7 @@
         const changes = trigger && trigger.value;
         const keys = Object.keys(changes || {});
         const moved = keys.some(key => /^shapes\[\d+\]\.y[01]$/.test(key));
-        // fitAxes() follows every move, and its change of the y axis may be the one that arrives here
+        // followMove() follows every drag, and its change of the y axis may be the one that arrives here
         if (!moved && !keys.some(key => /^[xy]axis\.range/.test(key))) return [same, same, same];
 
         const propId = trigger.prop_id;
@@ -560,7 +672,167 @@
         return [{ ...views, tabs }, needsOlder ? { tab: id.index, at: Date.now() } : same, same];
     }
 
-    window.dash_clientside = Object.assign({}, window.dash_clientside, { charts: { onRelayout, onQuotes, onTabOrder } });
+    window.dash_clientside = Object.assign({}, window.dash_clientside, { charts: { onRelayout, onQuotes, onNotice, onTabOrder, onSymbolChosen, onTabClick, onTabClose, onSetting, onTabsStored } });
+
+    /** Enables "Add Chart" and moves the focus there, so that Enter adds the chosen symbol. */
+    function onSymbolChosen(symbol) {
+        // After Dash has enabled the button and the list has given the focus back
+        if (symbol) setTimeout(() => document.getElementById('new-tab-add-btn')?.focus(), 150);
+        return !symbol;
+    }
+
+    /* ----- Clicks that change the list of charts. Here and not on the server: of two quick
+       clicks, the later answer would undo the other one ----- */
+
+    let newest = null; // list of charts including clicks that Dash has yet to store
+    let unstored = []; // the results of those clicks, as JSON
+
+    function commit(state) {
+        newest = state;
+        unstored.push(JSON.stringify(state));
+        return state;
+    }
+
+    /** Called after every change of the store, whoever made it. */
+    function onTabsStored(store) {
+        const own = unstored.indexOf(JSON.stringify(store));
+        unstored = own < 0 ? [] : unstored.slice(own + 1);
+        if (!unstored.length) newest = store;
+    }
+
+    /**
+     * Applies every click to the newest state; ``change`` returns the new one, or nothing.
+     * The state that Dash passes along lacks a click from a moment ago.
+     */
+    function applyClicks(store, change) {
+        const { no_update: same, callback_context: context } = window.dash_clientside;
+        const now = newest || store;
+        if (!now || !now.tabs) return same;
+        // Buttons that were just drawn arrive here as well, without a number of clicks
+        const ids = context.triggered.filter(trigger => trigger.value)
+            .map(trigger => JSON.parse(trigger.prop_id.slice(0, trigger.prop_id.lastIndexOf('.'))));
+        const next = ids.reduce((state, id) => change(state, id) || state, now);
+        return next === now ? same : commit(next);
+    }
+
+    function markActiveTab(id) {
+        document.querySelectorAll('#chart-tab-buttons .chart-tab-button').forEach(button => {
+            button.classList.toggle('active', JSON.parse(button.id).index === id);
+        });
+    }
+
+    function onTabClick(_clicks, store) {
+        return applyClicks(store, (state, { index }) => {
+            if (index === state.active_tab || !state.tabs.some(tab => tab.id === index)) return null;
+            markActiveTab(index); // the server redraws the bar later, and the next key starts here
+            return { ...state, active_tab: index };
+        });
+    }
+
+    const MAX_CLOSED = 10;
+    const OFFER_TIME = 8000;
+    const closed = []; // the last closed charts with their place in the bar
+    let offerTimer = null;
+
+    function hideOffer() {
+        clearTimeout(offerTimer);
+        document.querySelector('.chart-undo')?.remove();
+    }
+
+    function offerReopen(tab, position) {
+        closed.push({ tab, position });
+        if (closed.length > MAX_CLOSED) closed.shift();
+        hideOffer();
+        const offer = document.createElement('div');
+        offer.className = 'chart-undo';
+        offer.setAttribute('role', 'status');
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = 'Undo';
+        button.title = 'Open it again with its settings (key U)';
+        button.addEventListener('click', reopenTab);
+        offer.append(`${tab.symbol} closed`, button);
+        document.body.appendChild(offer);
+        offerTimer = setTimeout(hideOffer, OFFER_TIME);
+    }
+
+    /** Brings back the chart closed last, with its settings, in its old place. */
+    function reopenTab() {
+        hideOffer();
+        if (!closed.length || !newest || !newest.tabs) return;
+        const { tab, position } = closed.pop();
+        if (newest.tabs.some(other => other.id === tab.id)) return;
+        const tabs = [...newest.tabs];
+        tabs.splice(position, 0, tab);
+        window.dash_clientside.set_props('chart-tabs-store', { data: commit({ ...newest, tabs, active_tab: tab.id }) });
+    }
+
+    function onTabClose(_clicks, store) {
+        return applyClicks(store, (state, { index }) => {
+            const position = state.tabs.findIndex(tab => tab.id === index);
+            if (position < 0 || state.tabs.length < 2) return null; // the last chart stays
+            const tabs = state.tabs.filter(tab => tab.id !== index);
+            offerReopen(state.tabs[position], position);
+            const active = state.active_tab === index ? tabs[Math.max(0, position - 1)].id : state.active_tab;
+            return { ...state, tabs, active_tab: active };
+        });
+    }
+
+    function onSetting(_clicks, store, defaults) {
+        return applyClicks(store, (state, { key, value }) => {
+            const active = state.tabs.find(tab => tab.id === state.active_tab) || state.tabs[0];
+            if (!active || active[key] === value) return null;
+            const name = key === 'toggle' ? `show_${value}` : key;
+            const setting = key === 'toggle' ? !(active[name] ?? defaults[value]) : value;
+            return { ...state, tabs: state.tabs.map(tab => (tab === active ? { ...tab, [name]: setting } : tab)) };
+        });
+    }
+
+    /* ----- Tab bar with more charts than fit ----- */
+
+    const tabBar = () => document.getElementById('chart-tab-buttons');
+    let shownTab = null;
+
+    /** Fades the sides on which more tabs follow. */
+    function markHiddenTabs() {
+        const bar = tabBar();
+        if (!bar) return;
+        bar.classList.toggle('more-left', bar.scrollLeft > 1);
+        bar.classList.toggle('more-right', bar.scrollLeft + bar.clientWidth < bar.scrollWidth - 1);
+    }
+
+    /** Scrolls to the active tab when it changes, but leaves the bar alone otherwise. */
+    function showActiveTab() {
+        const bar = tabBar();
+        const active = bar && bar.querySelector('.chart-tab-button.active');
+        if (active && bar.clientWidth && active.id !== shownTab) {
+            shownTab = active.id;
+            const box = active.closest('.chart-tab-group').getBoundingClientRect();
+            const view = bar.getBoundingClientRect();
+            const margin = 40; // wider than the fade
+            if (box.left < view.left + margin) bar.scrollLeft += box.left - view.left - margin;
+            else if (box.right > view.right - margin) bar.scrollLeft += box.right - view.right + margin;
+        }
+        markHiddenTabs();
+    }
+
+    document.addEventListener('scroll', event => { if (event.target === tabBar()) markHiddenTabs(); }, true);
+    window.addEventListener('resize', markHiddenTabs);
+    document.addEventListener('wheel', event => {
+        const bar = event.target.closest && event.target.closest('#chart-tab-buttons');
+        if (!bar || event.ctrlKey || bar.scrollWidth <= bar.clientWidth || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+        event.preventDefault();
+        bar.scrollLeft += event.deltaMode ? event.deltaY * 40 : event.deltaY;
+    }, { passive: false });
+
+    // Enter in the form of a new level does the same as its button
+    document.addEventListener('keydown', event => {
+        const field = event.key === 'Enter' && event.target.closest && event.target.closest('input[id*="overlay-add-"]');
+        if (!field) return;
+        const { group, tab } = JSON.parse(field.id);
+        // After Dash has taken over the typed value
+        setTimeout(() => document.getElementById(JSON.stringify({ group, tab, type: 'overlay-add-btn' }))?.click(), 150);
+    });
 
     /* ----- Dragging a chart tab to another place ----- */
 
@@ -569,9 +841,10 @@
 
     function onTabOrder(order, store) {
         const { no_update: same } = window.dash_clientside;
-        if (!order || !store || !store.tabs) return same;
+        const now = newest || store;
+        if (!order || !now || !now.tabs) return same;
         const place = tab => (order.includes(tab.id) ? order.indexOf(tab.id) : order.length);
-        return { ...store, tabs: [...store.tabs].sort((a, b) => place(a) - place(b)) };
+        return commit({ ...now, tabs: [...now.tabs].sort((a, b) => place(a) - place(b)) });
     }
 
     document.addEventListener('mousedown', event => {
@@ -590,6 +863,9 @@
         const move = next => {
             if (before === undefined && Math.abs(next.clientX - startX) < 8) return;
             next.preventDefault();
+            const view = tabBar().getBoundingClientRect();
+            if (next.clientX > view.right - 30) tabBar().scrollLeft += 15;
+            else if (next.clientX < view.left + 30) tabBar().scrollLeft -= 15;
             const behind = [...document.querySelectorAll(TAB_GROUP)].find(group => {
                 const box = group.getBoundingClientRect();
                 return next.clientX < box.left + box.width / 2;
@@ -642,8 +918,8 @@
         const tabs = [...document.querySelectorAll('#chart-tab-buttons .chart-tab-button')];
         const next = tabs[tabs.findIndex(tab => tab.classList.contains('active')) + step];
         if (!next) return;
+        markActiveTab(JSON.parse(next.id).index);
         next.click();
-        next.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
 
     const KEYS = {
@@ -652,6 +928,7 @@
         n: () => click('#add-chart-tab-btn'),
         j: () => switchTab(1),
         k: () => switchTab(-1),
+        u: reopenTab,
     };
     const GRAPH_KEYS = {
         ArrowLeft: gd => pan(gd, -0.15),

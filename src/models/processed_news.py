@@ -41,6 +41,10 @@ class ProcessedNews(Base):
         return f"<ProcessedNews(id={self.news_id}, event_type={self.event_type})>"
 
 
+# An overall score beyond this, in either direction, counts as positive or negative
+SENTIMENT_THRESHOLD = 0.3
+
+
 def sentiment_overall_sql():
     """The overall sentiment score as a SQL expression.
 

@@ -21,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import psutil
-from sqlalchemy import func, select
+from sqlalchemy import String, cast, exists, func, select
 from sqlalchemy.engine import Connection
 
 # Add project root to path
@@ -32,7 +32,10 @@ from src.agents import build_agent
 from src.agents.ab_testing_agent import ABTestingAgent
 from src.agents.confidence_calibration_agent import ConfidenceCalibrationAgent
 from src.agents.content_understanding_agent import ContentUnderstandingAgent
-from src.agents.correlation_analysis_agent import CorrelationAnalysisAgent
+from src.agents.correlation_analysis_agent import (
+    MAX_COMPARED_COMPANIES,
+    CorrelationAnalysisAgent,
+)
 from src.agents.data_quality_agent import DataQualityAgent
 from src.agents.entity_mapping_agent import EntityMappingAgent, entity_attempts_left
 
@@ -40,7 +43,7 @@ from src.agents.entity_mapping_agent import EntityMappingAgent, entity_attempts_
 from src.agents.fact_verification_agent import FactVerificationAgent
 from src.agents.impact_scoring_agent import ImpactScoringAgent
 from src.agents.ingestion_agent import IngestionAgent
-from src.agents.meta_strategy_agent import ENSEMBLE_MODEL_VERSION, MetaStrategyAgent
+from src.agents.meta_strategy_agent import MetaStrategyAgent
 from src.agents.model_performance_monitor import ModelPerformanceMonitor
 from src.agents.prediction_agent import PredictionAgent
 from src.agents.regime_detection_agent import RegimeDetectionAgent
@@ -53,9 +56,9 @@ from src.models.database import SessionLocal
 from src.models.processed_news import ProcessedNews
 from src.models.raw_news import RawNews
 from src.models.system_logs import SystemLog
-from src.services.entity_queries import predictable_entity_ids
+from src.services.entity_queries import awaits_prediction
 from src.services.llm_service import llm_service
-from src.services.news_records import is_recent
+from src.services.news_records import count_missing, is_recent
 from src.utils.activity_logger import activity_logger
 from src.utils.pipeline_control import is_pipeline_paused
 from src.utils.pipeline_lock import (
@@ -81,7 +84,8 @@ INITIAL_BATCH_SIZES = {
     'prediction': 50,
     'simulation': 50,
     'fact_verification': 30,
-    'correlation': 10,   # Lower because it's computation-heavy
+    # Every company the agent downloads prices for; the rest is arithmetic
+    'correlation': MAX_COMPARED_COMPANIES,
     'calibration': 20,
     'meta_strategy': 10,  # Creates ensemble predictions
     'scenarios': 5,
@@ -97,7 +101,7 @@ MAX_BATCH_SIZES = {
     'prediction': 100,
     'simulation': 100,
     'fact_verification': 50,
-    'correlation': 20,
+    'correlation': MAX_COMPARED_COMPANIES,
     'calibration': 30,
     'meta_strategy': 20,
     # Bounded by the number of defined scenario types, so growing past it
@@ -110,9 +114,7 @@ MIN_BATCH_SIZE = 5
 
 # Selection criteria of the agents, mirrored by the pending-work count. Rows an
 # agent never picks up must not count as a backlog.
-MIN_QUALITY_FOR_CONTENT = 0.6
 PREDICTION_LOOKBACK_DAYS = 7
-PREDICTION_HORIZONS = ('1d', '5d', '20d')
 
 FEED_FETCH_METHOD = 'fetch_all_rss_feeds'
 
@@ -531,15 +533,9 @@ class ContinuousPipeline:
         fails - a counting problem must not stall the pipeline.
         """
         from src.models.analysis import ImpactScore, SurpriseScore
-        from src.models.data_quality import DataQualityScore
+        from src.models.data_quality import MIN_ANALYSIS_QUALITY, DataQualityScore
         from src.models.entities import NewsEntityMapping
         from src.models.predictions import Prediction
-
-        def missing_for(db, related_model, *criteria):
-            """ProcessedNews rows with no matching row in ``related_model``."""
-            return db.scalar(select(func.count()).select_from(select(ProcessedNews).outerjoin(
-                related_model, ProcessedNews.news_id == related_model.news_id
-            ).where(related_model.news_id.is_(None), *criteria).subquery()))
 
         try:
             with SessionLocal() as db:
@@ -550,41 +546,33 @@ class ContinuousPipeline:
                 # Quality-checked RawNews that has not been through NLP yet.
                 unanalyzed = db.scalar(select(func.count()).select_from(select(RawNews).where(
                     RawNews.quality_score.any(
-                        DataQualityScore.quality_score >= MIN_QUALITY_FOR_CONTENT
+                        DataQualityScore.quality_score >= MIN_ANALYSIS_QUALITY
                     ),
                     is_recent(),
                 ).outerjoin(
                     ProcessedNews, RawNews.news_id == ProcessedNews.news_id
                 ).where(ProcessedNews.news_id.is_(None)).subquery()))
 
-                # Predictions reference articles through a JSON array, so there
-                # is no join to count them directly. Estimate instead: each
-                # high-impact score should yield one prediction per horizon.
+                # Predictions reference articles through a JSON array
                 cutoff = datetime.now(UTC) - timedelta(days=PREDICTION_LOOKBACK_DAYS)
-                high_impact = db.scalar(select(func.count()).select_from(ImpactScore).where(
-                    ImpactScore.impact_score >= settings.min_prediction_impact_threshold,
-                    ImpactScore.created_at >= cutoff,
-                    ImpactScore.entity_id.in_(predictable_entity_ids()),
+                unpredicted = db.scalar(select(func.count()).select_from(ImpactScore).where(
+                    *awaits_prediction(cutoff),
+                    ~exists().where(
+                        Prediction.entity_id == ImpactScore.entity_id,
+                        Prediction.related_news_ids.contains(
+                            func.jsonb_build_array(cast(ImpactScore.news_id, String))
+                        ),
+                    ),
                 ))
-                # Predictions carry the impact score's time as `timestamp`;
-                # ensembles are derived and answer no impact score.
-                existing_predictions = db.scalar(select(func.count()).select_from(Prediction).where(
-                    Prediction.timestamp >= cutoff,
-                    Prediction.model_version != ENSEMBLE_MODEL_VERSION,
-                    Prediction.entity_id.in_(predictable_entity_ids()),
-                ))
-                unpredicted = max(
-                    0, high_impact * len(PREDICTION_HORIZONS) - existing_predictions
-                )
 
                 return {
                     'assessed': unassessed,
                     'analyzed': unanalyzed,
-                    'mapped': missing_for(db, NewsEntityMapping, entity_attempts_left()),
-                    'surprised': missing_for(
+                    'mapped': count_missing(db, NewsEntityMapping, entity_attempts_left()),
+                    'surprised': count_missing(
                         db, SurpriseScore, surprise_pending()
                     ),
-                    'scored': missing_for(
+                    'scored': count_missing(
                         db, ImpactScore, ProcessedNews.news_id.in_(select(NewsEntityMapping.news_id))
                     ),
                     'predicted': unpredicted,

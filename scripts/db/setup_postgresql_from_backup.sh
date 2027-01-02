@@ -12,32 +12,42 @@
 set -e
 umask 077
 
-# Resolve the repository root from the script's own location, matching the
-# other scripts here. The .env.local handling further down reads and writes
-# repo-relative paths, so running this from anywhere else used to create the
-# file in whatever directory you happened to be standing in.
+CALLER_DIR="$PWD"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
 
 DB_NAME="trademeup"
 DB_USER="trademeup_user"
-DB_HOST="localhost"
+DB_HOST="${PGHOST:-localhost}"
 DB_PORT="${PGPORT:-5432}"
+# This operation takes its endpoint from PGHOST and PGPORT. In particular,
+# libpq's hostaddr would otherwise override where an explicit host connects.
+unset PGHOSTADDR PGSERVICE
 
-# Where the dump lives is a property of the machine, not of the project, so it
-# is passed in rather than hardcoded to one contributor's external drive.
+allow_plain_sql=false
+if [ "${1:-}" = "--allow-plain-sql" ]; then
+    allow_plain_sql=true
+    shift
+fi
+if [ "${1:-}" = "--" ]; then
+    shift
+fi
 BACKUP_FILE="${1:-${TRADEMEUP_BACKUP_FILE:-}}"
 
-if [ -z "$BACKUP_FILE" ]; then
+if [ -z "$BACKUP_FILE" ] || [ "$#" -gt 1 ]; then
     cat <<USAGE
-Usage: $(basename "$0") <backup-file>
+Usage: $(basename "$0") [--allow-plain-sql] <backup-file>
    or: TRADEMEUP_BACKUP_FILE=<backup-file> $(basename "$0")
 
 Restores into a staging database and switches it to '$DB_NAME' after verification.
-Accepts a trusted pg_dump custom-format dump or plain SQL file.
+Use a trusted pg_dump archive. Legacy plain SQL files require --allow-plain-sql.
 USAGE
     exit 2
 fi
+case "$BACKUP_FILE" in
+    /*) ;;
+    *) BACKUP_FILE="$CALLER_DIR/$BACKUP_FILE" ;;
+esac
 
 echo "================================================================================"
 echo "🚀 TradeMeUp - PostgreSQL Setup with Backup Import"
@@ -56,6 +66,26 @@ if [ ! -f "$BACKUP_FILE" ]; then
     echo ""
     exit 1
 fi
+if pg_restore --list -- "$BACKUP_FILE" >/dev/null 2>&1; then
+    archive=true
+elif [ "$allow_plain_sql" = true ]; then
+    archive=false
+else
+    echo "Use a readable PostgreSQL archive from pg_dump -Fc. For trusted legacy SQL, pass --allow-plain-sql." >&2
+    exit 2
+fi
+
+if [[ ! "$DB_PORT" =~ ^[0-9]{1,5}$ ]] || (( 10#$DB_PORT < 1 || 10#$DB_PORT > 65535 )); then
+    echo "PGPORT must be a PostgreSQL port number." >&2
+    exit 2
+fi
+DB_PORT=$((10#$DB_PORT))
+case "$DB_HOST" in
+    *,* | *$'\r'* | *$'\n'*)
+        echo "PGHOST must name one PostgreSQL server." >&2
+        exit 2
+        ;;
+esac
 
 BACKUP_SIZE=$(du -h -- "$BACKUP_FILE" | cut -f1)
 echo "✅ Backup file found (Size: $BACKUP_SIZE)"
@@ -79,7 +109,7 @@ echo ""
 
 # Check if PostgreSQL server is running
 echo "🔍 Checking PostgreSQL server..."
-if ! pg_isready -h $DB_HOST -p $DB_PORT &> /dev/null; then
+if ! pg_isready -h "$DB_HOST" -p "$DB_PORT" &> /dev/null; then
     echo "⚠️  PostgreSQL server not running!"
     echo ""
     echo "Start PostgreSQL:"
@@ -91,7 +121,7 @@ if ! pg_isready -h $DB_HOST -p $DB_PORT &> /dev/null; then
         if [ -f "docker-compose.yml" ]; then
             docker-compose up -d postgres
             sleep 3
-            if ! pg_isready -h $DB_HOST -p $DB_PORT &> /dev/null; then
+            if ! pg_isready -h "$DB_HOST" -p "$DB_PORT" &> /dev/null; then
                 echo "❌ Failed to start PostgreSQL"
                 exit 1
             fi
@@ -115,13 +145,15 @@ echo ""
 # Check if we need sudo for postgres user
 PSQL_CMD=(psql -X -v ON_ERROR_STOP=1 -p "$DB_PORT" -d postgres)
 if [ -z "${PGHOST:-}" ] && command -v sudo &> /dev/null && [ -d "/var/run/postgresql" ]; then
-    PSQL_CMD=(sudo -u postgres "${PSQL_CMD[@]}")
+    PSQL_CMD=(sudo -u postgres "${PSQL_CMD[@]}" -h /var/run/postgresql)
+elif [ -n "${PGHOST:-}" ]; then
+    PSQL_CMD+=(-h "$DB_HOST")
 fi
 
+restore_id=$(openssl rand -hex 8)
 restore_tmp=$(mktemp -d)
 staging_created=false
 role_created=false
-restore_id=$(openssl rand -hex 8)
 staging_db="${DB_NAME}_restore_${restore_id}"
 previous_db="${DB_NAME}_previous_${restore_id}"
 
@@ -132,15 +164,15 @@ cleanup_restore() {
     if [ "$role_created" = true ]; then
         "${PSQL_CMD[@]}" -q -c "DROP ROLE IF EXISTS $DB_USER;" || true
     fi
-    rm -f -- "$restore_tmp/pgpass"
+    rm -f -- "$restore_tmp/pgpass" "$restore_tmp/archive-list" "$restore_tmp/restore-list"
     rmdir -- "$restore_tmp"
 }
 trap cleanup_restore EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-database_exists=$("${PSQL_CMD[@]}" -Atc "SELECT 1 FROM pg_database WHERE datname = '$DB_NAME'")
-if [ "$database_exists" = "1" ]; then
+original_oid=$("${PSQL_CMD[@]}" -Atc "SELECT oid FROM pg_database WHERE datname = '$DB_NAME'")
+if [ -n "$original_oid" ]; then
     echo "Database '$DB_NAME' exists and will be kept as '$previous_db' if the restore succeeds."
     read -rp "Switch over after verifying the backup? (y/n): " confirm_restore
     if [[ "$confirm_restore" != [yY] ]]; then
@@ -181,88 +213,107 @@ fi
 unset TRADEMEUP_DB_PASSWORD
 escaped_pass=${DB_PASS//\\/\\\\}
 escaped_pass=${escaped_pass//:/\\:}
-printf '%s:%s:%s:%s:%s\n' "$DB_HOST" "$DB_PORT" "$staging_db" "$DB_USER" "$escaped_pass" > "$restore_tmp/pgpass"
-export PGPASSFILE="$restore_tmp/pgpass"
-unset PGPASSWORD
+escaped_host=${DB_HOST//\\/\\\\}
+escaped_host=${escaped_host//:/\\:}
+printf '%s:%s:%s:%s:%s\n' "$escaped_host" "$DB_PORT" "$staging_db" "$DB_USER" "$escaped_pass" > "$restore_tmp/pgpass"
+staging_env=(env -u PGPASSWORD "PGPASSFILE=$restore_tmp/pgpass")
 
-# Prove the staging connection reaches the same server as the administrative session.
-"${PSQL_CMD[@]}" -c "CREATE DATABASE $staging_db OWNER $DB_USER;"
+# Keep staging inaccessible until its database ACL is in place.
+"${PSQL_CMD[@]}" -c "CREATE DATABASE $staging_db OWNER $DB_USER TEMPLATE template0 ALLOW_CONNECTIONS false;"
 staging_created=true
-psql -X -w -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$staging_db" -Atc "SELECT 1" >/dev/null
+"${PSQL_CMD[@]}" -c "
+    BEGIN;
+    REVOKE ALL ON DATABASE $staging_db FROM PUBLIC;
+    ALTER DATABASE $staging_db ALLOW_CONNECTIONS true;
+    COMMIT;"
 
 # Import backup
 echo "📥 Importing backup (this may take a few minutes)..."
 echo ""
 
-# Check backup format
-BACKUP_FORMAT=$(file -b -- "$BACKUP_FILE")
-echo "Backup format: $BACKUP_FORMAT"
-echo ""
-
-# Try different import methods
-if [[ "$BACKUP_FORMAT" == *"custom"* ]]; then
-    pg_restore --no-password --single-transaction --no-owner --no-privileges \
-        -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$staging_db" \
-        "$BACKUP_FILE" 2>&1 | tail -30
-    RESTORE_EXIT=${PIPESTATUS[0]}
+# Keep archive input out of the psql script interpreter.
+if [ "$archive" = true ]; then
+    options=()
+    pg_restore --list -- "$BACKUP_FILE" >"$restore_tmp/archive-list"
+    vector_entry='^[0-9]+; [0-9]+ [0-9]+ EXTENSION - vector[[:space:]]*$'
+    if grep -Eq "$vector_entry" "$restore_tmp/archive-list"; then
+        # pgvector requires an administrator to install it. Restore the rest as the app role.
+        "${PSQL_CMD[@]}" -d "$staging_db" -c 'CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;'
+        vector_comment='^[0-9]+; [0-9]+ [0-9]+ COMMENT - EXTENSION vector[[:space:]]*$'
+        sed -E "/$vector_entry/d; /$vector_comment/d" "$restore_tmp/archive-list" >"$restore_tmp/restore-list"
+        options+=(--use-list "$restore_tmp/restore-list")
+    fi
+    restore=(pg_restore --no-password --single-transaction --no-owner --no-privileges "${options[@]}"
+        -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$staging_db" -- "$BACKUP_FILE")
 else
     echo "Using psql for plain SQL dump..."
-    psql -X -w -v ON_ERROR_STOP=1 --single-transaction \
-        -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$staging_db" \
-        -f "$BACKUP_FILE" 2>&1 | tail -30
-    RESTORE_EXIT=${PIPESTATUS[0]}
+    restore=(psql -X -w -v ON_ERROR_STOP=1 --single-transaction
+        -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$staging_db" -f "$BACKUP_FILE")
 fi
 
-echo ""
-if [ $RESTORE_EXIT -eq 0 ]; then
+# A PostgreSQL restore error can include data from the row that failed.
+if "${staging_env[@]}" "${restore[@]}" >/dev/null 2>&1; then
     echo "✅ Backup imported successfully"
 else
-    echo "⚠️  Import completed with exit code: $RESTORE_EXIT"
-    echo "   Restore failed. Review the PostgreSQL output above."
+    RESTORE_EXIT=$?
+    echo "Restore failed with exit code $RESTORE_EXIT. The current database was not replaced." >&2
     exit "$RESTORE_EXIT"
 fi
 echo ""
 
 # Verify data
 echo "🔍 Verifying import..."
-TABLE_COUNT=$(psql -X -w -h $DB_HOST -p $DB_PORT -U $DB_USER -d "$staging_db" -t -c "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public';")
+check_sql="
+    SELECT (SELECT oid FROM pg_database WHERE datname = current_database()),
+           count(*) FILTER (WHERE c.relname IN ('raw_news', 'entities', 'predictions')), count(*)
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p');
+"
+table_counts=$("${staging_env[@]}" psql -X -w -v ON_ERROR_STOP=1 -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" \
+    -d "$staging_db" -At -c "$check_sql")
+IFS='|' read -r staging_oid CORE_TABLE_COUNT TABLE_COUNT <<< "$table_counts"
 echo "   Tables found: $TABLE_COUNT"
-if [ "$TABLE_COUNT" -eq 0 ]; then
-    echo "Restore produced no tables in the public schema."
+if [ "$CORE_TABLE_COUNT" != "3" ]; then
+    echo "Restore is missing core TradeMeUp tables. The current database was not replaced." >&2
     exit 1
 fi
 
-if [ "$TABLE_COUNT" -gt 0 ]; then
-    echo ""
-    echo "📊 Sample table counts:"
-    psql -X -w -h $DB_HOST -p $DB_PORT -U $DB_USER -d "$staging_db" -c "
-        SELECT 
-            schemaname,
-            tablename,
-            n_live_tup as row_count
-        FROM pg_stat_user_tables
-        ORDER BY n_live_tup DESC
-        LIMIT 10;
-    " 2>/dev/null || echo "   (Table statistics not available yet)"
-fi
 echo ""
 
-# Rename both databases in one transaction. If a database still has active
-# connections, PostgreSQL refuses the rename and rolls back the switch.
-if [ "$database_exists" = "1" ]; then
-    "${PSQL_CMD[@]}" -c "BEGIN; ALTER DATABASE $DB_NAME RENAME TO $previous_db; ALTER DATABASE $staging_db RENAME TO $DB_NAME; COMMIT;"
-    echo "Previous database retained as '$previous_db'."
-else
-    "${PSQL_CMD[@]}" -c "ALTER DATABASE $staging_db RENAME TO $DB_NAME;"
-fi
+# Serialize cutovers then confirm the live name still refers to the database
+# approved at the prompt. Active connections also make the rename roll back.
+"${PSQL_CMD[@]}" -c "
+    BEGIN ISOLATION LEVEL READ COMMITTED;
+    SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('trademeup:restore:$DB_NAME'));
+    DO \$restore\$
+    BEGIN
+        IF (SELECT oid FROM pg_catalog.pg_database WHERE datname = '$DB_NAME')
+            IS DISTINCT FROM NULLIF('${original_oid:-0}'::oid, 0::oid) THEN
+            RAISE EXCEPTION 'The target database changed during restore. Start a new restore to confirm the new target.';
+        END IF;
+        IF (SELECT oid FROM pg_catalog.pg_database WHERE datname = '$staging_db')
+            IS DISTINCT FROM '$staging_oid'::oid THEN
+            RAISE EXCEPTION 'The staging database differs from the verified database.';
+        END IF;
+        IF '${original_oid:-0}'::oid <> 0::oid THEN
+            ALTER DATABASE $DB_NAME RENAME TO $previous_db;
+            ALTER DATABASE $previous_db ALLOW_CONNECTIONS false;
+        END IF;
+        ALTER DATABASE $staging_db RENAME TO $DB_NAME;
+    END
+    \$restore\$;
+    COMMIT;"
 staging_created=false
 role_created=false
+if [ -n "$original_oid" ]; then
+    echo "Previous database retained as '$previous_db' with connections disabled."
+fi
 
 printf '%s' "$DB_PASS" | python3 -c '
 import sys
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 path = Path(".env.local")
 source = path if path.exists() else Path(".env.example")
@@ -270,7 +321,13 @@ lines = source.read_text(encoding="utf-8").splitlines()
 lines = [line for line in lines if not line.startswith("DATABASE_URL=")]
 password = quote(sys.stdin.read(), safe="")
 user, host, port, name = sys.argv[1:]
-lines.append(f"DATABASE_URL=postgresql://{user}:{password}@{host}:{port}/{name}")
+if host.startswith("/"):
+    endpoint = f"/{name}?" + urlencode({"host": host, "port": port})
+else:
+    if ":" in host:
+        host = f"[{host}]"
+    endpoint = f"{host}:{port}/{name}"
+lines.append(f"DATABASE_URL=postgresql://{user}:{password}@{endpoint}")
 with NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as file:
     temporary = Path(file.name)
     try:

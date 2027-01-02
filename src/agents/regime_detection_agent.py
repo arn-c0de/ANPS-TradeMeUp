@@ -98,9 +98,12 @@ class RegimeDetectionAgent:
             vix_hist = market_data_provider.get_historical_data('^VIX', period='1mo')
             vix_closes = vix_hist['Close'].dropna() if vix_hist is not None and not vix_hist.empty else None
 
-            # A missing last value compares false with every threshold and
-            # would be classified as the most extreme regime.
-            current_vix = vix_closes.iloc[-1] if vix_closes is not None and not vix_closes.empty else 20.0
+            # Volatility and risk appetite rest on it, and a guess would look measured
+            if vix_closes is None or vix_closes.empty:
+                logger.warning("Failed to fetch VIX data - returning default indicators")
+                return self._get_default_indicators()
+
+            current_vix = vix_closes.iloc[-1]
             current_spy = closes.iloc[-1]
 
             # Calculate moving averages

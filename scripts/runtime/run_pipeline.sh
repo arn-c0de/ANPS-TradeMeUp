@@ -55,7 +55,7 @@ case $choice in
     1)
         echo "🚀 Running FULL PIPELINE..."
         echo ""
-        python scripts/run_full_pipeline.py
+        python scripts/run_mvp_pipeline.py --limit 5
         ;;
     2)
         echo "⚡ Running QUICK TEST..."
@@ -83,7 +83,7 @@ case $choice in
         echo "💡 Press CTRL+C to stop"
         echo ""
         while true; do
-            python scripts/run_full_pipeline.py
+            python scripts/run_mvp_pipeline.py --limit 5
             echo ""
             echo "⏳ Waiting 30 minutes before next run..."
             sleep 1800

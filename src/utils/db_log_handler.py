@@ -20,6 +20,7 @@ _PY_TO_APP_LEVEL = {
 _NOISY_PREFIXES = (
     "sqlalchemy", "uvicorn", "fastapi", "httpx", "httpcore",
     "urllib3", "asyncio", "yfinance", "hpack", "h2",
+    "werkzeug",  # one line per request, and an open dashboard sends several per second
 )
 _PRUNE_INTERVAL = 200
 

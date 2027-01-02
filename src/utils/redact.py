@@ -23,6 +23,10 @@ def _configured_secrets() -> set[str]:
         settings.secret_key, settings.openai_api_key, settings.anthropic_api_key,
         settings.news_api_key, settings.alpha_vantage_key,
         settings.postgres_password.get_secret_value(),
+        settings.api_postgres_password.get_secret_value(),
+        settings.worker_postgres_password.get_secret_value(),
+        settings.dashboard_postgres_password.get_secret_value(),
+        settings.redis_password.get_secret_value(),
         os.environ.get("DASH_PASSWORD", ""),
     }
     urls = (

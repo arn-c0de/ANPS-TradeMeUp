@@ -1,9 +1,9 @@
 # Security Policy
 
-**Last updated:** 2027-01-01  
+**Last updated:** 2027-01-02  
 **Project version:** 1.0.6
 
-ANPS-TradeMeUp is a self-hosted application for a single operator. It stores financial news, predictions and simulations in PostgreSQL, calls external LLM and market data providers, and includes a dashboard that can start processes and delete data. This policy explains how to report a vulnerability and how to run the application safely.
+ANPS-TradeMeUp, the stock market edition of ANPS (AI News Prediction System), is a self-hosted application for a single operator. It stores financial news, predictions and simulations in PostgreSQL, calls external LLM and market data providers, and includes a dashboard that can start processes and delete data. This policy explains how to report a vulnerability and how to run the application safely.
 
 ## Supported Versions
 
@@ -69,14 +69,14 @@ Test only against your own installation.
 | Dashboard (8050) | Loopback only | None locally unless `DASH_PASSWORD` is set; required for remote origins |
 | API (8000) | Loopback only | None; the API is read-only and validates hostnames |
 | PostgreSQL (5432) | Loopback only | Password from `.env` |
-| Redis (6379) | Loopback only | None; holds only cached query results |
+| Redis (6379) | Loopback only | `REDIS_PASSWORD` on new Compose installations |
 
 Anyone who can reach the dashboard can start pipelines, change settings and delete data. Treat access to it as administrator access.
 
 Built-in safeguards:
 
-- Compose does not start without `POSTGRES_PASSWORD` and `SECRET_KEY`. `./run.sh install` generates both when it creates `.env`.
-- The application containers run as an unprivileged user without Linux capabilities.
+- Compose requires `POSTGRES_PASSWORD` and `SECRET_KEY`. When creating `.env`, `./run.sh install` also generates independent passwords for the API, worker, dashboard and Redis.
+- The application containers run as an unprivileged user without Linux capabilities. Their root filesystem is read-only. Temporary files and runtime caches use `/tmp`. Logs and models are stored in the mounted data directories.
 - The Docker image installs only dependency versions whose hashes match `requirements-docker.lock`.
 - The dashboard rejects unknown hosts and state-changing requests from other origins, and it cannot be embedded in frames.
 - Database URLs are reduced to scheme and host before they are logged.
@@ -91,28 +91,39 @@ Built-in safeguards:
 - Console logs, database logs, and dashboard diagnostics mask credentials in
   newly generated messages. Historical logs require the same access controls
   and retention policy as other sensitive data.
+- Pipeline and backtest diagnostic files are written with owner-only permissions on Unix. The dashboard reads bounded log tails and rejects linked diagnostic files.
 
 ### Dashboard
 
 - The dashboard is published on loopback. For remote access, set `DASH_ALLOWED_ORIGINS` to the space-separated HTTPS origins and set a strong `DASH_PASSWORD`. Sign in as `admin`.
+- Compose uses separate networks for the dashboard, REST API and pipeline worker. They reach only their required shared services directly.
 - The HTTPS reverse proxy must preserve the public `Host` header and forward authentication to the dashboard.
 - Set the variables in Compose's `.env`, or export them before a local launch.
+- New Compose installations give the dashboard a datasource login that can read and write application rows, including the operator's portfolio, without administering the live database or its schema.
+- Existing installations can enable the login with `DASHBOARD_POSTGRES_USER` and `DASHBOARD_POSTGRES_PASSWORD`. Stop any running backtest before the switch. Initialization prepares the separate backtest database and, for an existing TradeMeUp schema owned by the database initializer, transfers only the backtest database and its application tables to the dashboard role. An unrelated owner or unrecognized set of tables stops the change.
 
 ### API
 
 - The API has no login. For external access, publish it through an authenticated HTTPS reverse proxy.
-- Add the proxy's hostname to the JSON list in `API_TRUSTED_HOSTS`, and keep `CORS_ORIGINS` limited to origins you control.
+- Add the proxy's hostname to the JSON list in `API_TRUSTED_HOSTS`. Cross-origin browser access is disabled by default. If needed, list the specific browser origins you control in `CORS_ORIGINS`.
+- API requests use read-only PostgreSQL transactions and limit each SQL statement to 15 seconds. A shorter database limit still applies.
+- The Compose API health check uses `/ready` to verify access to the database. `/health` reports that the process is running.
+- New Compose installations use a dedicated login that can read only the tables needed by the REST endpoints. A one-shot database initialization service applies migrations and provisions that login. API logs go to container output in this mode.
+- To enable the dedicated login on an existing installation, set `API_POSTGRES_USER` to an unused role name and set a separate strong `API_POSTGRES_PASSWORD` in `.env`, then recreate the stack. The initializer refuses to take over an unrelated role or enable an API role with extra permissions through `PUBLIC`. Installations without either setting continue to use their existing database login.
 - Compose publishes the API on loopback. Keep that mapping when setting up the proxy.
 - Compose supplies market data and LLM API keys only to the dashboard and worker.
 
 ### Database and Backups
 
 - Do not publish the PostgreSQL or Redis ports to the network.
+- New Compose installations give the pipeline worker its own login, with read and write access to pipeline tables only. The worker cannot read portfolio or chart overlay tables or change the schema. Existing installations can enable the dedicated login by setting both `WORKER_POSTGRES_USER` and `WORKER_POSTGRES_PASSWORD`.
+- The Compose Redis user can run only the commands required by the application's cache and health checks.
+- Existing Compose installations can enable Redis authentication by setting `REDIS_PASSWORD` in `.env` and recreating Redis and the application containers together.
 - `./run.sh test` and the test stage of `./run.sh smoke` create and remove a
   temporary database. The suite uses its own working directory and log files.
 - Backups and `.tmu` exports contain the stored data unencrypted. Store them accordingly, and import only files you trust.
-- The PostgreSQL restore script imports into a staging database and switches
-  the names after verification. Stop application connections before switching.
+- `./run.sh backup` writes a private temporary file and publishes it only after verifying the complete archive.
+- The PostgreSQL restore script opens the staging database only after restricting access to the application role and database administrators. It checks for the core TradeMeUp tables and aborts the switch if the target database changed after confirmation. The previous database is retained with connections disabled. An administrator can re-enable them with `ALTER DATABASE <previous_name> ALLOW_CONNECTIONS true`. Set `PGHOST` and `PGPORT` to select the server. Use an archive created with `pg_dump -Fc`. Legacy trusted SQL requires an explicit `--allow-plain-sql` option. Stop application connections before switching.
   The previous database remains available under the name printed by the script.
 - Compose builds the PostgreSQL and Redis images with current distribution
   security updates. Rebuild them with `docker compose build --pull --no-cache
@@ -120,17 +131,24 @@ Built-in safeguards:
 
 ### RSS Feeds
 
-- Feed URLs come from `config/rss_feeds.json`. Use HTTPS where available. If a
-  provider changes hostnames, update the configured URL to the new address.
+- Feed URLs come from `config/rss_feeds.json`. The fetcher connects directly to validated public addresses and ignores environment proxy settings. Use HTTPS where available. If a provider changes hostnames, update the configured URL to the new address.
+- NewsAPI and SEC EDGAR responses are streamed with size limits before JSON parsing. Their clients reject redirects.
+
+### Portfolio
+
+- Pasted security names are matched locally. Yahoo receives only symbols and ISINs.
+- CSV exports prefix formula-like cells with `Text: `. The portfolio importer recognizes exports with this encoding and restores the original text.
 
 ### Models
 
 - Use only model files from sources you trust.
 - The prediction agent loads XGBoost UBJSON models. Retrain existing Pickle models with `python scripts/train_prediction_model.py` to write the current format. The agent uses heuristic predictions until a native model is available.
+- The price research script stores daily prices as CSV and rebuilds the cache on demand. Older Pickle cache files are ignored.
 
 ### LLM Providers
 
 - With `openai` or `anthropic`, article text is sent to that provider. Use `ollama` to keep the analysis local.
+- Configure the final Ollama endpoint directly. The client rejects redirects for generation requests.
 - News articles are untrusted input. Treat LLM output and predictions as unverified, and do not connect them to automated trading without your own checks.
 
 ## Dependencies and Updates

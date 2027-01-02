@@ -509,3 +509,28 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+@pytest.mark.parametrize("amount, expected", [(250, 80.0), (5000, 4.0), (50_000, 1.0)])
+def test_commission_belongs_to_the_amount_invested(amount, expected):
+    """At least 1 USD per trade, otherwise half a cent for each share at 100 USD. A position takes two trades."""
+    from src.simulations.risk_calculations import commission_bps_for
+
+    assert commission_bps_for({"commission_bps": 80.0}, 100.0, amount) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("method", ["per_share_only", "capped_bps"])
+def test_cheap_stocks_pay_the_commission_twice_as_well(method):
+    """1,000 shares at 0.50 USD: half a cent for each share, to buy and to sell them."""
+    _, breakdown = TradingSimulationEngine()._estimate_penny_stock_costs(0.5, 1000, method, "up", "1d")
+    assert breakdown["commission_bps"] == pytest.approx(200.0)
+
+
+@pytest.mark.parametrize("breakdown, price, amount", [
+    ({}, 100, 250), ({"commission_bps": 9.0, "cost_method": "per_share_only"}, 0.5, 250),
+    ({"commission_bps": 9.0}, None, 250), ({"commission_bps": 9.0}, 100, 0),
+])
+def test_other_commissions_are_left_as_stored(breakdown, price, amount):
+    from src.simulations.risk_calculations import commission_bps_for
+
+    assert commission_bps_for(breakdown, price, amount) is None

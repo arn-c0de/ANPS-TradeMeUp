@@ -46,17 +46,16 @@ ARG APP_GID=1000
 RUN groupadd --gid "${APP_GID}" trademeup \
     && useradd --create-home --uid "${APP_UID}" --gid "${APP_GID}" trademeup \
     && mkdir -p /app/logs /app/models \
-    && chown -R trademeup:trademeup /app
+    && chown trademeup:trademeup /app/logs /app/models
 
-# Code comes last, ordered by how often it changes. Setting the owner here
-# avoids a chown layer that would store every file twice.
-COPY --chown=${APP_UID}:${APP_GID} alembic.ini ./
-COPY --chown=${APP_UID}:${APP_GID} config/ config/
-COPY --chown=${APP_UID}:${APP_GID} migrations/ migrations/
-COPY --chown=${APP_UID}:${APP_GID} scripts/ scripts/
-COPY --chown=${APP_UID}:${APP_GID} --chmod=755 scripts/docker/entrypoint.sh scripts/docker/
-COPY --chown=${APP_UID}:${APP_GID} tests/ tests/
-COPY --chown=${APP_UID}:${APP_GID} src/ src/
+# Keep application code owned by root, with runtime writes confined to data directories.
+COPY alembic.ini ./
+COPY config/ config/
+COPY migrations/ migrations/
+COPY scripts/ scripts/
+COPY --chmod=755 scripts/docker/entrypoint.sh scripts/docker/
+COPY tests/ tests/
+COPY src/ src/
 USER trademeup
 
 EXPOSE 8000 8050

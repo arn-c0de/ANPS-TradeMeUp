@@ -33,6 +33,8 @@
             // Load from CDN
             const script = document.createElement('script');
             script.src = 'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js';
+            script.integrity = 'sha512-BNaRQnYJYiPSqHHDb58B0yaPfCu+Wgds8Gp/gU33kqBtgNS4tSPHuGibyoeqMV/TJlSKda6FXzoEyYGjTe+vXA==';
+            script.crossOrigin = 'anonymous';
             script.crossOrigin = 'anonymous';
             script.onload = function() {
                 html2canvasLoaded = true;
@@ -70,7 +72,12 @@
      * It waits for the returned promise.
      */
     function replaceMaskIcons(clonedDocument) {
-        const icons = clonedDocument.querySelectorAll('#prediction-modal-body i.icon');
+        // It also measures text in the wide typeface, but draws the normal one, which leaves gaps
+        const style = clonedDocument.createElement('style');
+        style.textContent = '#prediction-modal-body * { font-stretch: normal !important; }';
+        clonedDocument.head.appendChild(style);
+        const icons = Array.from(clonedDocument.querySelectorAll('#prediction-modal-body i.icon'))
+            .filter((icon) => clonedDocument.defaultView.getComputedStyle(icon).display !== 'none');
         return Promise.all(Array.from(icons, async function(icon) {
             const style = clonedDocument.defaultView.getComputedStyle(icon);
             const match = style.getPropertyValue('--icon').match(/url\(["']?(data:.*?)["']?\)\s*$/);
@@ -144,7 +151,7 @@
                 scale: 2,                    // Higher scale for better quality
                 useCORS: true,              // Enable cross-origin images
                 allowTaint: true,           // Allow cross-origin content
-                backgroundColor: '#11161f', // Dark background matching theme
+                backgroundColor: '#121416', // Dark background matching theme
                 onclone: replaceMaskIcons,
                 logging: false,             // Disable debug logging
                 windowWidth: A4_WIDTH_PX,   // Set viewport width to A4

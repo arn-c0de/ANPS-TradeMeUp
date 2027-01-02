@@ -7,7 +7,7 @@
 The Agent Control Tab allows you to control the TradeMeUp pipeline directly from the GUI.
 
 **Tab:** 🎮 Agent Control  
-**File:** `src/gui/tabs/control.py`  
+**File:** `src/gui/tabs/control/`  
 **URL:** http://localhost:8050 → Tab "Agent Control"
 
 ---
@@ -50,15 +50,12 @@ Three main options to run the pipeline:
 - Agent selection via dropdown
 - Run button is enabled only after selecting an agent
 
-**Available agents:**
-- Agent 1: Ingestion
-- Agent 1.5: Quality
-- Agent 2: Content Understanding
-- Agent 3: Entity Mapping
-- Agent 4: Impact Scoring
-- Agent 4.5: Surprise
-- Agent 5: Regime Detection
-- Agent 6: Predictions
+**Available agents:** ingestion (one fetch of all feeds), data quality, content understanding, fact
+verification, entity mapping, impact scoring, surprise quantification and predictions. They run on the
+articles they have not processed. The other agents work on the results of a whole pipeline run.
+
+Only one run at a time. Status, log (`logs/pipeline_output.log`) and the list of recent runs follow the
+started process; the list is kept until the dashboard is restarted.
 
 ---
 
@@ -124,11 +121,10 @@ Articles to process: 10
 ### 5. Recent Executions
 
 History of recent pipeline runs:
-- Timestamp
-- Pipeline type
-- Status (Success/Failed)
+- Start time
+- Run
 - Duration
-- Articles processed
+- Result (running, completed, failed)
 
 ---
 
@@ -142,19 +138,14 @@ History of recent pipeline runs:
 create_layout()
 # Builds the tab layout with all controls
 
-run_pipeline_command(command_type, options)
-# Starts the pipeline as a subprocess
-# command_type: 'full', 'quick', or agent name
-# options: dict containing limit, force, verbose
+_launch_wrapper(script, args, title=..., details=...)
+# Starts a wrapper script from scripts/ in the background, one at a time
 
-get_process_output(process)
-# Reads output from the running process
-
-format_pipeline_status(status)
-# Formats the status display
+_run_view()
+# Log, badge and status of the latest run
 
 get_recent_executions()
-# Loads execution history
+# The runs since the dashboard was started
 ```
 
 ### Process Management
@@ -191,10 +182,7 @@ Enables the button only when an agent is selected.
 ### 2. Run Full Pipeline
 ```python
 @app.callback(
-    [Output("store-pipeline-state", "data"),
-     Output("pipeline-log", "value"),
-     Output("badge-pipeline-status", "children"),
-     Output("badge-pipeline-status", "color")],
+    _PIPELINE_OUTPUTS,  # log, badge text, badge color, status
     Input("btn-run-full-pipeline", "n_clicks"),
     State(...)
 )
@@ -354,7 +342,7 @@ Stop-Process -Id <PID> -Force
 ## 📚 Files
 
 ```
-src/gui/tabs/control.py          # Control Tab implementation
+src/gui/tabs/control/            # Control Tab implementation
 src/gui/app.py                   # Callbacks for Control
 scripts/run_mvp_pipeline.py      # Full pipeline script
 test_quick.py                    # Quick test script

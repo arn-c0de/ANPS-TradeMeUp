@@ -132,7 +132,7 @@ def simulate(actual_return_pct):
     engine._resolve_actual_return = lambda *_: (None, actual_return_pct)
     engine.exit_calculator = SimpleNamespace(calculate_exit_levels=lambda **_: {})
     prediction = SimpleNamespace(
-        prediction_id=uuid.uuid4(), entity_id="AAPL", horizon="5d", confidence=0.8,
+        prediction_id=uuid.uuid4(), entity_id="AAPL", horizon="1d", confidence=0.8,
         calibrated_confidence=None, direction_probabilities={"up": 0.8, "down": 0.2},
         expected_return={"mean": 0.03}, timestamp=NOW, created_at=NOW,
     )
@@ -158,7 +158,7 @@ def test_simulation_prefers_the_return_over_the_horizon():
 
 
 def test_popup_shows_the_result_after_the_horizon():
-    from src.gui.helpers.prediction_details_popup import _build_horizon_result
+    from src.gui.helpers.prediction_details.performance import _build_horizon_result
 
     outcome = SimpleNamespace(horizon_return=-3.0, horizon_correct=False, horizon_resolved_at=NOW)
     assert "-3.00%" in str(_build_horizon_result(SimpleNamespace(horizon="5d", outcome=[outcome])))
@@ -201,16 +201,17 @@ def test_holding_costs_include_the_weekend():
 
 
 def test_costs_match_the_position_taken():
-    # The 1 USD minimum commission on a 250 USD position
+    # The 1 USD minimum commission on a 250 USD position, for buying and for selling it
     simulation = simulate(None)
-    assert simulation.cost_breakdown["commission_bps"] == pytest.approx(40.0)
+    assert simulation.cost_breakdown["commission_bps"] == pytest.approx(80.0)
     position = simulation.simulation_metadata["position_info"]
     assert position["shares"] * 100.0 == pytest.approx(250.0)
 
 
 @pytest.mark.requires_database
 def test_dashboard_accuracy_per_horizon():
-    from src.gui.tabs.dashboard import create_horizon_accuracy, get_horizon_accuracy
+    from src.agents.meta_strategy_agent import ENSEMBLE_MODEL_VERSION
+    from src.gui.tabs.dashboard.accuracy import create_horizon_accuracy, get_horizon_accuracy
     from src.models.database import engine
     from src.models.entities import Entity
     from src.models.predictions import Prediction, PredictionOutcome
@@ -223,13 +224,14 @@ def test_dashboard_accuracy_per_horizon():
         try:
             db.add(Entity(entity_id=run, entity_type="company", entity_name=run))
             db.flush()
-            # Three rises, one fall; the last outcome is outside the 30 days
-            for realised, correct, age in ((5.0, True, 1), (4.0, True, 1), (3.0, False, 1),
-                                           (-3.0, False, 1), (9.0, True, 60)):
+            # Three rises, one fall; then one outside the 30 days, and an ensemble that repeats the first
+            for realised, correct, age, model in (
+                    (5.0, True, 1, run), (4.0, True, 1, run), (3.0, False, 1, run), (-3.0, False, 1, run),
+                    (9.0, True, 60, run), (5.0, True, 1, ENSEMBLE_MODEL_VERSION)):
                 prediction = Prediction(
                     prediction_id=uuid.uuid4(), entity_id=run, timestamp=now, horizon="20d",
                     direction_probabilities={"up": 1.0}, expected_return={"mean": 0.01},
-                    confidence=0.5, model_version=run)
+                    confidence=0.5, model_version=model)
                 db.add(prediction)
                 db.flush()
                 ids.append(prediction.prediction_id)

@@ -59,7 +59,8 @@ def mapped_articles():
             ProcessedNews(news_id=i, event_type="crisis", confidence=0.9,
                           sentiment={"overall": 0.8, "confidence": 0.9}) for i in ids
         ])
-        db.add_all([NewsEntityMapping(news_id=i, entity_id=t) for i in ids for t in tickers])
+        db.add_all([NewsEntityMapping(news_id=i, entity_id=t, exposure_type="direct", confidence=0.9)
+                    for i in ids for t in tickers])
         db.commit()
     yield SimpleNamespace(ids=ids, tickers=tickers)
     with SessionLocal() as db:

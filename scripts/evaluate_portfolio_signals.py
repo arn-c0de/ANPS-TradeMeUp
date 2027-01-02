@@ -13,49 +13,23 @@ from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from statistics import mean, stdev
-from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from sqlalchemy import select
-
-from src.agents.meta_strategy_agent import ENSEMBLE_MODEL_VERSION
-from src.models.database import get_scoped_session
-from src.models.entities import Entity
-from src.models.predictions import Prediction
-from src.services.entity_queries import predictable_entity_ids
 from src.services.horizon_outcomes import forward_return, normalize_daily_bars
 from src.services.market_data import market_data, period_covering
 from src.services.portfolio_advice import (
     BUY_SCORE,
     REDUCE_SCORE,
-    SIGNAL_HORIZONS,
     SIGNAL_MAX_AGE_DAYS,
     combine_predictions,
+    load_past_predictions,
 )
 
 SESSIONS = 20
 THRESHOLDS = (0.05, 0.10, 0.15, 0.20, 0.30)
 MIN_PEERS = 5  # securities a week needs for a meaningful average
 MIN_WEEKS = 12  # the 20-session windows overlap, so these are about 3 independent ones
-
-
-def load_predictions(since: datetime) -> list[SimpleNamespace]:
-    """Predictions since a date, newest first."""
-    with get_scoped_session() as db:
-        rows = db.execute(
-            select(
-                Prediction.entity_id, Entity.entity_name, Prediction.horizon, Prediction.created_at,
-                Prediction.direction_probabilities, Prediction.expected_return, Prediction.confidence,
-            )
-            .join(Entity, Entity.entity_id == Prediction.entity_id)
-            .where(Prediction.created_at >= since, Prediction.horizon.in_(SIGNAL_HORIZONS),
-                   Prediction.model_version != ENSEMBLE_MODEL_VERSION,
-                   Prediction.entity_id.in_(predictable_entity_ids()))
-            .order_by(Prediction.created_at.desc())
-        ).mappings().all()
-    # Without the calibrated confidence: it may have been added with later knowledge
-    return [SimpleNamespace(**row, calibrated_confidence=None, related_news_ids=None) for row in rows]
 
 
 def observe(predictions: list, bars: dict, weeks: int, now: datetime) -> dict[datetime, list[tuple[float, float]]]:
@@ -104,6 +78,16 @@ def verdict(excess: list[float], buy: bool) -> str:
     return "worked the wrong way" if advantage < -2 * error else "no clear effect"
 
 
+def readiness(first: datetime, count: int, now: datetime) -> str:
+    """When a verdict is possible, from the first prediction and their number."""
+    needed = timedelta(weeks=MIN_WEEKS + SESSIONS // 5)  # 20 sessions are four weeks
+    if first + needed > now:
+        return (f"There is enough history for a verdict from about {first + needed:%Y-%m-%d}, "
+                "if the pipeline keeps running.")
+    return (f"Only {count} predictions since {first:%Y-%m-%d}: most weeks have too few. If the pipeline runs "
+            f"all the time from now on, a verdict is possible from about {now + needed:%Y-%m-%d}.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--weeks", type=int, default=26, help="past weeks to check (default: 26)")
@@ -113,7 +97,7 @@ def main() -> None:
 
     now = datetime.now(UTC)
     days = args.weeks * 7 + SIGNAL_MAX_AGE_DAYS
-    predictions = load_predictions(now - timedelta(days=days))
+    predictions = load_past_predictions(now - timedelta(days=days))
     counts = defaultdict(int)
     for prediction in predictions:
         counts[prediction.entity_id] += 1
@@ -129,6 +113,8 @@ def main() -> None:
             bars[ticker] = normalize_daily_bars(market_data.get_historical_data(ticker, period=period))
 
     observations = observe(predictions, bars, args.weeks, now)
+    if predictions and len(observations) < MIN_WEEKS:
+        print(readiness(predictions[-1].created_at, len(predictions), now))
     if not observations:
         print(f"No week with at least {MIN_PEERS} signals whose {SESSIONS} sessions have ended. "
               "Let the pipeline run for some more weeks and try again.")

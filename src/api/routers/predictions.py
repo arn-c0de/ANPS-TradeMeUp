@@ -8,9 +8,9 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import Numeric, case, cast, func, select
 from sqlalchemy.orm import Session
 
+from src.api.database import get_api_db
 from src.api.date_range import DateBound, range_bounds
 from src.api.parameters import DatabaseText
-from src.models.database import get_db
 from src.models.entities import Entity
 from src.models.predictions import Prediction
 from src.utils.json_helpers import ensure_dict
@@ -42,7 +42,7 @@ def list_predictions(
     start_date: DateBound | None = Query(None, description="Start date"),
     end_date: DateBound | None = Query(None, description="End date (a plain date includes that day)"),
     limit: int = Query(50, ge=1, le=200, description="Maximum results"),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_api_db)
 ):
     """
     List predictions with optional filters.
@@ -102,7 +102,7 @@ def list_predictions(
 @router.get("/{prediction_id}", response_model=PredictionResponse)
 def get_prediction(
     prediction_id: UUID,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_api_db)
 ):
     """Get detailed information for a specific prediction."""
     prediction = db.scalars(
@@ -128,7 +128,7 @@ def get_prediction(
 
 
 @router.get("/statistics/summary")
-def get_statistics(db: Session = Depends(get_db)):
+def get_statistics(db: Session = Depends(get_api_db)):
     """Get overall prediction statistics."""
     # Compare JSON numbers at PostgreSQL's native numeric precision. A large
     # JSON number can exceed the range of a double precision cast.
@@ -143,20 +143,23 @@ def get_statistics(db: Session = Depends(get_db)):
     )
     yesterday = datetime.now(UTC) - timedelta(days=1)
     confidence = Prediction.confidence
-    total, bullish, bearish, avg_confidence, recent = db.execute(select(
+    legacy = func.jsonb_typeof(Prediction.direction_probabilities) == 'string'
+    total, bullish, bearish, avg_confidence, recent, legacy_rows = db.execute(select(
         func.count(),
-        func.count().filter(up > missing, up >= down, up >= flat),
-        func.count().filter(down > up, down >= flat),
+        func.count().filter(up > down, up > flat),
+        func.count().filter(down > up, down > flat),
         func.avg(cast(confidence, Numeric)).filter(
             confidence > float("-inf"), confidence < float("inf"),
         ),
         func.count().filter(Prediction.timestamp >= yesterday),
+        func.count().filter(legacy),
     )).one()
 
-    # Rows carried over from the SQLite era hold the payload as a JSON string
-    for raw_probabilities in db.scalars(select(Prediction.direction_probabilities).where(
-        func.jsonb_typeof(Prediction.direction_probabilities) == 'string'
-    )):
+    # Rows carried over from the SQLite era hold the payload as a JSON string.
+    # Counted above, so that a database without them is read only once.
+    for raw_probabilities in db.scalars(
+        select(Prediction.direction_probabilities).where(legacy)
+    ) if legacy_rows else ():
         direction = direction_from_probabilities(raw_probabilities)
         bullish += direction == 'up'
         bearish += direction == 'down'

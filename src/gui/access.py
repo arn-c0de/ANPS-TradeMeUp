@@ -39,6 +39,16 @@ def protect_dashboard(server):
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"
+        response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+        response.headers["Content-Security-Policy"] = (
+            "base-uri 'none'; frame-ancestors 'none'; form-action 'self'; object-src 'none'"
+        )
+        static_asset = request.path.startswith(("/assets/", "/_dash-component-suites/"))
+        if not static_asset or response.status_code not in (200, 206, 304):
+            response.headers["Cache-Control"] = "no-store"
+        else:
+            response.cache_control.public = False
+            response.cache_control.private = True
         return response
 
     @server.before_request

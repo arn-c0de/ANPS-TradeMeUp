@@ -1,6 +1,8 @@
 """System Health Tab — agent status, DB stats, and centralised log viewer."""
 
 import json
+import logging
+import re
 
 import dash
 import dash_bootstrap_components as dbc
@@ -8,9 +10,22 @@ from dash import Input, Output, State, dcc, html
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
+from src.gui.tabs.system_status import (
+    agent_status,
+    funnel_view,
+    load_agent_results,
+    load_funnel,
+)
 from src.gui.utils.callbacks import safe_callback
 from src.gui.utils.icons import icon_text, strip_emoji
-from src.gui.utils.ticks import live_callback, require_active_tab, tab_tick
+from src.gui.utils.ticks import (
+    active_tab_state,
+    live_callback,
+    require_active_tab,
+    tab_opened,
+    tab_tick,
+)
+from src.gui.utils.time_format import local_time
 from src.models.analysis import (
     FactVerification,
     ImpactScore,
@@ -32,10 +47,12 @@ from src.utils.redact import redact_log_details, redact_text
 # ── constants ─────────────────────────────────────────────────────────────────
 # The stats panels refresh on the shared 5-second interval. A slightly longer
 # TTL collapses that polling - across every open tab - into one query round.
+logger = logging.getLogger(__name__)
+
 DB_STATS_TTL = 10
 
 _SOURCES = ["all", "pipeline", "agent", "simulation", "ingestion", "api", "gui", "system"]
-_LEVELS  = ["all", "ERROR", "WARNING", "SUCCESS", "INFO", "DEBUG"]
+_LEVELS  = ["all", "problems", "ERROR", "WARNING", "SUCCESS", "INFO", "DEBUG"]
 _COUNTS  = [50, 100, 250, 500]
 
 _LEVEL_COLOR = {
@@ -74,7 +91,7 @@ def create_layout():
                     dbc.CardBody(html.Div(id="pipeline-stats", className="load-area"))
                 ])
             ], lg=6)
-        ], className="mb-3"),
+        ], className="g-3 mb-3"),
 
         # Row 3 — Server Log Viewer
         dbc.Row([
@@ -89,15 +106,16 @@ def create_layout():
                                        size="sm", color="secondary", outline=True),
                             dbc.Button(icon_text("download", "Export"), id="logs-export-btn",
                                        size="sm", color="secondary", outline=True),
-                            dbc.Button(icon_text("trash-2", "Clear"), id="logs-clear-btn",
-                                       size="sm", color="danger", outline=True),
+                            dcc.ConfirmDialogProvider(
+                                dbc.Button(icon_text("trash-2", "Clear"), size="sm", color="danger", outline=True),
+                                id="logs-clear-btn", message="Delete all server logs? This cannot be undone."),
                         ], className="card-tools"),
                     ]),
                     dbc.CardBody([
                         # Filter bar
-                        dbc.Row([
+                        dbc.Row(className="g-2 mb-3", children=[
                             dbc.Col([
-                                dbc.Label("Source", className="small text-muted mb-1"),
+                                dbc.Label("Source", html_for="logs-source-filter", className="small text-muted mb-1"),
                                 dcc.Dropdown(
                                     id="logs-source-filter",
                                     options=[{"label": s.capitalize(), "value": s}
@@ -108,7 +126,7 @@ def create_layout():
                                 )
                             ], md=2),
                             dbc.Col([
-                                dbc.Label("Level", className="small text-muted mb-1"),
+                                dbc.Label("Level", html_for="logs-level-filter", className="small text-muted mb-1"),
                                 dcc.Dropdown(
                                     id="logs-level-filter",
                                     options=[{"label": level.capitalize(), "value": level} for level in _LEVELS],
@@ -117,7 +135,7 @@ def create_layout():
                                 )
                             ], md=2),
                             dbc.Col([
-                                dbc.Label("Show last", className="small text-muted mb-1"),
+                                dbc.Label("Show last", html_for="logs-count-filter", className="small text-muted mb-1"),
                                 dcc.Dropdown(
                                     id="logs-count-filter",
                                     options=[{"label": str(n), "value": n} for n in _COUNTS],
@@ -126,7 +144,7 @@ def create_layout():
                                 )
                             ], md=2),
                             dbc.Col([
-                                dbc.Label("Search", className="small text-muted mb-1"),
+                                dbc.Label("Search", html_for="logs-search", className="small text-muted mb-1"),
                                 dbc.Input(
                                     id="logs-search",
                                     placeholder="Filter messages…",
@@ -135,7 +153,7 @@ def create_layout():
                                     maxLength=200,
                                 )
                             ], md=6),
-                        ], className="mb-3"),
+                        ]),
 
                         # Log table
                         html.Div(
@@ -173,7 +191,9 @@ def _query_logs(source: str, level: str, count: int, search: str) -> list:
             stmt = select(SystemLog).order_by(SystemLog.timestamp.desc())
             if source and source != "all":
                 stmt = stmt.where(SystemLog.source == source)
-            if level and level != "all":
+            if level == "problems":
+                stmt = stmt.where(SystemLog.level.in_(["WARNING", "ERROR", "CRITICAL"]))
+            elif level and level != "all":
                 stmt = stmt.where(SystemLog.level == level)
             if isinstance(search, str) and search:
                 stmt = stmt.where(SystemLog.message.icontains(search[:200], autoescape=True))
@@ -182,7 +202,7 @@ def _query_logs(source: str, level: str, count: int, search: str) -> list:
             rows = db.scalars(stmt.limit(count)).all()
             return [{
                 "log_id":    r.log_id,
-                "timestamp": r.timestamp.strftime("%Y-%m-%d %H:%M:%S") if r.timestamp else "",
+                "timestamp": local_time(r.timestamp).strftime("%Y-%m-%d %H:%M:%S") if r.timestamp else "",
                 "level":     r.level or "INFO",
                 "source":    redact_text(r.source or ""),
                 "component": redact_text(r.component or ""),
@@ -193,29 +213,54 @@ def _query_logs(source: str, level: str, count: int, search: str) -> list:
         return []
 
 
+def _group_repeats(rows: list) -> list[tuple[dict, int]]:
+    """Merge neighbours that differ only in numbers, ids or symbols: (newest, how many)."""
+    groups = []
+    last = None
+    for row in rows:
+        # Words with digits or in capitals are what changes: counts, ids, tickers
+        pattern = re.sub(r"[0-9a-f]{8}-[0-9a-f-]{27}|\b(?:\w*\d\w*|[A-Z]{2,})\b", "#",
+                         f"{row['message']} {row['details'] or ''}")
+        key = (row["level"], row["source"], row["component"], pattern)
+        if key == last:
+            groups[-1][1] += 1
+        else:
+            groups.append([row, 1])
+        last = key
+    return [tuple(group) for group in groups]
+
+
+def _split_traceback(row: dict) -> tuple[str, str]:
+    """Message with the error itself, and the technical details as text."""
+    message, _, trace = row["message"].partition("Traceback (most recent call last)")
+    details = row["details"]
+    if isinstance(details, dict) and isinstance(details.get("exception"), str):
+        rest = {key: value for key, value in details.items() if key != "exception"}
+        text = details["exception"] + (f"\n{json.dumps(rest, indent=2, default=str)}" if rest else "")
+    elif details:
+        text = json.dumps(details, indent=2, default=str)
+    else:
+        text = f"Traceback (most recent call last){trace}" if trace else ""
+    return message.strip(), text.strip()
+
+
 def _render_log_table(rows: list) -> html.Div:
     if not rows:
         return html.Div(html.P("No log entries found.", className="text-muted small p-2"))
 
     tr_list = []
-    for r in rows:
+    for r, repeats in _group_repeats(rows):
         color = _LEVEL_COLOR.get(r["level"], "secondary")
         badge = dbc.Badge(r["level"], color=color, className="me-1",
                           style={"minWidth": "64px", "textAlign": "center"})
 
-        detail_section = html.Div()
-        if r["details"]:
-            try:
-                pretty = json.dumps(r["details"], indent=2)
-                detail_section = html.Pre(
-                    pretty,
-                    className="text-muted small mt-1 mb-0 p-1",
-                    style={"background": "var(--surface-2)", "borderRadius": "4px",
-                           "fontSize": "0.72rem", "whiteSpace": "pre-wrap",
-                           "maxHeight": "120px", "overflowY": "auto"},
-                )
-            except Exception:
-                pass
+        message, details = _split_traceback(r)
+        detail_section = html.Details([
+            html.Summary("Details", className="text-muted small"),
+            html.Pre(details, className="text-muted small mt-1 mb-0 p-1", style={
+                "background": "var(--surface-2)", "borderRadius": "4px", "fontSize": "0.72rem",
+                "whiteSpace": "pre-wrap", "maxHeight": "320px", "overflowY": "auto"}),
+        ]) if details else None
 
         tr_list.append(html.Tr([
             html.Td(r["timestamp"], className="text-muted small pe-2",
@@ -228,7 +273,10 @@ def _render_log_table(rows: list) -> html.Div:
             html.Td([
                 html.Span(f"{r['component']} · ", className="text-muted small")
                 if r["component"] else html.Span(),
-                html.Span(strip_emoji(r["message"])),
+                html.Span(strip_emoji(message)),
+                dbc.Badge(f"{repeats} similar", color="secondary", className="ms-2",
+                          title="Messages that differ only in numbers, ids or symbols. Search or export to see each one.")
+                if repeats > 1 else None,
                 detail_section,
             ], style={"wordBreak": "break-word"}),
         ], className=f"table-{'danger' if r['level']=='ERROR' else 'warning' if r['level']=='WARNING' else ''}"))
@@ -236,37 +284,12 @@ def _render_log_table(rows: list) -> html.Div:
     return dbc.Table(
         [html.Tbody(tr_list)],
         bordered=False, hover=True, responsive=True,
-        size="sm", className="text-light mb-0",
+        size="sm", className="text-light mb-0 log-table",
     )
 
 
-def get_agent_status():
-    agents = [
-        ("1",    "Data Ingestion"),
-        ("1.5",  "Data Quality"),
-        ("2",    "Content Understanding"),
-        ("2.5",  "Fact Verification"),
-        ("3",    "Entity Mapping"),
-        ("4",    "Impact Scoring"),
-        ("4.5",  "Surprise Quantification"),
-        ("5",    "Market Regime Detection"),
-        ("5.5",  "Signal Decay"),
-        ("5.6",  "Correlation Analysis"),
-        ("6",    "Predictions"),
-        ("6.5",  "Confidence Calibration"),
-        ("7",    "Meta-Strategy"),
-        ("7.5",  "Scenario Generation"),
-        ("12.5", "Model Performance Monitor"),
-        ("13",   "A/B Testing Framework"),
-    ]
-    return html.Div([
-        html.Div([
-            html.Span(className="status-dot", title="Operational"),
-            html.Span(name, className="agent-name"),
-            html.Span(aid, className="agent-id"),
-        ], className="agent-chip")
-        for aid, name in agents
-    ], className="agent-grid")
+def get_agent_status(engine):
+    return agent_status(load_agent_results(engine))
 
 
 @cached_query(key_prefix="system:table_counts", ttl=DB_STATS_TTL)
@@ -300,9 +323,10 @@ def get_db_statistics(engine):
             for k, v in stats.items()
         ], className="kv-grid")
     except Exception:
+        logger.exception("System health: the table counts failed")
         return html.Div([
             html.P(icon_text("triangle-alert", "Unable to load statistics"), className="text-warning mb-2"),
-            html.Small("Run the pipeline to generate data.", className="text-muted")
+            html.Small("Details are in the server log.", className="text-muted")
         ])
 
 
@@ -328,12 +352,14 @@ def get_pipeline_stats(engine):
                 html.Div(f"{rate:.1f}%", className="metric-value"),
             ], className="mb-2"),
             dbc.Progress(value=rate, color="success", className="mb-2"),
-            html.Small(f"{processed:,} of {total_news:,} articles", className="text-muted"),
+            html.Small(f"{processed:,} of {total_news:,} articles", className="text-muted d-block mb-3"),
+            funnel_view(load_funnel(engine)),
         ])
     except Exception:
+        logger.exception("System health: the pipeline progress failed")
         return html.Div([
             html.P(icon_text("triangle-alert", "Unable to load pipeline stats"), className="text-warning mb-2"),
-            html.Small("Database may be empty.", className="text-muted"),
+            html.Small("Details are in the server log.", className="text-muted"),
         ])
 
 
@@ -344,8 +370,9 @@ def register_callbacks(app):
     @live_callback(app, Output("agent-status", "children"),
                   tab_tick("system"),
                   prevent_initial_call=True)
+    @safe_callback(default_return=html.Div("Unable to load the agents", className="text-warning"))
     def _agent_status(n):
-        return get_agent_status()
+        return get_agent_status(_engine)
 
     @live_callback(app, Output("db-statistics", "children"),
                   tab_tick("system"),
@@ -381,10 +408,11 @@ def register_callbacks(app):
          Input("logs-count-filter",  "value"),
          Input("logs-search",        "value"),
          Input("logs-action-status", "children"),
-         Input("tabs", "active_tab")],
+         tab_opened("system")],
+        active_tab_state(),
         prevent_initial_call=True,
     )
-    def _refresh_logs(btn, live_n, source, level, count, search, _action, active_tab):
+    def _refresh_logs(btn, live_n, source, level, count, search, _action, _opened, active_tab):
         require_active_tab(active_tab, "system")
         rows = _query_logs(source or "all", level or "all", count or 100, search or "")
         badge = dbc.Badge(f"{len(rows)} entries", color="secondary", className="small")
@@ -417,7 +445,7 @@ def register_callbacks(app):
     # ── clear ─────────────────────────────────────────────────────────────────
     @app.callback(
         Output("logs-action-status", "children"),
-        Input("logs-clear-btn", "n_clicks"),
+        Input("logs-clear-btn", "submit_n_clicks"),
         prevent_initial_call=True,
     )
     def _clear_logs(n_clicks):

@@ -22,12 +22,24 @@ own reading of the article.
     {{
       "text": "<name as written in the article>",
       "type": "<company or sector>",
-      "ticker": "<stock ticker symbol, or null if unknown>",
+      "ticker": "<ticker as on Yahoo Finance, or null if unknown>",
       "confidence": <how clearly the article names it, 0.0-1.0>,
       "exposure_type": "<direct, indirect or supply_chain>",
       "sentiment": <likely effect of this news on the share price of THIS entity, -1.0 to 1.0>
     }}
-  ]
+  ],
+  "relations": [
+    {{
+      "from": "<ticker or name of an entity listed above>",
+      "to": "<ticker or name of another entity listed above>",
+      "type": "<one of the relation types listed below>",
+      "effect": <likely effect of this news on the share price of "to" through this relation, -1.0 to 1.0, null if unclear>,
+      "confidence": <how clearly the article states the relation, 0.0-1.0>,
+      "mechanism": "<why the news reaches 'to', at most 15 words>",
+      "evidence": "<the words of the article that state it, at most 20 words>"
+    }}
+  ],
+  "topics": ["<topics listed below that the article is about>"]
 }}
 
 List at most 6 key facts, the most important ones first.
@@ -55,8 +67,10 @@ involved, not the tone of the writing:
 Use the full range. Bad news must produce a negative number. A neutral or
 procedural article must be near 0.0. Do not default to a mildly positive score.
 
-Entities - the publicly traded companies and the industry sectors (Technology,
-Finance, Healthcare, etc.) that are the SUBJECT of the news:
+Entities - the publicly traded companies and the sectors (one of Technology,
+Finance, Healthcare, Energy, Consumer, Industrial, Materials, Utilities, Real
+Estate or Telecom) that are the SUBJECT of the news. Countries, indices,
+currencies, cryptocurrencies and central banks are no sectors:
 - direct: company explicitly discussed as the main subject
 - indirect: sector or related companies affected
 - supply_chain: supply chain relationships
@@ -67,7 +81,33 @@ Judge the sentiment of every entity on its own, on the same scale. The same news
 can help one company and hurt another: if A wins a lawsuit against B, A is
 positive and B is negative. The same goes for market share, lost orders and the
 two sides of a takeover.
+For a sector, judge the shares of its companies: rising oil prices are good for
+Energy, even if their cause is a war.
+Without a US listing, add the exchange suffix to the ticker: Airbus is AIR.PA, Anglo
+American is AAL.L. The bare AIR and AAL are other companies.
 Use an empty list if the article names no tradeable company or sector.
+
+Relations - at most 5, only between companies in "entities", and only if the article
+itself states them. Do not add what you know from elsewhere, and do not relate
+companies merely because both are mentioned. "from" is the side that acts on "to":
+- supplies: "from" delivers goods or services to "to"
+- competes_with: rivals in the same market
+- acquires: "from" buys or wants to buy "to"
+- sues: "from" takes legal action against "to"
+- partners_with: joint project or alliance
+- invests_in: "from" holds or buys a stake in "to"
+- affects: any other stated influence of "from" on "to"
+If the article gives a reason why "to" gains or loses, "effect" is a number, not null.
+Use an empty list if the article states none, which is the usual case.
+
+Topics - at most 4, only what the article is mainly about, with exactly these words:
+ai, semiconductors, data_centers, cybersecurity, electric_vehicles, renewables,
+nuclear, tariffs, sanctions, interest_rates, inflation, labor, antitrust,
+regulation, media, housing, defense,
+supply_shortage, consumer_demand, drug_approval, crypto, oil, natural_gas, gold,
+copper, lithium, rare_earths, usa, china, europe, japan, taiwan, india, russia,
+middle_east
+Use an empty list if none fits.
 
 Article Title: {title}
 Article Content: {content}

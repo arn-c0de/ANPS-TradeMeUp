@@ -88,7 +88,9 @@ class SignalDecayAgent:
 
         return max(0.0, decayed_impact)  # Ensure non-negative
 
-    def _model_decay_no_commit(self, db: Session, news_id: str, impact_score: float) -> SignalDecayModel:
+    def _model_decay_no_commit(
+        self, db: Session, news_id: str, impact_score: float, event_types: dict[str, str] | None = None,
+    ) -> SignalDecayModel:
         """
         Create signal decay model without committing (for batch operations).
 
@@ -96,18 +98,20 @@ class SignalDecayAgent:
             db: Database session
             news_id: UUID of news article
             impact_score: Initial impact score
+            event_types: Event type per news id, loaded for a whole batch
 
         Returns:
             SignalDecayModel object (not yet committed)
         """
-        # Fetch article to get event type
         from src.models.processed_news import ProcessedNews
 
-        processed = db.scalar(select(ProcessedNews).where(
-            ProcessedNews.news_id == news_id
-        ).limit(1))
-
-        event_type = processed.event_type if processed else 'default'
+        if event_types is None:
+            event_type = db.scalar(select(ProcessedNews.event_type).where(
+                ProcessedNews.news_id == news_id
+            ).limit(1))
+        else:
+            event_type = event_types.get(str(news_id))
+        event_type = event_type or 'default'
 
         # Get event-specific parameters
         half_life_days = self.EVENT_HALF_LIVES.get(event_type, self.EVENT_HALF_LIVES['default'])
@@ -115,7 +119,7 @@ class SignalDecayAgent:
 
         # Effective window: time until impact < 5% of original
         # e^(-λt) = 0.05 → t = -ln(0.05) / λ
-        effective_window_days = int(-math.log(0.05) / decay_rate_per_day)
+        effective_window_days = math.ceil(-math.log(0.05) / decay_rate_per_day)
 
         # Create model
         decay_model = SignalDecayModel(
@@ -253,12 +257,23 @@ class SignalDecayAgent:
             windows = []
             decay_models = []
 
+            from src.models.processed_news import ProcessedNews
+
+            # One query for the batch, not one per article
+            event_types = {
+                str(news_id): event_type for news_id, event_type in db.execute(
+                    select(ProcessedNews.news_id, ProcessedNews.event_type)
+                    .where(ProcessedNews.news_id.in_([score.news_id for score in impact_scores]))
+                )
+            }
+
             for score in impact_scores:
                 try:
                     model = self._model_decay_no_commit(
                         db,
                         news_id=str(score.news_id),
-                        impact_score=score.impact_score
+                        impact_score=score.impact_score,
+                        event_types=event_types,
                     )
                     decay_models.append(model)
                     stats['processed'] += 1

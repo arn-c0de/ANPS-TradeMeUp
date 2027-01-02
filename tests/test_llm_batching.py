@@ -1,7 +1,7 @@
 """Parallel LLM calls, and the calls the pipeline must not make at all."""
 import threading
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +12,7 @@ from src.agents import entity_mapping_agent as entity_module
 from src.agents.content_understanding_agent import ContentUnderstandingAgent
 from src.agents.entity_mapping_agent import MAX_ENTITY_ATTEMPTS, EntityMappingAgent
 from src.agents.fact_verification_agent import FactVerificationAgent, worth_verifying
+from src.config.settings import settings
 from src.models.analysis import FactVerification, ImpactScore
 from src.models.database import SessionLocal
 from src.models.entities import Entity, NewsEntityMapping
@@ -21,8 +22,8 @@ from src.services.llm_service import (
     ANTHROPIC_TIMEOUT,
     LLMService,
     TokenUsage,
-    is_provider_failure,
     _is_worth_retrying,
+    is_provider_failure,
     map_llm_calls,
     shared_prefix,
 )
@@ -579,6 +580,23 @@ def test_articles_without_a_predictable_entity_are_not_verified(articles, entity
 
 
 @pytest.mark.requires_database
+@pytest.mark.parametrize("extra_days, expected", [(-1, 1), (1, 0)])
+def test_old_articles_are_not_verified(articles, extra_days, expected):
+    """Every check is paid for, and nothing uses the result for an old article."""
+    age = timedelta(days=settings.max_news_age_days + extra_days)
+    with SessionLocal() as db:
+        db.get(RawNews, articles.ids[0]).published_at = datetime.now(UTC) - age
+        db.add(ProcessedNews(news_id=articles.ids[0], key_facts=[], sentiment={}))
+        db.add(Entity(entity_id=articles.run, entity_type="company", entity_name="x"))
+        db.flush()
+        db.add(ImpactScore(news_id=articles.ids[0], entity_id=articles.run, impact_score=0.9))
+        db.commit()
+        found = db.scalars(select(ProcessedNews.news_id).where(
+            ProcessedNews.news_id == articles.ids[0], worth_verifying())).all()
+    assert len(found) == expected
+
+
+@pytest.mark.requires_database
 def test_only_important_articles_with_claims_are_verified_by_the_llm(articles):
     with SessionLocal() as db:
         db.add_all([
@@ -601,3 +619,59 @@ def test_only_important_articles_with_claims_are_verified_by_the_llm(articles):
     assert f"Article Title: {articles.run}-1" in prompt
     methods = {i: row.verification_method for i, row in _stored(FactVerification, articles.ids).items()}
     assert methods == {articles.ids[0]: "no_claims", articles.ids[1]: "llm_cross_check"}
+
+
+@pytest.mark.requires_database
+def test_an_article_without_direction_leads_to_no_prediction(articles):
+    """Neutral for the company, good for it, and neutral but a surprise."""
+    from src.agents.prediction_agent import PredictionAgent
+
+    breakdowns = [
+        {"entity_sentiment": 0.0, "surprise_factor": 1.0},
+        {"entity_sentiment": None, "surprise_factor": 1.0},
+        {"entity_sentiment": 0, "surprise_factor": 1.6},
+    ]
+    with SessionLocal() as db:
+        db.add(Entity(entity_id=articles.run, entity_type="company", entity_name="Test"))
+        db.add_all([ProcessedNews(news_id=i, sentiment={"overall": 0.4}) for i in articles.ids])
+        db.flush()
+        db.add_all([
+            ImpactScore(news_id=i, entity_id=articles.run, impact_score=0.9, impact_breakdown=breakdown,
+                        created_at=datetime.now(UTC))
+            for i, breakdown in zip(articles.ids, breakdowns, strict=True)
+        ])
+        db.commit()
+        found = PredictionAgent()._find_impact_without_predictions(db, 1000)
+        assert {impact.news_id for impact in found} & set(articles.ids) == set(articles.ids[1:])
+
+
+@pytest.mark.requires_database
+def test_only_articles_that_get_a_prediction_count_as_pending(articles):
+    """One is open, one has its prediction, one is too old for a new one."""
+    from datetime import timedelta
+
+    from src.models.predictions import Prediction
+
+    before = ContinuousPipeline._count_pending_work()["predicted"]
+    now = datetime.now(UTC)
+    with SessionLocal() as db:
+        db.add(Entity(entity_id=articles.run, entity_type="company", entity_name="Test"))
+        db.add_all([ProcessedNews(news_id=i, sentiment={"overall": 0.4}) for i in articles.ids])
+        db.get(RawNews, articles.ids[2]).published_at = now - timedelta(days=3)
+        db.flush()
+        db.add_all([
+            ImpactScore(news_id=i, entity_id=articles.run, impact_score=0.9, impact_breakdown={}, created_at=now)
+            for i in articles.ids
+        ])
+        prediction = Prediction(
+            entity_id=articles.run, horizon="1d", timestamp=now, model_version="test", confidence=0.6,
+            direction_probabilities={"up": 0.6, "flat": 0.1, "down": 0.3}, expected_return={"mean": 0.01},
+            related_news_ids=[str(articles.ids[1])],
+        )
+        db.add(prediction)
+        db.commit()
+        try:
+            assert ContinuousPipeline._count_pending_work()["predicted"] == before + 1
+        finally:
+            db.delete(prediction)
+            db.commit()

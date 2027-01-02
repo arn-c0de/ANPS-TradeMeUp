@@ -1,18 +1,19 @@
 """Live charts: figures, saved position, settings and loading of older bars."""
 from datetime import datetime
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from src.gui.tabs.charts import panel
+from src.gui.tabs.charts import chart_data_manager, panel, quotes
+from src.gui.tabs.charts.callbacks import tab_management
 from src.gui.tabs.charts.callbacks.export import bars_csv
 from src.gui.tabs.charts.callbacks.render import panel_key, view_mode, visible_tabs
 from src.gui.tabs.charts.callbacks.tab_management import open_chart
 from src.gui.tabs.charts.callbacks.toolbar import setting_button_state
 from src.gui.tabs.charts.chart_options import (
     CHART_TOGGLES,
-    apply_setting,
     shown_toggles,
     view_with_level,
 )
@@ -26,9 +27,11 @@ from src.gui.tabs.charts.price_figure import (
     build_price_figure,
     fit_range,
     home_range,
+    last_bar_span,
     resolve_view,
 )
-from src.services.market_data import MarketDataProvider
+from src.gui.utils.price_format import format_change, format_price
+from src.services.market_data import MarketDataProvider, period_covering
 
 
 def _bars(count=60, freq="B", start="2026-09-01", tz="America/New_York"):
@@ -181,10 +184,9 @@ def test_compare_starts_at_zero_for_every_symbol():
     assert all("." not in trace.uid for trace in fig.data)
 
 
-def test_settings_change_one_chart():
+def test_toolbar_shows_the_settings_of_a_chart():
     tab = {"id": "a", "symbol": "AAPL", "timeframe": "1mo", "show_volume": True}
-    assert "volume" not in shown_toggles(apply_setting(tab, "toggle", "volume"))
-    assert apply_setting(tab, "timeframe", "unknown") == tab
+    assert "volume" not in shown_toggles({**tab, "show_volume": False})
     assert setting_button_state({**tab, "show_vwap": True}, {"key": "toggle", "value": "vwap"}) == (False, True)
     assert setting_button_state(tab, {"key": "timeframe", "value": "1mo"}) == (True, False)
 
@@ -229,7 +231,7 @@ def test_failing_symbol_does_not_break_the_page(monkeypatch):
 
 
 def test_volatility_of_a_new_prediction_is_not_nan():
-    from src.gui.helpers.prediction_details_popup import format_volatility
+    from src.gui.helpers.prediction_details.performance import format_volatility
 
     assert [format_volatility(value) for value in (None, float("nan"), 0, 1.26)] == ["-", "-", "0.0%", "1.3%"]
 
@@ -296,3 +298,90 @@ def test_forgotten_quote_is_loaded_again_and_stays_as_fallback(monkeypatch):
     provider.forget_quote("X")
     assert provider.get_live_price("X")["price"] == 1
     assert not answers
+
+
+def test_prices_use_the_currency_of_the_exchange(monkeypatch):
+    found = {"SAP.DE": ("EUR", 195.5), "^GSPC": ("USD", 7000.0), "VOD.L": ("GBp", 80.0), "NOPE": (None, 0), "X": (None, 5.0)}
+    monkeypatch.setattr(quotes.market_data, "get_live_price", lambda symbol: dict(zip(("currency", "price"), found[symbol])))
+    loaded = quotes.load_quotes(found)
+    assert {symbol: quote["prefix"] for symbol, quote in loaded.items()} == {
+        "SAP.DE": "€", "^GSPC": "", "VOD.L": "GBp ", "X": "",
+    }
+    assert format_price(1234.5, "€") == "€1,234.50"
+    assert quotes.load_quotes([]) == {}
+
+
+def test_older_bars_arrive_in_portions_across_weekends(monkeypatch):
+    bars = _bars(2600, start="2016-01-04")
+    monkeypatch.setattr(chart_data_manager.market_data, "get_historical_data", lambda *_, **__: bars)
+    manager = chart_data_manager.ChartDataManager()
+    monday = bars.index[2000]
+    assert monday.dayofweek == 0
+    older = manager.load_more_historical("X", "1mo", monday)
+    assert older.index[-1] == bars.index[1999]
+    assert 60 < len(older) < 70  # 90 days
+    assert manager.load_more_historical("X", "1mo", bars.index[0]) is None
+    merged = manager.merge(older, bars.iloc[1990:2010] + 1)
+    assert merged.index.is_unique and merged.index.is_monotonic_increasing
+    assert merged["Close"].iloc[-1] == bars["Close"].iloc[2009] + 1
+
+
+def test_least_recently_used_bars_are_dropped():
+    manager = chart_data_manager.ChartDataManager()
+    for number in range(chart_data_manager.MAX_LOADED_CHARTS):
+        manager.update_cached_data(str(number), "1mo", _bars(2))
+    manager.get_cached_data("0", "1mo")
+    manager.update_cached_data("new", "1mo", _bars(2))
+    assert manager.get_cached_data("0", "1mo") is not None
+    assert manager.get_cached_data("1", "1mo") is None
+
+
+@pytest.mark.parametrize(("days", "period"), [(30, "1mo"), (731, "5y"), (1900, "10y"), (9000, "max")])
+def test_period_reaches_far_enough(days, period):
+    assert period_covering(days) == period
+
+
+def test_symbol_search_combines_articles_and_yahoo(monkeypatch):
+    monkeypatch.setattr(tab_management, "_search_entity_symbols", lambda _: [{"label": "SIE.DE - Siemens", "value": "SIE.DE"}])
+    found = [{"symbol": "SIE.DE", "name": "Siemens AG", "exchange": "XETRA"},
+             {"symbol": "SIEGY", "name": "Siemens AG", "exchange": ""}]
+    monkeypatch.setattr(tab_management.market_data, "find_symbols", lambda _: found)
+    assert [option["label"] for option in tab_management.symbol_options("sie")] == [
+        "SIE.DE - Siemens", "SIEGY - Siemens AG",
+    ]
+    monkeypatch.setattr(tab_management.market_data, "find_symbols", lambda _: [])
+    assert tab_management.symbol_options("sie")[1]["value"] == "SIE"
+
+
+def test_symbol_search_is_cached_and_survives_failures(monkeypatch):
+    searches = []
+
+    def search(query, **_):
+        searches.append(query)
+        if query == "down":
+            raise ConnectionError
+        return SimpleNamespace(quotes=[{"symbol": "BTC-USD", "shortname": "Bitcoin USD"}, {"shortname": "no symbol"}])
+
+    monkeypatch.setattr("yfinance.Search", search)
+    provider = MarketDataProvider()
+    expected = [{"symbol": "BTC-USD", "name": "Bitcoin USD", "exchange": ""}]
+    assert provider.find_symbols("Bitcoin") == provider.find_symbols("bitcoin ") == expected
+    assert provider.find_symbols("down") == provider.find_symbols("b") == []
+    assert searches == ["bitcoin", "down"]
+
+
+def test_change_has_the_digits_of_its_price():
+    assert format_change(0.0012, 0.12) == "+0.0012"
+    assert format_change(-0.004, 1250.0) == "-0.00"
+    assert format_change(1234.5, 60000.0) == "+1,234.50"
+
+
+def test_span_of_the_last_bar():
+    day = pd.DatetimeIndex(["2026-03-08"], tz="America/New_York")  # has 23 hours
+    start, end = last_bar_span(day, "1mo")
+    assert end - start == 23 * 3600
+    start, end = last_bar_span(day, "5y")
+    assert end - start == 7 * 24 * 3600 - 3600
+    start, end = last_bar_span(day, "5d_5m")
+    assert end - start == 300
+    assert last_bar_span(day.tz_localize(None), "1mo") is None

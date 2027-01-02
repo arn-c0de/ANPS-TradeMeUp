@@ -17,7 +17,7 @@ def test_modal_opens_when_sim_detail_btn_is_second_trigger():
     trigger in the list (e.g., another input with value=0 fires first)
     """
     import importlib
-    predictions = importlib.import_module('src.gui.tabs.predictions')
+    predictions = importlib.import_module('src.gui.tabs.predictions.dialog_callbacks')
 
     # Simulate multiple triggers where first has value=0 (ignored)
     # and second is the actual sim-detail-btn click
@@ -40,7 +40,7 @@ def test_modal_handles_pred_detail_btn_as_first_trigger():
     ]
 
     import importlib
-    predictions = importlib.import_module('src.gui.tabs.predictions')
+    predictions = importlib.import_module('src.gui.tabs.predictions.dialog_callbacks')
 
     # Directly test helper for pred-detail-btn
     action, pid = predictions._find_first_valid_trigger(mock_triggered)
@@ -56,7 +56,7 @@ def test_modal_ignores_all_zero_triggers():
     ]
 
     import importlib
-    predictions = importlib.import_module('src.gui.tabs.predictions')
+    predictions = importlib.import_module('src.gui.tabs.predictions.dialog_callbacks')
 
     # Directly test helper when all triggers are zero/None
     action, pid = predictions._find_first_valid_trigger(mock_triggered)

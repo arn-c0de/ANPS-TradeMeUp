@@ -58,7 +58,7 @@ def check_entity_mappings():
             logger.warning("This blocks ImpactScore creation!")
             logger.warning("")
             logger.warning("💡 SOLUTION: Run EntityMappingAgent on backlog")
-            logger.warning("   Command: python scripts/run_full_pipeline.py --phase entity")
+            logger.warning("   Command: python scripts/run_ingestion.py --agent 4")
 
 if __name__ == "__main__":
     check_entity_mappings()

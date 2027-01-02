@@ -7,10 +7,10 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from src.api.database import get_api_db
 from src.api.date_range import DateBound, range_bounds
 from src.api.parameters import DatabaseText
 from src.models.data_quality import DataQualityScore
-from src.models.database import get_db
 from src.models.processed_news import ProcessedNews
 from src.models.raw_news import RawNews
 from src.utils.json_helpers import ensure_dict
@@ -40,7 +40,7 @@ def list_news(
     start_date: DateBound | None = Query(None, description="Start date"),
     end_date: DateBound | None = Query(None, description="End date (a plain date includes that day)"),
     limit: int = Query(50, ge=1, le=200, description="Maximum results"),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_api_db)
 ):
     """
     List news articles with optional filters.
@@ -98,7 +98,7 @@ def list_news(
 @router.get("/{news_id}")
 def get_news_detail(
     news_id: UUID,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_api_db)
 ):
     """Get detailed information for a specific news article."""
     news = db.scalars(select(RawNews).where(RawNews.news_id == news_id)).first()

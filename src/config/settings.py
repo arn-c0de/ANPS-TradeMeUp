@@ -32,10 +32,13 @@ class Settings(BaseSettings):
     api_trusted_hosts: list[str] = Field(
         default=["localhost", "127.0.0.1", "api"], alias="API_TRUSTED_HOSTS"
     )
-    cors_origins: list[str] = Field(
-        default=["http://localhost:3000", "http://localhost:8050", "http://localhost:8000"],
-        alias="CORS_ORIGINS"
-    )
+    cors_origins: list[str] = Field(default_factory=list, alias="CORS_ORIGINS")
+    api_postgres_user: str = Field(default="", alias="API_POSTGRES_USER")
+    api_postgres_password: SecretStr = Field(default=SecretStr(""), alias="API_POSTGRES_PASSWORD", repr=False)
+    worker_postgres_user: str = Field(default="", alias="WORKER_POSTGRES_USER")
+    worker_postgres_password: SecretStr = Field(default=SecretStr(""), alias="WORKER_POSTGRES_PASSWORD", repr=False)
+    dashboard_postgres_user: str = Field(default="", alias="DASHBOARD_POSTGRES_USER")
+    dashboard_postgres_password: SecretStr = Field(default=SecretStr(""), alias="DASHBOARD_POSTGRES_PASSWORD", repr=False)
 
     # Database - PostgreSQL required
     # Use docker-compose up -d to start PostgreSQL with pgvector
@@ -60,6 +63,7 @@ class Settings(BaseSettings):
 
     # Redis (optional for local dev)
     redis_url: str = Field(default="redis://localhost:6379/0", alias="REDIS_URL", repr=False)
+    redis_password: SecretStr = Field(default=SecretStr(""), alias="REDIS_PASSWORD", repr=False)
 
     # LLM Configuration
     llm_provider: Literal["ollama", "openai", "anthropic"] = Field(
@@ -104,9 +108,16 @@ class Settings(BaseSettings):
     pipeline_interval_minutes: int = Field(default=5, ge=1, alias="PIPELINE_INTERVAL_MINUTES")
 
     # Prediction Settings
+    # The score is the weight of the article (0.6 to 0.75 for nearly all)
+    # times its relevance to the entity, see ImpactScoringAgent.EXPOSURE_WEIGHTS
     min_prediction_impact_threshold: float = Field(default=0.4, alias="MIN_PREDICTION_IMPACT_THRESHOLD")
     # Predictions start at the time of the analysis, when older news is priced in
     max_news_age_days: int = Field(default=7, ge=1, alias="MAX_NEWS_AGE_DAYS")
+    # News moves a price for one or two sessions. An article older than this
+    # still gets its analysis, but no new prediction.
+    max_prediction_news_age_hours: int = Field(
+        default=48, ge=1, alias="MAX_PREDICTION_NEWS_AGE_HOURS"
+    )
 
 
 # Global settings instance

@@ -5,7 +5,7 @@ from itertools import pairwise
 from typing import NamedTuple
 
 import numpy as np
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from src.models.entities import Entity, EntityRelationship
@@ -19,12 +19,19 @@ logger = logging.getLogger(__name__)
 # Companies whose prices are downloaded and compared with each other
 MAX_COMPARED_COMPANIES = 100
 
+# Returns of the last month, to notice two shares that stopped moving together
+RECENT_RETURNS = 20
+
 
 class DailyClose(NamedTuple):
     """Close of one trading day, with the attribute names of MarketData."""
 
     timestamp: date
     close: float
+
+
+# How long a correlation outlives missing prices of the other company
+KEEP_UNCHECKED = timedelta(days=7)
 
 
 class CorrelationAnalysisAgent:
@@ -135,6 +142,13 @@ class CorrelationAnalysisAgent:
             logger.error(f"Error calculating correlation: {e}")
             return None
 
+    def _recent_correlation(self, data_1: list, data_2: list) -> float | None:
+        """Correlation of the last RECENT_RETURNS common returns; None if undefined."""
+        recent = [returns[-RECENT_RETURNS:] for returns in self._aligned_returns(data_1, data_2)]
+        if len(recent[0]) < RECENT_RETURNS or not all(np.std(returns) for returns in recent):
+            return None
+        return float(np.corrcoef(*recent)[0, 1])
+
     @staticmethod
     def _aligned_returns(bars_1: list, bars_2: list) -> tuple[list[float], list[float]]:
         """Close-to-close returns of both series over their common timestamps.
@@ -192,7 +206,10 @@ class CorrelationAnalysisAgent:
                     'entity_id': other_entity.entity_id,
                     'entity_name': other_entity.entity_name,
                     'correlation': correlation,
-                    'relationship_type': 'positive' if correlation > 0 else 'negative'
+                    'relationship_type': 'positive' if correlation > 0 else 'negative',
+                    'recent_correlation': self._recent_correlation(
+                        entity_bars, bars[other_entity.entity_id]
+                    ),
                 })
 
         # Sort by absolute correlation
@@ -222,16 +239,24 @@ class CorrelationAnalysisAgent:
 
         with get_scoped_session() as db:
             logger.info(f"Updating relationships for {entity_id}")
+            if bars is None:
+                bars = self._load_bars(db, self._company_ids(db) | {entity_id}, 90)
 
             relationships = self.analyze_entity_relationships(
                 db, entity_id, min_correlation=0.4, bars=bars
             )
 
             # Replace this entity's existing correlation relationships (other
-            # relationship types, e.g. supply chain, are left alone)
+            # relationship types, e.g. supply chain, are left alone). Those to a
+            # company whose prices could not be loaded stay for a while: nothing
+            # was compared, so nothing speaks against them.
             db.execute(delete(EntityRelationship).where(
                 EntityRelationship.entity_from == entity_id,
-                EntityRelationship.relationship_type == 'correlation'
+                EntityRelationship.relationship_type == 'correlation',
+                or_(
+                    EntityRelationship.entity_to.in_([ticker for ticker, closes in bars.items() if closes]),
+                    EntityRelationship.created_at < datetime.now(UTC) - KEEP_UNCHECKED,
+                ),
             ))
 
             # Create new relationships
@@ -246,6 +271,7 @@ class CorrelationAnalysisAgent:
                     metadata_={
                         'lookback_days': 90,
                         'direction': 'positive' if rel['correlation'] > 0 else 'negative',
+                        'recent_correlation': rel['recent_correlation'],
                     },
                     created_at=datetime.now(UTC)
                 )

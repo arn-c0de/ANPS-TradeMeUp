@@ -7,10 +7,13 @@ import dash
 from dash import ALL, ClientsideFunction, Input, Output, State
 
 from src.gui.tabs.charts.chart_data_manager import get_chart_data_manager
-from src.gui.tabs.charts.chart_options import chart_timeframe
+from src.gui.tabs.charts.chart_options import WEEKLY_TIMEFRAMES, chart_timeframe
 from src.gui.tabs.charts.panel import fetch_period, is_extended
 
 logger = logging.getLogger(__name__)
+
+# More candles make panning slow; 2Y and 5Y show weeks and reach further back
+MAX_BARS = 3000
 
 
 def register_scroll_callbacks(app):
@@ -57,10 +60,11 @@ def register_scroll_callbacks(app):
         older = manager.load_more_historical(symbol, timeframe, bars.index[0])
         if older is not None:
             older = older.dropna(subset=["Open", "High", "Low", "Close"])
-        bars = manager.prepend_data(bars, older)
+        bars = manager.merge(older, bars)
+        too_many = timeframe not in WEEKLY_TIMEFRAMES and len(bars) >= MAX_BARS
         manager.update_cached_data(symbol, timeframe, bars)
         store["tabs"][tab_id] = {
             "symbol": symbol, "timeframe": timeframe, "data_points": len(bars),
-            "complete": older is None or older.empty,
+            "complete": older is None or older.empty or too_many,
         }
         return store

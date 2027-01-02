@@ -12,7 +12,10 @@ from src.services.entity_queries import most_mentioned_companies
 from src.services.outcome_queries import predictions_with_outcomes
 from src.utils.json_helpers import ensure_dict
 from src.utils.prediction_math import (
+    direction_from_probabilities,
     direction_was_correct,
+    flat_band_pct,
+    get_predicted_direction,
     get_return_sigma_pct,
     normal_return_distribution,
 )
@@ -112,6 +115,23 @@ class MetaStrategyAgent:
             return DEFAULT_MODEL_WEIGHTS.copy()
 
     @staticmethod
+    def _confidence_in(pred: Prediction, direction: str) -> float:
+        """Probability a prediction gives to ``direction`` being scored as right.
+
+        Its confidence is that of its own call: 80% for a fall are 20% for a rise.
+        """
+        own = get_predicted_direction(pred)
+        if own == direction:
+            return pred.confidence
+        stored = ensure_dict(pred.direction_probabilities, {})
+        if direction == 'flat':
+            return stored.get('flat') or 0.0
+        if own == 'flat':
+            # Any gain counts for "up" and any loss for "down", so half of flat does
+            return (stored.get(direction) or 0.0) + (stored.get('flat') or 0.0) / 2
+        return 1.0 - pred.confidence
+
+    @staticmethod
     def _aggregate(
         model_predictions: list[Prediction], weights: dict[str, float]
     ) -> tuple[dict, float, dict[str, float]]:
@@ -138,14 +158,14 @@ class MetaStrategyAgent:
             normalized = [fallback_weight] * len(model_predictions)
 
         ensemble_return = 0.0
-        ensemble_confidence = 0.0
+        flat_band = 0.0
         second_moment = 0.0
         probabilities = {'up': 0.0, 'down': 0.0, 'flat': 0.0}
 
         for pred, weight in zip(model_predictions, normalized, strict=True):
             ensemble_return += pred.predicted_return * weight
-            ensemble_confidence += pred.confidence * weight
 
+            flat_band += flat_band_pct(pred) * weight
             sigma = get_return_sigma_pct(pred) or 0.0
             second_moment += (sigma ** 2 + pred.predicted_return ** 2) * weight
 
@@ -164,6 +184,12 @@ class MetaStrategyAgent:
 
         sigma = math.sqrt(max(0.0, second_moment - ensemble_return ** 2))
         distribution = normal_return_distribution(ensemble_return, sigma, is_percentage=True)
+        # The band the averaged probabilities belong to, not one that grows with disagreement
+        distribution['flat_band'] = flat_band
+        direction = direction_from_probabilities(probabilities)
+        ensemble_confidence = sum(
+            MetaStrategyAgent._confidence_in(pred, direction) * weight
+            for pred, weight in zip(model_predictions, normalized, strict=True))
         return distribution, ensemble_confidence, probabilities
 
     def create_ensemble_prediction(

@@ -26,7 +26,7 @@ CURRENCIES = ("EUR", "USD", "GBP", "CHF", "JPY", "CAD", "AUD", "SEK", "NOK", "DK
 # Largest relative gap between amount and quantity x price, for brokers that round
 AMOUNT_TOLERANCE = Decimal("0.01")
 SMALLEST_UNIT = Decimal("1e-10")  # as stored
-_SYMBOL = re.compile(r"[A-Z0-9^][A-Z0-9.\-=^]{0,11}")
+_SYMBOL = re.compile(r"[A-Z0-9^][A-Z0-9.\-=^&]{0,19}")
 
 
 class PortfolioInputError(ValueError):
@@ -248,6 +248,30 @@ def save_transaction(
     if check:
         check_ledger(db)
     return item
+
+
+def set_trade_dates(db: Session, dates: dict) -> list[PortfolioTransaction]:
+    """Move transactions to other days, given by transaction id; returns those that changed.
+
+    Raises:
+        PortfolioInputError: If a date is missing or in the future, or a sale would come
+            before its purchase. Nothing is changed then.
+    """
+    changed = []
+    for transaction_id, day in dates.items():
+        try:
+            day = day if isinstance(day, date) else date.fromisoformat(str(day)[:10])
+        except ValueError:
+            raise PortfolioInputError("Enter a date for every trade.") from None
+        if day > date.today():
+            raise PortfolioInputError(f"{day} is in the future.")
+        item = db.get(PortfolioTransaction, uuid.UUID(str(transaction_id)))
+        if item is not None and item.traded_on != day:
+            item.traded_on = day
+            changed.append(item)
+    if changed:
+        check_ledger(db)
+    return changed
 
 
 def delete_transaction(db: Session, transaction_id) -> None:

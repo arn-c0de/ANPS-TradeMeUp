@@ -21,7 +21,15 @@
     overflow-x: auto;
     overflow-y: hidden;
     padding-bottom: 2px;
+    --fade-left: 0px;
+    --fade-right: 0px;
+    mask-image: linear-gradient(to right, transparent, #000 var(--fade-left),
+        #000 calc(100% - var(--fade-right)), transparent);
 }
+
+/* Set by price_charts.js while there are more tabs on that side */
+.chart-tab-bar.more-left { --fade-left: 32px; }
+.chart-tab-bar.more-right { --fade-right: 32px; }
 
 .chart-tab-group {
     display: inline-flex;
@@ -36,7 +44,7 @@
     padding: 2px 8px !important;
     font-size: 0.75rem !important;
     line-height: 1.1 !important;
-    border-radius: 6px 6px 0 0 !important;
+    border-radius: 2px 2px 0 0 !important;
     min-height: 24px !important;
 }
 
@@ -86,7 +94,7 @@
     padding: 0 6px !important;
     font-size: 0.8rem !important;
     border-left: 1px solid var(--border-strong) !important;
-    border-radius: 0 6px 0 0 !important;
+    border-radius: 0 2px 0 0 !important;
     line-height: 1 !important;
 }
 
@@ -201,7 +209,7 @@
     background-color: var(--surface-2);
     border: 1px solid var(--border-strong);
     margin-bottom: 8px;
-    border-radius: 6px;
+    border-radius: 2px;
 }
 
 .overlay-accordion .accordion-button {
@@ -227,7 +235,7 @@
 .overlay-item-row {
     background-color: var(--surface-2);
     border: 1px solid var(--border-strong);
-    border-radius: 6px;
+    border-radius: 2px;
     padding: 6px;
 }
 
@@ -327,7 +335,7 @@
     background: rgba(0, 0, 0, 0.7);
     color: rgba(255, 255, 255, 0.8);
     padding: 4px 8px;
-    border-radius: 3px;
+    border-radius: 2px;
     font-size: 11px;
     font-family: monospace;
     white-space: nowrap;
@@ -343,7 +351,7 @@
     background: rgba(0, 0, 0, 0.7);
     color: rgba(200, 200, 200, 0.7);
     padding: 4px 8px;
-    border-radius: 3px;
+    border-radius: 2px;
     font-size: 10px;
     font-family: monospace;
     white-space: nowrap;
@@ -384,7 +392,7 @@
     background-color: rgba(0, 0, 0, 0.95);
     color: #00ff88;
     padding: 8px 16px;
-    border-radius: 8px;
+    border-radius: 2px;
     font-size: 16px;
     font-weight: bold;
     font-family: 'Courier New', monospace;
@@ -400,8 +408,8 @@
     transition: border-color 0.3s ease, box-shadow 0.3s ease;
 }
 .quad-panel-hover:hover {
-    box-shadow: 0 6px 16px rgba(91, 155, 255, 0.5) !important;
-    border-color: rgba(91, 155, 255, 0.9) !important;
+    box-shadow: 0 6px 16px rgba(31, 180, 236, 0.5) !important;
+    border-color: rgba(31, 180, 236, 0.9) !important;
 }
 .quad-panel-hover:hover .position-absolute {
     opacity: 1 !important;
@@ -409,8 +417,8 @@
     background-color: rgba(40,40,40,0.95) !important;
 }
 .panel-focused {
-    border: 3px solid rgba(91, 155, 255, 0.9) !important;
-    box-shadow: 0 0 20px rgba(91, 155, 255, 0.6) !important;
+    border: 3px solid rgba(31, 180, 236, 0.9) !important;
+    box-shadow: 0 0 20px rgba(31, 180, 236, 0.6) !important;
 }
 
 .panel-settings-modal {

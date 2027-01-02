@@ -9,6 +9,13 @@ from src.simulations.penny_stocks import is_penny_stock, is_ultra_penny_stock
 logger = logging.getLogger(__name__)
 
 
+# Daily bars loaded for the average true range
+ATR_HISTORY_PERIOD = "1mo"
+
+# Lowest level a stop loss or take profit is placed at, in percent of the entry price
+LOWEST_LEVEL_PCT = 1.0
+
+
 def _risk_reward_ratio(entry_price: float, stop_loss_price: float, take_profit_price: float) -> float:
     """Potential gain per unit of potential loss; 0 when nothing is at risk."""
     risk = abs(entry_price - stop_loss_price)
@@ -24,7 +31,7 @@ def _price_levels(entry_price: float, direction: str, sl_distance: float, tp_dis
     distance on a cheap stock cannot produce a negative price.
     """
     side = -1 if direction == "down" else 1
-    floor = entry_price * 0.01
+    floor = entry_price * LOWEST_LEVEL_PCT / 100
     stop_loss_price = max(entry_price - side * sl_distance, floor)
     take_profit_price = max(entry_price + side * tp_distance, floor)
     return {
@@ -32,6 +39,11 @@ def _price_levels(entry_price: float, direction: str, sl_distance: float, tp_dis
         "take_profit_price": take_profit_price,
         "risk_reward_ratio": _risk_reward_ratio(entry_price, stop_loss_price, take_profit_price),
     }
+
+
+def _percent_levels(entry_price: float, direction: str, sl_pct: float, tp_pct: float) -> dict:
+    """Like ``_price_levels``, with the distances in percent of the entry price."""
+    return _price_levels(entry_price, direction, entry_price * (sl_pct / 100), entry_price * (tp_pct / 100))
 
 
 class ExitStrategyCalculator:
@@ -59,6 +71,7 @@ class ExitStrategyCalculator:
         horizon: str,
         market_data_provider,
         ticker: str,
+        price_usd: float | None = None,
     ) -> dict:
         """
         Calculate comprehensive exit strategy (stop loss and take profit).
@@ -72,12 +85,15 @@ class ExitStrategyCalculator:
             horizon: Prediction horizon (1d/5d/20d)
             market_data_provider: Provider for market data
             ticker: Stock ticker symbol
+            price_usd: Entry price in USD, which tells penny stocks; by default the entry price
 
         Returns:
             Dictionary with stop loss and take profit levels
         """
         if not self.enabled or entry_price <= 0:
             return self._get_empty_exit_strategy()
+
+        price_usd = entry_price if price_usd is None else price_usd
 
         # Determine which method to use
         method = self.default_method
@@ -105,8 +121,13 @@ class ExitStrategyCalculator:
             )
 
         # Apply penny stock adjustments if needed
-        if self._is_penny_stock(entry_price):
-            result = self._apply_penny_stock_adjustments(result, entry_price)
+        if self._is_penny_stock(price_usd):
+            result = self._apply_penny_stock_adjustments(result, entry_price, price_usd)
+
+        # The level below the entry price is kept above zero, so its distance has
+        # to end there too: a target of 120% below the entry does not exist
+        below_entry = "take_profit_pct" if direction == "down" else "stop_loss_pct"
+        result[below_entry] = min(result[below_entry], 100.0 - LOWEST_LEVEL_PCT)
 
         # Calculate trailing stop if enabled
         if self.sl_tp_config.get("trailing_stop", {}).get("enabled", True):
@@ -121,7 +142,7 @@ class ExitStrategyCalculator:
             "risk_score": risk_score,
             "confidence": confidence,
             "horizon": horizon,
-            "is_penny_stock": self._is_penny_stock(entry_price),
+            "is_penny_stock": self._is_penny_stock(price_usd),
             "calculation_timestamp": datetime.now(UTC).isoformat()
         }
 
@@ -149,7 +170,7 @@ class ExitStrategyCalculator:
             # Fetch historical data (need enough for ATR calculation)
             hist_data = market_data_provider.get_historical_data(
                 ticker,
-                period="1mo",  # Get 1 month to have enough data
+                period=ATR_HISTORY_PERIOD,
                 interval="1d"
             )
 
@@ -220,6 +241,8 @@ class ExitStrategyCalculator:
                 logger.warning("Missing required columns for ATR calculation")
                 return None
 
+            # One day without prices would leave the last average undefined
+            hist_data = hist_data.dropna(subset=['High', 'Low', 'Close'])
             if len(hist_data) < period:
                 return None
 
@@ -284,11 +307,7 @@ class ExitStrategyCalculator:
         sl_pct *= horizon_mult
         tp_pct *= horizon_mult
 
-        # Calculate prices based on direction
-        sl_distance = entry_price * (sl_pct / 100)
-        tp_distance = entry_price * (tp_pct / 100)
-
-        levels = _price_levels(entry_price, direction, sl_distance, tp_distance)
+        levels = _percent_levels(entry_price, direction, sl_pct, tp_pct)
 
         logger.info(
             f"Risk-adjusted exits: Entry=${entry_price:.4f}, "
@@ -331,11 +350,7 @@ class ExitStrategyCalculator:
             sl_pct = pct_config.get("default_stop_loss_pct", 2.0)
             tp_pct = pct_config.get("default_take_profit_pct", 4.0)
 
-        # Calculate prices
-        sl_distance = entry_price * (sl_pct / 100)
-        tp_distance = entry_price * (tp_pct / 100)
-
-        levels = _price_levels(entry_price, direction, sl_distance, tp_distance)
+        levels = _percent_levels(entry_price, direction, sl_pct, tp_pct)
 
         return {
             **levels,
@@ -344,7 +359,9 @@ class ExitStrategyCalculator:
             "method": "percentage_based",
         }
 
-    def _apply_penny_stock_adjustments(self, result: dict, entry_price: float) -> dict:
+    def _apply_penny_stock_adjustments(
+        self, result: dict, entry_price: float, price_usd: float | None = None
+    ) -> dict:
         """
         Apply special adjustments for penny stocks.
 
@@ -355,7 +372,7 @@ class ExitStrategyCalculator:
         if not penny_config.get("enabled", True):
             return result
 
-        is_ultra_penny = self._is_ultra_penny_stock(entry_price)
+        is_ultra_penny = self._is_ultra_penny_stock(entry_price if price_usd is None else price_usd)
 
         # Get multiplier
         if is_ultra_penny:
@@ -388,7 +405,7 @@ class ExitStrategyCalculator:
             result["take_profit_price"] = entry_price - tp_distance
 
         # Wide targets on a short can pass zero; keep both levels tradeable
-        floor = entry_price * 0.01
+        floor = entry_price * LOWEST_LEVEL_PCT / 100
         result["stop_loss_price"] = max(result["stop_loss_price"], floor)
         result["take_profit_price"] = max(result["take_profit_price"], floor)
 

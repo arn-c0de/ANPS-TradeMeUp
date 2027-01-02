@@ -37,7 +37,7 @@ def test_prediction_details_with_simulation():
     try:
         from sqlalchemy import select
 
-        from src.gui.tabs.predictions import get_prediction_details
+        from src.gui.helpers.prediction_details import get_prediction_details
         from src.models.database import get_scoped_session
         from src.models.predictions import Prediction
         from src.models.trading_simulation import TradingSimulation
@@ -79,7 +79,7 @@ def test_simulation_table_with_details_button():
     logger.info("="*80)
 
     try:
-        from src.gui.tabs.simulations import get_simulation_table
+        from src.gui.tabs.simulations.table import get_simulation_table
         from src.models.database import engine
 
         # Get simulation table

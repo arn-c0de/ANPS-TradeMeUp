@@ -58,17 +58,6 @@ def shown_toggles(tab: dict) -> set[str]:
     return {name for name in CHART_TOGGLES if is_available(tab, name) and is_shown(tab, name)}
 
 
-def apply_setting(tab: dict, key: str, value: str) -> dict:
-    """Copy of the tab after one click in the toolbar."""
-    if key == "timeframe" and value in TIMEFRAME_LABELS:
-        return {**tab, "timeframe": value}
-    if key == "chart_type" and value in CHART_TYPES:
-        return {**tab, "chart_type": value}
-    if key == "toggle" and value in CHART_TOGGLES:
-        return {**tab, f"show_{value}": not is_shown(tab, value)}
-    return tab
-
-
 def view_with_level(view_data: dict | None, tab: dict, price: float) -> dict:
     """Saved positions in which the price axis of one chart also includes ``price``."""
     state = copy.deepcopy(view_data) if view_data else {}

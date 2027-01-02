@@ -45,6 +45,14 @@ def _private_activity_log(tmp_path_factory):
     activity_logger._write_to_db = lambda *_: None
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _no_query_cache():
+    """Tests write rows and read them back at once, and must not see results of the running stack."""
+    from src.utils import cache
+
+    cache._db_cache = cache.DatabaseCache(enabled=False)
+
+
 def database_available() -> bool:
     global _database_available
 

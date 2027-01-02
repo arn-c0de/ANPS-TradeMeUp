@@ -1,4 +1,7 @@
-"""Script to run the full MVP pipeline: Agents 1, 1.5, 2, 3."""
+"""Fetch and understand news: Agents 1, 1.5, 2 and 3.
+
+Stops before the scores and predictions. All agents: scripts/run_mvp_pipeline.py.
+"""
 import sys
 from pathlib import Path
 

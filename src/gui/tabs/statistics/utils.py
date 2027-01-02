@@ -5,17 +5,22 @@ Date handling and range resolution utilities
 
 from datetime import UTC, date, datetime, timedelta
 
+from src.gui.utils.time_format import day_end, day_start
+
+# The cause goes to the log: it can contain SQL and connection details
+LOAD_FAILED_TEXT = "Could not be loaded. Details are in the server log."
+LOAD_FAILED = LOAD_FAILED_TEXT.replace(". ", "<br>")
+
 
 def _coerce_datetime(value, is_end=False):
-    """Coerce various date/time types to datetimes in UTC.
+    """Coerce various date/time types to timezone-aware datetimes.
 
     The columns they are compared with are timezone-aware. A naive bound is
     read in the time zone of the database session, which shifted the window
-    by the offset to UTC.
+    by the offset to UTC. A picked day is a day of the local time.
     """
     if not value:
         return None
-    day_edge = datetime.max.time() if is_end else datetime.min.time()
     if isinstance(value, str):
         try:
             parsed = datetime.fromisoformat(value)
@@ -23,9 +28,9 @@ def _coerce_datetime(value, is_end=False):
             return None
         value = parsed if "T" in value or ":" in value else parsed.date()
     if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=UTC)
+        return value if value.tzinfo else value.astimezone()
     if isinstance(value, date):
-        return datetime.combine(value, day_edge, tzinfo=UTC)
+        return day_end(value) if is_end else day_start(value)
     return None
 
 

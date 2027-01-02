@@ -1,6 +1,4 @@
 """Chart tab callbacks: clicks inside a chart, reported by price_charts.js."""
-import logging
-
 import dash
 from dash import Input, Output, State
 
@@ -12,7 +10,7 @@ from src.gui.tabs.charts.overlay_utils import (
     sync_overlay_chart,
 )
 
-logger = logging.getLogger(__name__)
+from ._shared import report_failure
 
 
 def register_chart_click_callbacks(app):
@@ -47,6 +45,6 @@ def register_chart_click_callbacks(app):
             lines = create_overlay(chart, "brackets", price=round_price(price), name="",
                                    color=OVERLAY_GROUPS["brackets"], visible=True)
         except Exception as exc:
-            logger.warning("Could not add the clicked level (%s)", type(exc).__name__)
+            report_failure("add the level", exc)
             return dash.no_update
         return sync_overlay_chart(overlays_data, tab_id, tabs_data, chart, lines)

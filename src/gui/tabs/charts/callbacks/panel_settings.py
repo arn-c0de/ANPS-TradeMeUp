@@ -1,7 +1,7 @@
 """Chart tab callbacks: panel settings modal + misc UI toggles."""
 
 import dash
-from dash import Input, Output, State, callback_context
+from dash import ClientsideFunction, Input, Output, State, callback_context
 from dash.exceptions import PreventUpdate
 
 from src.gui.tabs.charts.chart_options import CHART_TOGGLES, chart_timeframe, chart_type, is_shown
@@ -81,35 +81,13 @@ def register_panel_settings_callbacks(app):
         tabs_data['tabs'] = tabs
         return tabs_data
 
-    @app.callback(
+    app.clientside_callback(
+        ClientsideFunction("charts", "onTabClick"),
         Output("chart-tabs-store", "data", allow_duplicate=True),
         Input({"type": "quad-panel", "index": dash.ALL}, "n_clicks"),
         State("chart-tabs-store", "data"),
-        prevent_initial_call=True
+        prevent_initial_call=True,
     )
-    def focus_tab_on_quad_panel_click(n_clicks_list, tabs_data):
-        """Focus the corresponding tab when a quad panel is clicked (but not settings button)."""
-        if not callback_context.triggered or not any(n_clicks_list):
-            return dash.no_update
-
-        # Get the clicked panel's tab ID
-        trigger = callback_context.triggered[0]['prop_id']
-
-        # Don't focus if a settings button was clicked - check if trigger is exactly quad-panel
-        if 'quad-panel' in trigger and 'panel-settings-btn' not in trigger:
-            try:
-                trigger_dict = parse_component_id(trigger)
-                clicked_tab_id = trigger_dict['index']
-                if tabs_data.get('active_tab') == clicked_tab_id:
-                    return dash.no_update
-
-                # Update active tab
-                tabs_data['active_tab'] = clicked_tab_id
-                return tabs_data
-            except Exception:
-                return dash.no_update
-
-        return dash.no_update
 
     @app.callback(
         Output("refresh-all-panels", "n_clicks"),

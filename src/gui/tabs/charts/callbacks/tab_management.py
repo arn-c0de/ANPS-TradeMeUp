@@ -9,11 +9,24 @@ from dash import ALL, ClientsideFunction, Input, Output, State, callback_context
 
 from src.gui.tabs.charts.chart_options import view_with_level
 from src.gui.tabs.charts.overlay_utils import resolve_overlay_chart
-from src.gui.utils.triggers import parse_component_id
+from src.services.market_data import market_data
 
 from ._shared import _search_entity_symbols
 
-TICKER = re.compile(r"[A-Z0-9^][A-Z0-9.=^-]{0,9}")
+TICKER = re.compile(r"[A-Z0-9^][A-Z0-9.=^&-]{0,19}")
+
+
+def symbol_options(search: str) -> list[dict]:
+    """Symbols from the articles first, then those Yahoo knows; without any, the typed ticker itself."""
+    options = {option["value"]: option["label"] for option in _search_entity_symbols(search)}
+    found = market_data.find_symbols(search)
+    for item in found:
+        exchange = f" ({item['exchange']})" if item["exchange"] else ""
+        options.setdefault(item["symbol"], f"{item['symbol']} - {item['name']}{exchange}")
+    symbol = search.strip().upper()
+    if not found and TICKER.fullmatch(symbol):
+        options.setdefault(symbol, f"{symbol} - open this ticker")
+    return [{"label": label, "value": value} for value, label in options.items()]
 
 
 def open_chart(tabs_data: dict, tab_id: str, symbol: str, timeframe: str) -> tuple[dict, dict]:
@@ -58,63 +71,24 @@ def register_tab_management_callbacks(app):
         views = view_data if price is None else view_with_level(view_data, tab, price)
         return tabs_data, views, (redraws or 0) + 1, False
 
-    @app.callback(
+    app.clientside_callback(ClientsideFunction("charts", "onTabsStored"), Input("chart-tabs-store", "data"))
+
+    # In the browser: of two quick clicks, the later answer of the server undid the other one
+    app.clientside_callback(
+        ClientsideFunction("charts", "onTabClick"),
         Output("chart-tabs-store", "data", allow_duplicate=True),
         Input({"type": "chart-tab-btn", "index": ALL}, "n_clicks"),
         State("chart-tabs-store", "data"),
-        prevent_initial_call=True
+        prevent_initial_call=True,
     )
-    def switch_chart_tab(n_clicks_list, tabs_data):
-        """Switch to clicked tab."""
-        if not callback_context.triggered or not any(n_clicks_list):
-            return dash.no_update
 
-        # Get the clicked tab ID
-        button_id = parse_component_id(callback_context.triggered[0]["prop_id"])
-        tab_id = button_id["index"]
-
-        # Verify that the tab exists before switching
-        tabs = tabs_data.get('tabs', [])
-        if not any(tab.get('id') == tab_id for tab in tabs):
-            return dash.no_update
-
-        # Return a copy to avoid reference issues
-        updated_data = copy.deepcopy(tabs_data)
-        updated_data['active_tab'] = tab_id
-        return updated_data
-
-    @app.callback(
+    app.clientside_callback(
+        ClientsideFunction("charts", "onTabClose"),
         Output("chart-tabs-store", "data", allow_duplicate=True),
         Input({"type": "chart-tab-close-btn", "index": ALL}, "n_clicks"),
         State("chart-tabs-store", "data"),
-        prevent_initial_call=True
+        prevent_initial_call=True,
     )
-    def close_chart_tab(n_clicks_list, tabs_data):
-        """Close clicked tab."""
-        if not callback_context.triggered or not any(n_clicks_list):
-            return dash.no_update
-
-        # Get the clicked tab ID
-        button_id = parse_component_id(callback_context.triggered[0]["prop_id"])
-        tab_id_to_close = button_id["index"]
-
-        # Don't close if it's the last tab (keep at least one)
-        if len(tabs_data.get('tabs', [])) <= 1:
-            return dash.no_update
-
-        # Return a copy to avoid reference issues
-        updated_data = copy.deepcopy(tabs_data)
-        position = next((i for i, t in enumerate(updated_data['tabs']) if t['id'] == tab_id_to_close), 0)
-        updated_data['tabs'] = [t for t in updated_data['tabs'] if t['id'] != tab_id_to_close]
-
-        # If we closed the active tab, switch to its neighbor
-        if updated_data['active_tab'] == tab_id_to_close:
-            if updated_data['tabs']:
-                updated_data['active_tab'] = updated_data['tabs'][max(0, position - 1)]['id']
-            else:
-                updated_data['active_tab'] = None
-
-        return updated_data
 
     @app.callback(
         [Output("new-tab-modal", "is_open"),
@@ -175,7 +149,7 @@ def register_tab_management_callbacks(app):
     )
 
     app.clientside_callback(
-        "symbol => !symbol",
+        ClientsideFunction("charts", "onSymbolChosen"),
         Output("new-tab-add-btn", "disabled"),
         Input("new-tab-symbol-input", "value"),
     )
@@ -190,9 +164,4 @@ def register_tab_management_callbacks(app):
         # Don't clear options when search_value is empty - this prevents resetting the selected value
         if not search_value or len(search_value) < 1:
             return dash.no_update
-        options = _search_entity_symbols(search_value)
-        # Charts also work for symbols that no article has mentioned yet
-        symbol = search_value.strip().upper()
-        if TICKER.fullmatch(symbol) and all(option["value"] != symbol for option in options):
-            options.append({"label": f"{symbol} - open this ticker", "value": symbol})
-        return options
+        return symbol_options(search_value)

@@ -20,7 +20,7 @@ _spec.loader.exec_module(where)
     ("raw_news", "table", "src/models/raw_news.py"),
     ("DATABASE_URL", "env", "src/config/settings.py"),
     ("predictions:/statistics/summary", "api", "src/api/routers/predictions.py"),
-    ("btn-run-full-backfill", "id", "src/gui/tabs/control.py"),
+    ("btn-run-full-backfill", "id", "src/gui/tabs/control/layout.py"),
     ("rate limit", "route", "AGENTS.md"),
 ])
 def test_first_hit(term, kind, path):
@@ -40,4 +40,6 @@ def test_paths_in_agents_md_exist():
     text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     paths = re.findall(r"`((?:src|scripts|config|migrations|tests|docs)/[\w./-]*)`", text)
     assert paths
-    assert [path for path in paths if not (ROOT / path).exists()] == []
+    # Folders for the user's own files stay out of Git, so a fresh checkout lacks them
+    ignored = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert [path for path in paths if not (ROOT / path).exists() and path not in ignored] == []

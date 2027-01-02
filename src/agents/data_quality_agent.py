@@ -6,7 +6,7 @@ from langdetect import LangDetectException, detect
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from src.models.data_quality import DataQualityScore
+from src.models.data_quality import MIN_ANALYSIS_QUALITY, DataQualityScore
 from src.models.raw_news import RawNews
 from src.utils.news_identity import StoryIndex, StoryText
 
@@ -92,8 +92,10 @@ class DataQualityAgent:
             confidence = 0.9  # langdetect doesn't provide confidence
             return lang, confidence
         except LangDetectException:
-            logger.warning("Language detection failed, assuming English")
-            return "en", 0.5
+            # Text without any recognisable language, such as a table of
+            # figures. It was reported as English and then rejected for it.
+            logger.warning("Language detection failed")
+            return "unknown", 0.0
 
     def _check_duplicate_by_hash(self, db: Session, content_hash: str, news_id: str) -> str | None:
         """
@@ -424,7 +426,9 @@ class DataQualityAgent:
 
                     if quality_score.validation_flags.get('is_duplicate'):
                         stats['duplicates'] += 1
-                    elif quality_score.validation_flags.get('is_valid'):
+                    # What the content analysis accepts. The stricter flag is_valid wants 50
+                    # words, so every headline of a feed was reported as low quality.
+                    elif quality_score.quality_score >= MIN_ANALYSIS_QUALITY:
                         stats['valid'] += 1
                     else:
                         stats['low_quality'] += 1

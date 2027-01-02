@@ -1,10 +1,13 @@
 """Agent 1: Feed & Data Ingestion Agent - Fetches news from RSS feeds and APIs."""
 import json
 import logging
+import socket
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from ipaddress import IPv6Address, ip_address
 from pathlib import Path
 from time import monotonic, sleep
 from urllib.parse import urlsplit
@@ -25,6 +28,7 @@ from src.models.predictions import Prediction
 from src.models.raw_news import RawNews
 from src.services.news_records import delete_news_analysis
 from src.utils.activity_logger import activity_logger
+from src.utils.http_json import read_json_object
 from src.utils.news_identity import StoryText, content_fingerprint, url_fingerprint
 from src.utils.urls import public_web_link
 
@@ -32,6 +36,9 @@ logger = logging.getLogger(__name__)
 # RSS hosts contacted at the same time
 MAX_PARALLEL_HOSTS = 6
 MAX_FEED_BYTES = 4 * 1024 * 1024
+MAX_NEWS_API_BYTES = 4 * 1024 * 1024
+NEWS_API_TIMEOUT = 30
+NEWS_API_PAGE_SIZE = 50
 MAX_FEED_REDIRECTS = 3
 ARTICLE_LOOKUP_BATCH_SIZE = 500
 FEED_TIMEOUT_SECONDS = 15
@@ -55,6 +62,47 @@ def _feed_url(url: str) -> httpx.URL:
     return parsed
 
 
+def _feed_addresses(url: httpx.URL) -> list[str]:
+    port = url.port or (443 if url.scheme == "https" else 80)
+    addresses = []
+    for _, _, _, _, address in socket.getaddrinfo(
+        url.raw_host.decode("ascii"), port, type=socket.SOCK_STREAM,
+    ):
+        ip = ip_address(address[0])
+        if isinstance(ip, IPv6Address):
+            ip = ip.ipv4_mapped or ip
+        if (
+            not ip.is_global or ip.is_multicast or ip.is_reserved
+            or isinstance(ip, IPv6Address) and (ip.sixtofour or ip.teredo or ip.scope_id)
+        ):
+            raise ValueError("RSS feed must resolve to public addresses")
+        addresses.append(str(ip))
+    return list(dict.fromkeys(addresses))
+
+
+@contextmanager
+def _stream_feed(client: httpx.Client, url: httpx.URL, deadline: float):
+    # Connect to the checked address, keeping the original HTTP Host and TLS name.
+    # Following a redirect repeats validation before opening the next connection.
+    for address in _feed_addresses(url):
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError("RSS request timed out")
+        request = client.build_request(
+            "GET", url.copy_with(host=address), timeout=min(remaining, 5),
+            headers={"Host": url.netloc.decode("ascii")},
+            extensions={"sni_hostname": url.raw_host.decode("ascii")},
+        )
+        try:
+            response = client.send(request, stream=True)
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            continue
+        with closing(response):
+            yield response
+        return
+    raise ConnectionError("Could not connect to a public RSS address")
+
+
 def _failure_reason(error: Exception) -> str:
     """Why a feed failed, without the URL: it can contain credentials."""
     if isinstance(error, httpx.HTTPStatusError):
@@ -68,12 +116,9 @@ def _fetch_feed(feed_url: str):
     url = _feed_url(feed_url)
     deadline = monotonic() + FEED_TIMEOUT_SECONDS
     headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity"}
-    with httpx.Client(headers=headers, follow_redirects=False) as client:
+    with httpx.Client(headers=headers, follow_redirects=False, trust_env=False) as client:
         for _ in range(MAX_FEED_REDIRECTS + 1):
-            remaining = deadline - monotonic()
-            if remaining <= 0:
-                raise TimeoutError("RSS request timed out")
-            with client.stream("GET", url, timeout=min(remaining, 5)) as response:
+            with _stream_feed(client, url, deadline) as response:
                 if response.has_redirect_location:
                     target = _feed_url(str(url.join(response.headers["location"])))
                     # Permit an upgrade from the default HTTP port to HTTPS on the same host.
@@ -99,6 +144,17 @@ def _fetch_feed(feed_url: str):
                     "content-type": response.headers.get("content-type", ""),
                 })
     raise ValueError("RSS feed exceeded the redirect limit")
+
+
+def _publication_time(stated: datetime | None) -> datetime:
+    """Publication time in UTC; now if it is unknown or lies in the future.
+
+    An article dated ahead would count as the newest one until that day.
+    """
+    now = utc_now()
+    if stated is None:
+        return now
+    return min(stated if stated.tzinfo else stated.replace(tzinfo=UTC), now)
 
 
 @dataclass
@@ -215,8 +271,9 @@ class IngestionAgent:
                     # Extract published date
                     # feedparser sets published_parsed to None for a date it
                     # cannot parse, so the attribute existing is not enough.
-                    published = entry.get('published_parsed')
-                    published_at = datetime(*published[:6], tzinfo=UTC) if published else utc_now()
+                    # Many Atom feeds only state when an entry was updated.
+                    published = entry.get('published_parsed') or entry.get('updated_parsed')
+                    published_at = _publication_time(datetime(*published[:6], tzinfo=UTC) if published else None)
 
                     # Extract text (summary or description)
                     full_text = entry.get('summary', entry.get('description', ''))
@@ -465,7 +522,7 @@ class IngestionAgent:
 
         total_new = sum(results.values())
         logger.info(f"Ingestion complete. Total NEW articles: {total_new}, Results by source: {results}")
-        activity_logger.log_activity(f"Ingestion: {total_new} new articles saved", "INFO" if total_new > 0 else "WARNING")
+        activity_logger.log_activity(f"Ingestion: {total_new} new articles saved", "INFO")
         return results
 
     def fetch_news_api(self, api_key: str, query: str = "stocks OR markets") -> int:
@@ -489,40 +546,50 @@ class IngestionAgent:
             'q': query,
             'language': 'en',
             'sortBy': 'publishedAt',
-            'pageSize': 50
+            'pageSize': NEWS_API_PAGE_SIZE,
         }
 
         try:
-            response = self.session.get(
+            deadline = monotonic() + NEWS_API_TIMEOUT
+            with self.session.get(
                 url, params=params, headers={"X-Api-Key": normalized_api_key},
-                timeout=30, allow_redirects=False,
-            )
-            response.raise_for_status()
-            data = response.json()
+                timeout=(5, 10), allow_redirects=False, stream=True,
+            ) as response:
+                response.raise_for_status()
+                if 300 <= response.status_code < 400:
+                    return 0
+                data = read_json_object(response, max_bytes=MAX_NEWS_API_BYTES, deadline=deadline)
 
             articles = []
-            for item in data.get('articles', []):
-                # News API sends null for missing fields, which defeats
-                # dict.get() defaults. One bad item must not lose the batch.
-                title, article_url = item.get('title'), item.get('url')
-                if not title or not article_url:
+            items = data.get('articles', [])
+            if not isinstance(items, list):
+                raise ValueError("Expected a list of articles")
+            for item in items[:NEWS_API_PAGE_SIZE]:
+                if not isinstance(item, dict):
+                    continue
+                title, article_url = item.get('title'), public_web_link(item.get('url'))
+                if not isinstance(title, str) or not title or not article_url:
                     continue
                 try:
-                    published_at = datetime.fromisoformat(item.get('publishedAt') or '')
-                except ValueError:
-                    published_at = utc_now()
+                    published_at = _publication_time(datetime.fromisoformat(item.get('publishedAt') or ''))
+                except (TypeError, ValueError):
+                    published_at = _publication_time(None)
 
                 body = "\n\n".join(
-                    part for part in (item.get('description'), item.get('content')) if part
+                    part for part in (item.get('description'), item.get('content')) if isinstance(part, str) and part
                 )
+                source = item.get('source')
+                source_name = source.get('name') if isinstance(source, dict) else None
+                author = item.get('author')
+                image = public_web_link(item.get('urlToImage'))
                 articles.append(NewsArticle(
-                    source=f"NewsAPI: {(item.get('source') or {}).get('name') or 'Unknown'}",
+                    source=f"NewsAPI: {source_name}" if isinstance(source_name, str) and source_name else "NewsAPI: Unknown",
                     title=title,
                     full_text=body or title,
                     url=article_url,
                     published_at=published_at,
-                    author=item.get('author'),
-                    metadata={'image_url': item.get('urlToImage')}
+                    author=author if isinstance(author, str) else None,
+                    metadata={'image_url': image},
                 ))
 
             saved_count = self._save_articles(articles)

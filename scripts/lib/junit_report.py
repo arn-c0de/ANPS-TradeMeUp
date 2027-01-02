@@ -12,6 +12,8 @@ survive being squeezed onto a single line.
 import sys
 import xml.etree.ElementTree as ET
 
+MAX_REPORT_BYTES = 64 * 1024 * 1024
+
 
 def test_id(case):
     """Rebuild the `path/to/test.py::test_name` id pytest would print.
@@ -41,8 +43,18 @@ def main():
         return 2
 
     try:
-        tree = ET.parse(sys.argv[1])
-    except (OSError, ET.ParseError) as exc:
+        with open(sys.argv[1], "rb") as report:
+            payload = report.read(MAX_REPORT_BYTES + 1)
+        if len(payload) > MAX_REPORT_BYTES:
+            raise ValueError("report exceeds the size limit")
+        # Pytest emits UTF-8. Reject DTDs before the parser can process entity declarations.
+        source = payload.decode("utf-8-sig")
+        if "\x00" in source:
+            raise ValueError("report must be UTF-8")
+        if "<!DOCTYPE" in source:
+            raise ValueError("DOCTYPE is not permitted in a pytest report")
+        tree = ET.fromstring(source)  # nosec B314
+    except (OSError, ValueError, ET.ParseError) as exc:
         print(f"could not read the pytest report: {exc}", file=sys.stderr)
         return 2
 

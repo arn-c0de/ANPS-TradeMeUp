@@ -3,8 +3,11 @@ from collections.abc import Iterator
 from itertools import islice
 from pathlib import Path
 
+from src.utils.local_files import open_local_file
+
 _BLOCK_SIZE = 64 * 1024
 _MAX_LINE_BYTES = 16 * 1024
+_MAX_TAIL_BYTES = 2 * 1024 * 1024
 
 
 def iter_lines_reversed(path: str | Path) -> Iterator[str]:
@@ -13,12 +16,13 @@ def iter_lines_reversed(path: str | Path) -> Iterator[str]:
     A line exceeding the display limit is replaced with a notice. Memory use
     stays bounded even if the file contains a single very large line.
     """
-    with open(path, "rb") as handle:
+    with open(path, "rb", opener=open_local_file) as handle:
         position = handle.seek(0, 2)
+        boundary = max(0, position - _MAX_TAIL_BYTES)
         tail = b""
         first_block = True
-        while position > 0:
-            size = min(_BLOCK_SIZE, position)
+        while position > boundary:
+            size = min(_BLOCK_SIZE, position - boundary)
             position -= size
             handle.seek(position)
             lines = (handle.read(size) + tail).split(b"\n")
@@ -30,7 +34,9 @@ def iter_lines_reversed(path: str | Path) -> Iterator[str]:
             tail = lines[0][:_MAX_LINE_BYTES + 1] if lines else b""
             for line in reversed(lines[1:]):
                 yield _decode(line)
-        if not first_block:
+        if boundary:
+            yield "[Earlier log content exceeds the display limit]"
+        elif not first_block:
             yield _decode(tail)
 
 

@@ -1,9 +1,20 @@
 # ANPS-TradeMeUp
 
-**Last updated:** 2027-01-01  
+**Last updated:** 2027-01-02  
 **Project version:** 1.0.6
 
-ANPS-TradeMeUp is a multi-agent news-to-market prediction system. It ingests financial news, extracts entities and events with LLM-supported analysis, scores impact and surprise, and produces market predictions with a Dash GUI and a FastAPI backend.
+**ANPS** (AI News Prediction System) is the main program: a multi-agent system with the algorithms that turn news into predictions and check them against what really happened. **TradeMeUp** is its stock market edition and the one in this repository.
+
+TradeMeUp ingests financial news, extracts companies and events with LLM-supported analysis, scores impact and surprise, and predicts how stocks will move. A Dash GUI and a FastAPI backend show the results.
+
+## ANPS and TradeMeUp
+
+| | ANPS | TradeMeUp |
+|---|---|---|
+| Role | Main program and algorithms | Edition of ANPS for stocks |
+| Covers | Ingestion, duplicate and quality checks, LLM understanding, entity mapping, impact and surprise scoring, prediction, evaluation, calibration | Financial feeds and prompts, tickers, market data, live charts, trading simulation, portfolio |
+
+The folders of each part are listed in [`docs/STRUCTURE.md`](docs/STRUCTURE.md#anps-and-trademeup).
 
 ## Screenshots
 
@@ -99,7 +110,7 @@ docker compose exec -T \
   api python scripts/run_mvp_pipeline.py
 ```
 
-If you use a custom OpenAI-compatible proxy, set `OPENAI_BASE_URL` to a full `https://...` URL. If it is empty or invalid, the app now falls back to the official OpenAI endpoint automatically.
+If you use a custom OpenAI-compatible proxy, set `OPENAI_BASE_URL` to its full `https://...` URL. An empty value selects the official endpoint. An invalid custom URL fails during provider setup.
 
 ### Local development with Dockerized PostgreSQL
 
@@ -163,7 +174,8 @@ Detailed folder notes: [`docs/STRUCTURE.md`](docs/STRUCTURE.md)
 - Quickstart: [`docs/setup/QUICKSTART.md`](docs/setup/QUICKSTART.md)
 - PostgreSQL setup: [`docs/setup/POSTGRESQL_SETUP.md`](docs/setup/POSTGRESQL_SETUP.md)
 - Repository structure: [`docs/STRUCTURE.md`](docs/STRUCTURE.md)
-- Architecture snapshot: [`docs/architecture/1.0.3-TradeMeUp_Complete_System_Architecture.md`](docs/architecture/1.0.3-TradeMeUp_Complete_System_Architecture.md)
+- Backtesting and tuning: [`docs/technical/BACKTESTING.md`](docs/technical/BACKTESTING.md)
+- Architecture snapshot (historical): [`docs/architecture/1.0.3-TradeMeUp_Complete_System_Architecture.md`](docs/architecture/1.0.3-TradeMeUp_Complete_System_Architecture.md)
 
 ## Notes
 

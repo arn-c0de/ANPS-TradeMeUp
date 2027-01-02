@@ -21,12 +21,14 @@ from src.gui.tabs.charts.overlay_utils import (
     round_price,
     sync_overlay_chart,
 )
+from src.gui.tabs.charts.quotes import load_quotes
 from src.gui.utils.icons import icon
+from src.gui.utils.price_format import format_price
 from src.gui.utils.triggers import component_id_of, parse_component_id
 from src.models.database import engine as _engine
 
 # The shared provider singleton, not a per-module instance.
-from src.services.market_data import market_data
+from ._shared import report_failure
 
 logger = logging.getLogger(__name__)
 
@@ -159,7 +161,7 @@ def _overlay_add_row(group: str, tab_id: str, default_color: str) -> dbc.Row:
 
 
 def _build_overlay_group_accordion(all_charts: dict, active_item: list, group: str,
-                                   default_color: str, label: str) -> dbc.Accordion:
+                                   default_color: str, label: str, quotes: dict) -> dbc.Accordion:
     """Build the accordion listing all charts' overlay items for one group (brackets or breaks)."""
     accordion_items = []
 
@@ -168,15 +170,6 @@ def _build_overlay_group_accordion(all_charts: dict, active_item: list, group: s
         symbol = chart_data["symbol"]
         tab_id = chart_data["tab_id"]  # Real tab_id or symbol_timeframe address
         items = chart_data.get(group, []) or []
-
-        # Get current price for this symbol
-        current_price = None
-        try:
-            df = market_data.get_historical_data(symbol, period='1d')
-            if df is not None and not df.empty:
-                current_price = df['Close'].iloc[-1]
-        except Exception:
-            pass
 
         rows = []
         if items:
@@ -190,7 +183,8 @@ def _build_overlay_group_accordion(all_charts: dict, active_item: list, group: s
         rows.append(_overlay_add_row(group, tab_id, default_color))
 
         # Build title with current price if available
-        price_str = f" ${current_price:.2f}" if current_price else ""
+        quote = quotes.get(symbol)
+        price_str = f" {format_price(quote['price'], quote['prefix'])}" if quote else ""
         title_text = f"{symbol}{price_str} ({len(items)})"
 
         accordion_items.append(
@@ -258,7 +252,7 @@ def _apply_overlay_item_update(group, price_values, name_values, color_values, v
     try:
         lines = edit_overlays(chart, [(group, item_id, fields)])
     except Exception as exc:
-        logger.warning("Could not edit chart overlay (%s)", type(exc).__name__)
+        report_failure("save the level", exc)
         return dash.no_update
     return sync_overlay_chart(overlays_data, tab_id, tabs_data, chart, lines)
 
@@ -304,7 +298,8 @@ def register_overlay_modal_callbacks(app):
         [Input("chart-overlays-store", "data"),
          Input("chart-tabs-store", "data"),
          Input("overlay-modal-tab-id", "data"),
-         Input("trading-overlay-modal", "is_open")]
+         Input("trading-overlay-modal", "is_open")],
+        prevent_initial_call=True,
     )
     def render_overlay_lists(overlays_data, tabs_data, active_tab_id, is_open):
         """Render grouped bracket/break lists for all charts (active tabs + DB overlays)."""
@@ -373,8 +368,9 @@ def register_overlay_modal_callbacks(app):
                     active_item = [tab.get("symbol")]
                     break
 
-        brackets_view = _build_overlay_group_accordion(all_charts, active_item, "brackets", "#00ff88", "Bracket")
-        breaks_view = _build_overlay_group_accordion(all_charts, active_item, "breaks", "#ff4444", "Break")
+        quotes = load_quotes(all_charts)
+        brackets_view = _build_overlay_group_accordion(all_charts, active_item, "brackets", "#00ff88", "Bracket", quotes)
+        breaks_view = _build_overlay_group_accordion(all_charts, active_item, "breaks", "#ff4444", "Break", quotes)
         return brackets_view, breaks_view
 
     @app.callback(
@@ -436,7 +432,7 @@ def register_overlay_modal_callbacks(app):
                 visible=isinstance(visible, list) and "visible" in visible,
             )
         except Exception as exc:
-            logger.warning("Could not add chart overlay (%s)", type(exc).__name__)
+            report_failure("add the level", exc)
             return dash.no_update
         return sync_overlay_chart(overlays_data, tab_id, tabs_data, chart, lines)
 
@@ -524,6 +520,6 @@ def register_overlay_modal_callbacks(app):
         try:
             lines = edit_overlays(chart, [(group, item_id, fields) for (group, item_id), fields in changes.items()])
         except Exception as exc:
-            logger.warning("Could not move chart overlay (%s)", type(exc).__name__)
+            report_failure("move the level", exc)
             return dash.no_update
         return sync_overlay_chart(overlays_data, tab_id, tabs_data, chart, lines)

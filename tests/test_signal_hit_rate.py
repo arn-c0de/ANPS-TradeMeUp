@@ -1,0 +1,52 @@
+"""The hit rate that stops suggestions is measured against a coin toss, so it needs two-sided calls."""
+
+import uuid
+
+import pytest
+
+from src.agents.meta_strategy_agent import ENSEMBLE_MODEL_VERSION
+from src.models.database import SessionLocal, utc_now
+from src.models.entities import Entity
+from src.models.predictions import Prediction, PredictionOutcome
+from src.services.portfolio_advice import load_hit_rate, signals_fail
+
+UP = {"up": 0.5, "flat": 0.3, "down": 0.2}
+DOWN = {"up": 0.2, "flat": 0.3, "down": 0.5}
+FLAT = {"up": 0.3, "flat": 0.4, "down": 0.3}
+
+
+@pytest.mark.requires_database
+def test_undecided_predictions_do_not_block_working_signals():
+    now = utc_now()
+    with SessionLocal() as db:
+        entity_id = f"T{uuid.uuid4().hex[:8].upper()}"
+        db.add(Entity(entity_id=entity_id, entity_type="company", entity_name=entity_id))
+        db.flush()
+
+        def add(probabilities, right, wrong, model="test", horizon="5d"):
+            for number in range(right + wrong):
+                prediction = Prediction(
+                    prediction_id=uuid.uuid4(), entity_id=entity_id, horizon=horizon, timestamp=now, created_at=now,
+                    model_version=model, direction_probabilities=probabilities, expected_return={"mean": 0.01},
+                    confidence=0.6)
+                db.add(prediction)
+                db.flush()
+                db.add(PredictionOutcome(
+                    prediction_id=prediction.prediction_id, actual_return=1.0, horizon_return=1.0,
+                    horizon_correct=number < right, horizon_resolved_at=now, evaluation_timestamp=now))
+            db.flush()
+
+        try:
+            count, rate = load_hit_rate(db)
+            hits = count * (rate or 0.0)
+            add(UP, 36, 24)
+            add(DOWN, 30, 20, horizon="20d")
+            add(FLAT, 34, 66)
+            add(UP, 0, 10, model=ENSEMBLE_MODEL_VERSION)
+            add(UP, 0, 10, horizon="1d")
+            new_count, new_rate = load_hit_rate(db)
+            added, right = new_count - count, new_count * new_rate - hits
+            assert (added, right) == (110, pytest.approx(66))
+            assert not signals_fail(added, right / added)
+        finally:
+            db.rollback()

@@ -58,8 +58,8 @@ def check_analysis_tables():
         logger.info("   These are required for generating predictions.")
         logger.info("")
         logger.info("💡 SOLUTION: Check the pipeline that should create these scores:")
-        logger.info("   1. src/agents/impact_analysis_agent.py")
-        logger.info("   2. src/agents/surprise_evaluation_agent.py")
+        logger.info("   1. src/agents/impact_scoring_agent.py")
+        logger.info("   2. src/agents/surprise_quantification_agent.py")
         logger.info("   3. Pipeline orchestration in scripts/")
 
 if __name__ == "__main__":

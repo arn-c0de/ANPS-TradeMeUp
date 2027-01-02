@@ -8,6 +8,8 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.gui.access import dashboard_bind_host
 from src.gui.app import app
+from src.gui.tabs.portfolio import preload_prices
+from src.gui.utils.page_load import preload_on_page_load
 from src.utils.activity_logger import activity_logger
 
 if __name__ == "__main__":
@@ -17,6 +19,9 @@ if __name__ == "__main__":
     activity_logger.log_activity("Dashboard starting...", "INFO")
     activity_logger.log_activity("System ready for pipeline execution", "SUCCESS")
     activity_logger.log_activity("Waiting for user action...", "INFO")
+
+    # Only here: importing the app, as tests do, must not ask Yahoo for prices
+    preload_on_page_load(app.server, preload_prices)
 
     print("=" * 80)
     print(">> TradeMeUp Dashboard - AI Trading Intelligence")

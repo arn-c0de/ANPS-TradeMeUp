@@ -20,7 +20,7 @@ Usage:
   python3 scripts/dev/where.py overlay
   python3 scripts/dev/where.py stop loss --only def,mod
   python3 scripts/dev/where.py build_agent --only def --show 1
-  python3 scripts/dev/where.py refresh --only id --in src/gui/tabs/predictions.py
+  python3 scripts/dev/where.py refresh --only id --in src/gui/tabs/predictions/
   python3 scripts/dev/where.py DATABASE_URL --only env --json
 """
 from __future__ import annotations

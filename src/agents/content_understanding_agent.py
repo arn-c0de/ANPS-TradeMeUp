@@ -28,6 +28,7 @@ from src.services.llm_service import (
 )
 from src.services.news_records import is_recent, lock_unchanged
 from src.utils.json_helpers import bounded_number, ensure_dict, ensure_list, plain_text
+from src.utils.news_relations import RELATIONS_KEY, TOPICS_KEY, clean_relations, clean_topics
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +53,7 @@ class ContentUnderstandingAgent:
     - Sentiment analysis (fine-grained)
     - Event type classification
     - Embedding generation
-    - Entity extraction, in the same call; EntityMappingAgent maps the result
+    - Entities, their relations and topics, in the same call; EntityMappingAgent stores them
 
     PERFORMANCE OPTIMIZATIONS:
     - Uses scoped sessions for isolation
@@ -91,12 +92,16 @@ Provide analysis in JSON format:
   "event_type": "earnings",
   "event_subtype": "beat",
   "confidence": 0.85,
-  "entities": [{{"text": "Apple Inc.", "type": "company", "ticker": "AAPL", "confidence": 0.9, "exposure_type": "direct", "sentiment": 0.5}}]
+  "entities": [{{"text": "Apple Inc.", "type": "company", "ticker": "AAPL", "confidence": 0.9, "exposure_type": "direct", "sentiment": 0.5}}],
+  "relations": [{{"from": "AAPL", "to": "GOOGL", "type": "sues", "effect": -0.2, "confidence": 0.9, "mechanism": "why it reaches the other company", "evidence": "words of the article"}}],
+  "topics": ["ai"]
 }}
 
 Event types: earnings, m_and_a, regulation, macro, crisis, product, personnel, legal, guidance, other
 Sentiment: -1 (negative) to +1 (positive), for every entity on its own
 Entities: publicly traded companies and sectors the news is about; exposure_type is direct, indirect or supply_chain
+Relations: at most 5, only if the article states them: supplies, competes_with, acquires, sues, partners_with, invests_in, affects
+Topics: at most 4 of ai, semiconductors, data_centers, cybersecurity, electric_vehicles, renewables, nuclear, tariffs, sanctions, interest_rates, inflation, labor, antitrust, regulation, media, housing, defense, supply_shortage, consumer_demand, drug_approval, crypto, oil, natural_gas, gold, copper, lithium, rare_earths, usa, china, europe, japan, taiwan, india, russia, middle_east
 
 Title: {title}
 Content: {content}
@@ -220,6 +225,10 @@ Respond ONLY with JSON."""
                 truncate_for_prompt(article.full_text or article.title, EMBEDDING_INPUT_TOKENS)
                 for article, _ in analyzed
             ])
+        except ImportError:
+            # Nothing reads the embeddings yet, so this is no error
+            logger.debug("sentence-transformers is not installed, storing no embeddings")
+            return
         except Exception as e:
             logger.error(f"Storing {len(analyzed)} articles without embeddings: {e}")
             return
@@ -292,6 +301,7 @@ Respond ONLY with JSON."""
                     analysis['sentiment'] = {'overall': 0.0, 'confidence': 0.0}
 
             entities = analysis.get('entities')
+            relations, topics = analysis.get('relations'), analysis.get('topics')
             analysis = self._clean(analysis)
             if is_short:
                 analysis['summary_medium'] = article.full_text or article.title
@@ -308,6 +318,8 @@ Respond ONLY with JSON."""
             # Without a list, the entity mapping asks the model itself
             if isinstance(entities, list):
                 analysis['llm_metadata'][ENTITIES_KEY] = self._clean_entities(entities)
+                analysis['llm_metadata'][RELATIONS_KEY] = clean_relations(relations)
+                analysis['llm_metadata'][TOPICS_KEY] = clean_topics(topics)
 
             return analysis
 

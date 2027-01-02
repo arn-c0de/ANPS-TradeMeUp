@@ -9,11 +9,11 @@ changes afterwards.
 import logging
 import random
 from collections import defaultdict
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import NamedTuple
 
 import pandas as pd
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, bindparam, or_, select, update
 from sqlalchemy.orm import Session
 
 from src.models.predictions import Prediction, PredictionOutcome
@@ -38,9 +38,10 @@ BAR_LENGTH = timedelta(days=1)
 
 
 class ForwardReturn(NamedTuple):
-    """Return over a horizon as a decimal fraction, and the end of its last bar."""
+    """Return over a horizon as a decimal fraction, the end of its last bar, and the day of the entry."""
     fraction: float
     resolved_at: datetime
+    entry_day: date  # at the exchange
 
 
 def naive_utc(moment: datetime) -> datetime:
@@ -89,7 +90,9 @@ def forward_return(
     exit_price = float(bars['Close'].iloc[exit_index])
     if entry_price <= 0:
         return None
-    return ForwardReturn((exit_price - entry_price) / entry_price, resolved_at.replace(tzinfo=UTC))
+    # In UTC, the bar of an exchange east of it begins on the day before; its close does not
+    entry_day = (bars.index[entry_index] + SESSION_CLOSE).date()
+    return ForwardReturn((exit_price - entry_price) / entry_price, resolved_at.replace(tzinfo=UTC), entry_day)
 
 
 def resolve_horizon_outcomes(
@@ -151,6 +154,17 @@ def resolve_horizon_outcomes(
     return stats
 
 
+_SIMULATIONS = TradingSimulation.__table__
+_SIMULATION_RETURN_UPDATE = (
+    update(_SIMULATIONS)
+    .where(_SIMULATIONS.c.prediction_id == bindparam('of_prediction'))
+    .values(
+        actual_return_pct=bindparam('realised'),
+        divergence_pct=_SIMULATIONS.c.expected_return_pct - bindparam('realised'),
+    )
+)
+
+
 def _resolve_ticker(db: Session, ticker: str, rows: list, now: datetime) -> int:
     """Resolve the given predictions of one ticker and commit them."""
     oldest = naive_utc(min(row.created_at for row in rows))
@@ -162,7 +176,9 @@ def _resolve_ticker(db: Session, ticker: str, rows: list, now: datetime) -> int:
     if bars is None:
         return 0
 
-    resolved = 0
+    # Written per ticker in one batch each; a backlog has thousands of rows
+    outcome_updates = []
+    simulation_updates = []
     for row in rows:
         if naive_utc(row.created_at) < bars.index[0]:
             continue
@@ -178,11 +194,7 @@ def _resolve_ticker(db: Session, ticker: str, rows: list, now: datetime) -> int:
             'horizon_resolved_at': result.resolved_at,
         }
         if row.outcome_id:
-            db.execute(
-                update(PredictionOutcome)
-                .where(PredictionOutcome.outcome_id == row.outcome_id)
-                .values(**values)
-            )
+            outcome_updates.append({'outcome_id': row.outcome_id, **values})
         else:
             # The live view was never saved, so it starts with the same value
             db.add(PredictionOutcome(
@@ -196,15 +208,12 @@ def _resolve_ticker(db: Session, ticker: str, rows: list, now: datetime) -> int:
             ))
         # Simulations are usually made right after the prediction, when the
         # return so far is still close to zero
-        db.execute(
-            update(TradingSimulation)
-            .where(TradingSimulation.prediction_id == row.prediction_id)
-            .values(
-                actual_return_pct=return_pct,
-                divergence_pct=TradingSimulation.expected_return_pct - return_pct,
-            )
-            .execution_options(synchronize_session=False)
-        )
-        resolved += 1
+        simulation_updates.append({'of_prediction': row.prediction_id, 'realised': return_pct})
+
+    if outcome_updates:
+        # By primary key, as one statement run for every row
+        db.execute(update(PredictionOutcome), outcome_updates)
+    if simulation_updates:
+        db.execute(_SIMULATION_RETURN_UPDATE, simulation_updates)
     db.commit()
-    return resolved
+    return len(simulation_updates)

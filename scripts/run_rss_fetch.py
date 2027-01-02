@@ -143,8 +143,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         if args.once:
-            fetch_once()
-            exit_code = 0
+            _new, sources = fetch_once()
+            exit_code = 0 if sources else 1  # no source was read: the error is logged above
         else:
             exit_code = main()
     except KeyboardInterrupt:

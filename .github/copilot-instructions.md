@@ -1,11 +1,12 @@
 # Copilot / AI Agent Instructions for ANPS-TradeMeUp
 
-**Last updated:** 2027-01-01  
+**Last updated:** 2027-01-02  
 **Project version:** 1.0.6
 
 Purpose: help an AI code agent quickly become productive in this repo by documenting the "big picture", key workflows, patterns, and where to find examples.
 
 1) High level architecture
+- ANPS (AI News Prediction System) is the main program with the algorithms; TradeMeUp is its edition for stocks. See `docs/STRUCTURE.md` for the folders of each.
 - Modular multi-agent pipeline: ingest → understand → analyse → predict → monitor. See agents in `src/agents/*` (e.g. `ingestion_agent.py`, `content_understanding_agent.py`, `prediction_agent.py`).
 - Backend & API: FastAPI entry at `src/api/main.py`.
 - GUI: Dash app at `src/gui/app.py` with tabbed components in `src/gui/tabs/` (Agent Control, Dashboard, Live Charts).

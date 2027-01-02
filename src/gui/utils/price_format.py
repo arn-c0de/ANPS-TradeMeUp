@@ -1,7 +1,7 @@
 """Price formatting for the GUI."""
 
 
-def format_price(price) -> str:
+def format_price(price, prefix: str = "$") -> str:
     """Format a price, with higher precision for sub-dollar values."""
     if price is None:
         return "N/A"
@@ -9,10 +9,24 @@ def format_price(price) -> str:
         price = float(price)
     except (TypeError, ValueError):
         return str(price)
-    return f"${price:.4f}" if abs(price) < 1.0 else f"${price:,.2f}"
+    return f"{prefix}{price:.4f}" if abs(price) < 1.0 else f"{prefix}{price:,.2f}"
+
+
+def format_change(change: float, price: float) -> str:
+    """Signed change of a price, with as many digits as the price itself has."""
+    return f"{change:+,.{4 if abs(price) < 1.0 else 2}f}"
 
 
 _CURRENCY_SYMBOLS = {"EUR": "\u20ac", "USD": "$", "GBP": "\u00a3"}
+
+
+def currency_prefix(currency: str) -> str:
+    return _CURRENCY_SYMBOLS.get(currency, f"{currency} ")
+
+
+def currency_of_quote(currency: str | None) -> str:
+    """What stands before a price of an exchange; an unknown currency is not guessed."""
+    return currency_prefix(currency) if currency else ""
 
 
 def percent_change(value: float | None, missing: str = "\u2014") -> tuple[str, str]:
@@ -28,6 +42,13 @@ def percent_change(value: float | None, missing: str = "\u2014") -> tuple[str, s
     return f"{shown:+.2f}%", "text-success" if shown > 0 else "text-danger"
 
 
+def gain_class(amount: float | None, digits: int = 2) -> str:
+    """Color class of a gain or loss; none for what is printed as zero."""
+    if amount is None or not round(amount, digits):
+        return ""
+    return "text-success" if amount > 0 else "text-danger"
+
+
 def format_money(amount: float | None, currency: str, *, signed: bool = False) -> str:
     """Format an amount in any currency: €1,234.50, -$3.00, CHF 12.00."""
     if amount is None:
@@ -36,5 +57,5 @@ def format_money(amount: float | None, currency: str, *, signed: bool = False) -
     # Rounded as it is printed: at two digits -0.004 lost its sign
     shown = round(amount, digits)
     sign = "-" if shown < 0 else "+" if signed and shown > 0 else ""
-    symbol = _CURRENCY_SYMBOLS.get(currency, f"{currency} ")
+    symbol = currency_prefix(currency)
     return f"{sign}{symbol}{abs(amount):,.{digits}f}"

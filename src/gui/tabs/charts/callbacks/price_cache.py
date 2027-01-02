@@ -1,15 +1,15 @@
 """Chart tab callbacks: price cache + tab bar."""
 
-import concurrent.futures
-
 import dash
 import dash_bootstrap_components as dbc
 from dash import ClientsideFunction, Input, Output, State, callback_context, html
 
 # The shared provider singleton, not a per-module instance.
 from src.gui.tabs.charts.chart_options import TIMEFRAME_LABELS, chart_timeframe
+from src.gui.tabs.charts.quotes import load_quotes
 from src.gui.utils.icons import icon
-from src.gui.utils.price_format import format_price
+from src.gui.utils.price_format import format_change, format_price
+from src.gui.utils.ticks import active_tab_state, tab_opened
 from src.services.market_data import market_data
 
 
@@ -21,10 +21,11 @@ def register_price_cache_callbacks(app):
         [Input("chart-price-update-interval", "n_intervals"),
          Input("chart-tabs-store", "data"),
          Input("refresh-all-panels", "n_clicks"),
-         Input("tabs", "active_tab")],  # Check if Charts tab is active
-        prevent_initial_call=False
+         tab_opened("charts")],
+        active_tab_state(),
+        prevent_initial_call=True,
     )
-    def update_price_cache(n_intervals, tabs_data, _refresh, active_main_tab):
+    def update_price_cache(n_intervals, tabs_data, _refresh, _opened, active_main_tab):
         """Update price cache in background (non-blocking for UI).
         Only updates when Charts tab is active to save resources."""
         if active_main_tab != "charts":
@@ -34,26 +35,11 @@ def register_price_cache_callbacks(app):
         if not tabs:
             return {}
 
-        symbols = list(set(tab['symbol'] for tab in tabs))
-        price_cache = {}
+        symbols = {tab['symbol'] for tab in tabs}
         if callback_context.triggered_id == "refresh-all-panels":
             for symbol in symbols:
                 market_data.forget_quote(symbol)
-
-        def fetch_price(symbol):
-            try:
-                return symbol, market_data.get_live_price(symbol)
-            except Exception:
-                return symbol, None
-
-        # Parallel price fetching (max 5 concurrent)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:
-            results = executor.map(fetch_price, symbols)
-            for symbol, quote in results:
-                if quote:
-                    price_cache[symbol] = quote
-
-        return price_cache
+        return load_quotes(symbols)
 
     # Between two updates of the charts, price_charts.js shows the newest quotes in them
     app.clientside_callback(
@@ -62,12 +48,20 @@ def register_price_cache_callbacks(app):
         [State("chart-overlays-store", "data"), State("chart-tabs-store", "data")],
     )
 
+    app.clientside_callback(
+        ClientsideFunction("charts", "onNotice"),
+        Input("chart-notice", "data"),
+        prevent_initial_call=True,
+    )
+
     @app.callback(
         Output("chart-tab-buttons", "children"),
         [Input("chart-tabs-store", "data"),
-         Input("chart-price-cache-store", "data")]
+         Input("chart-price-cache-store", "data"),
+         tab_opened("charts")],
+        prevent_initial_call=True,
     )
-    def render_chart_tabs(tabs_data, price_cache):
+    def render_chart_tabs(tabs_data, price_cache, _opened):
         """Render the browser-style tab buttons with cached price data."""
         tabs = tabs_data.get('tabs', [])
         active_tab = tabs_data.get('active_tab')
@@ -95,8 +89,8 @@ def register_price_cache_callbacks(app):
                 tab_content = html.Span([
                     html.Span(symbol, className="chart-tab-symbol"),
                     *repeated,
-                    html.Span(format_price(price), className=price_class),
-                    html.Span(f"{change:+.2f} ({change_pct:+.2f}%)", className=change_class)
+                    html.Span(format_price(price, quote.get('prefix', '')), className=price_class),
+                    html.Span(f"{format_change(change, price)} ({change_pct:+.2f}%)", className=change_class)
                 ], className="chart-tab-label", title=f"{symbol} | {timeframe}")
             else:
                 # Fallback if no cached data yet

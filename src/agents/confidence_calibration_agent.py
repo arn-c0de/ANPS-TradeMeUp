@@ -97,7 +97,11 @@ class ConfidenceCalibrationAgent:
         predictions = predictions_with_outcomes(db, PredictionOutcome.horizon_resolved_at >= cutoff)
 
         if len(predictions) < MIN_PREDICTIONS_FOR_CALIBRATION:
-            logger.warning("Insufficient predictions for calibration")
+            # Normal until enough horizons have ended, and this runs every round
+            logger.info(
+                "No calibration yet: %s of %s predictions have reached their horizon",
+                len(predictions), MIN_PREDICTIONS_FOR_CALIBRATION,
+            )
             return None
 
         scored = []

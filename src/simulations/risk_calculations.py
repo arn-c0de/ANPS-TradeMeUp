@@ -1,5 +1,12 @@
 """Risk score calculations for trading simulation decisions."""
+import json
+import logging
+import math
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 
 def clamp(value: float, low: float = 0.0, high: float = 1.0) -> float:
@@ -19,6 +26,89 @@ def normalize_bps(value_bps: float, max_bps: float) -> float:
     if max_bps <= 0:
         return 0.0
     return clamp(abs(value_bps) / max_bps)
+
+
+# Share of the baseline position that is kept at the highest risk
+MIN_POSITION_FACTOR = 0.2
+
+
+def risk_position_factor(risk_score: float) -> float:
+    """Part of the baseline position a simulation keeps at this risk."""
+    return max(MIN_POSITION_FACTOR, 1.0 - risk_score)
+
+
+def baseline_position_size_pct(
+    position_size_pct: float | None, risk_score: float | None, position_info: dict | None = None
+) -> float | None:
+    """Position size of a simulation before its risk adjustment, in percent.
+
+    The stored size is already reduced by the risk. Whoever applies a risk
+    adjustment of their own has to start from this value, or the risk counts twice.
+    """
+    stored = (position_info or {}).get("baseline_position_size_pct")
+    if stored is not None:
+        return stored
+    if position_size_pct is None or risk_score is None:
+        return position_size_pct
+    return position_size_pct / risk_position_factor(risk_score)
+
+
+@dataclass(frozen=True)
+class Investment:
+    """Amount a simulation suggests for a capital, and how it came about."""
+
+    base_pct: float
+    base_amount: float
+    risk_factor: float
+    amount: float
+
+
+def size_investment(
+    position_size_pct: float | None, risk_score: float | None, position_info: dict | None,
+    capital: float, risk_adjustment: float,
+) -> Investment | None:
+    """Invest the unreduced position size, lowered by the user's own risk adjustment.
+
+    The stored size is already reduced by the risk; with it as the base, the risk
+    would be deducted twice. None if the size is unknown.
+    """
+    base_pct = baseline_position_size_pct(position_size_pct, risk_score, position_info)
+    if base_pct is None:
+        return None
+    base_amount = capital * (base_pct / 100)
+    risk_factor = 1.0 if risk_score is None else 1.0 - risk_score * risk_adjustment
+    return Investment(base_pct, base_amount, risk_factor, base_amount * risk_factor)
+
+
+# A position is opened and closed, and the broker charges for both
+TRADES_PER_POSITION = 2
+
+
+@lru_cache(maxsize=1)
+def commission_rates() -> tuple[float, float]:
+    """Commission per share and least commission per trade in USD, as configured."""
+    path = Path(__file__).parents[2] / "config" / "simulation_params.json"
+    try:
+        commission = json.loads(path.read_text(encoding="utf-8"))["cost_parameters"]["commission"]
+    except (OSError, ValueError, KeyError) as error:
+        logger.warning("No commission in %s (%s), using defaults", path.name, type(error).__name__)
+        commission = {}
+    return commission.get("per_share", 0.005), commission.get("min_commission", 1.0)
+
+
+def commission_bps_for(breakdown: dict | None, price: float | None, amount_usd: float | None) -> float | None:
+    """Commission of a stored simulation if ``amount_usd`` were invested, for both trades, in basis points.
+
+    The stored one belongs to the small position the engine assumes, where the least
+    commission weighs much more than in a large one. None if it cannot be converted:
+    cheap stocks have cost models of their own.
+    """
+    if not breakdown or "cost_method" in breakdown or breakdown.get("commission_bps") is None:
+        return None
+    if not price or price <= 0 or not amount_usd or amount_usd <= 0:
+        return None
+    per_share, least = commission_rates()
+    return TRADES_PER_POSITION * max(per_share * amount_usd / price, least) / amount_usd * 10_000
 
 
 VOLATILITY_RISK_MAP = {
@@ -42,6 +132,19 @@ DEFAULT_WEIGHTS = {
     "position_concentration": 0.05,
     "liquidity_constraint": 0.03,
 }
+
+
+def configured_weights(config: dict) -> dict[str, float]:
+    """Weights from ``risk_weights`` in the settings; DEFAULT_WEIGHTS for what is missing or no weight."""
+    configured = config.get("risk_weights") or {}
+    weights = dict(DEFAULT_WEIGHTS)
+    for key in DEFAULT_WEIGHTS.keys() & configured.keys():
+        value = configured[key]
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < math.inf:
+            weights[key] = float(value)
+        else:
+            logger.warning("risk_weights.%s is not a weight, using %s", key, weights[key])
+    return weights
 
 
 @dataclass(frozen=True)

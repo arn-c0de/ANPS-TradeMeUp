@@ -7,9 +7,12 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from src.models.predictions import Prediction, PredictionOutcome
-from src.services.outcome_queries import predictions_with_outcomes
+from src.services.horizon_outcomes import HORIZON_SESSIONS
+from src.services.outcome_queries import predictions_with_outcomes, recent_model_versions
+from src.utils.json_helpers import ensure_dict
 from src.utils.prediction_math import (
     direction_was_correct,
+    get_actual_direction,
     get_expected_return_pct,
     get_predicted_direction,
 )
@@ -19,8 +22,8 @@ logger = logging.getLogger(__name__)
 # Position taken when following a predicted direction.
 DIRECTION_SIGN = {'up': 1, 'down': -1, 'flat': 0}
 
-# Trading sessions a return covers; a year has 252 of them
-HORIZON_SESSIONS = {'1d': 1, '5d': 5, '20d': 20}
+# Ended predictions of the recent days it takes to speak of a change
+MIN_RECENT_PREDICTIONS = 30
 
 
 class ModelPerformanceMonitor:
@@ -72,6 +75,7 @@ class ModelPerformanceMonitor:
         correct_predictions = 0
         returns = []
         returns_by_horizon: dict[str, list[float]] = {}
+        brier_scores = []
         squared_errors = []
 
         for pred in predictions:
@@ -90,6 +94,7 @@ class ModelPerformanceMonitor:
             # and "flat" takes no position.
             returns.append(actual_return * DIRECTION_SIGN.get(get_predicted_direction(pred), 0))
             returns_by_horizon.setdefault(pred.horizon, []).append(returns[-1])
+            brier_scores.append(self._brier_score(pred, actual_return))
 
         # Divide by the number actually scored. Using len(predictions) counted
         # every prediction still lacking an outcome as a miss, biasing accuracy
@@ -122,6 +127,8 @@ class ModelPerformanceMonitor:
             'mean_return': float(mean_return),
             'std_return': float(std_return),
             'sharpe_ratio': float(sharpe),
+            # 0 is perfect; stating a third for each direction scores 0.67
+            'brier_score': float(np.mean(brier_scores)) if brier_scores else None,
             'win_rate': float(accuracy)
         }
 
@@ -151,6 +158,12 @@ class ModelPerformanceMonitor:
                 'degradation_detected': False,
                 'reason': 'insufficient_data'
             }
+        recent_count = recent_metrics['total_predictions']
+        if recent_count < MIN_RECENT_PREDICTIONS:
+            return {
+                'degradation_detected': False,
+                'reason': f'only {recent_count} recent predictions, {MIN_RECENT_PREDICTIONS} are needed'
+            }
 
         # Compare metrics
         accuracy_drop = historical_metrics['accuracy'] - recent_metrics['accuracy']
@@ -159,10 +172,13 @@ class ModelPerformanceMonitor:
         historical_rmse = historical_metrics['rmse']
         rmse_increase_ratio = rmse_increase / historical_rmse if historical_rmse > 0 else 0.0
 
-        # Thresholds for degradation
+        # Worse by 10 points or 5%, and by more than two standard errors of so few predictions
+        expected = historical_metrics['accuracy']
+        accuracy_noise = 2 * (expected * (1 - expected) / recent_count) ** 0.5
+        rmse_noise = 2 / (2 * recent_count) ** 0.5
         degradation_detected = bool(
-            accuracy_drop > 0.1 or  # >10% accuracy drop
-            rmse_increase_ratio > 0.05    # >5% RMSE increase
+            accuracy_drop > max(0.1, accuracy_noise) or
+            rmse_increase_ratio > max(0.05, rmse_noise)
         )
 
         return {
@@ -209,6 +225,20 @@ class ModelPerformanceMonitor:
             'degradation_analysis': degradation,
             'by_horizon': by_horizon
         }
+
+    @staticmethod
+    def _brier_score(pred, actual_return: float) -> float:
+        """Squared distance of the stated probabilities from what happened.
+
+        Accuracy only looks at the most likely direction. This also tells
+        whether a stated 70% deserved to be one.
+        """
+        stated = ensure_dict(pred.direction_probabilities, {})
+        happened = get_actual_direction(actual_return, pred)
+        return sum(
+            ((stated.get(direction) or 0.0) - (direction == happened)) ** 2
+            for direction in ('up', 'flat', 'down')
+        )
 
     def _calculate_by_horizon(self, model_version: str) -> dict:
         """Calculate performance by prediction horizon."""
@@ -257,8 +287,7 @@ class ModelPerformanceMonitor:
         Returns:
             Statistics
         """
-        # Get unique model versions
-        model_versions = self.db.execute(select(Prediction.model_version).distinct().limit(limit)).all()
+        model_versions = recent_model_versions(self.db, limit)
 
         logger.info(f"Analyzing performance for {len(model_versions)} models")
 
@@ -267,7 +296,7 @@ class ModelPerformanceMonitor:
             'reports': []
         }
 
-        for (model_version,) in model_versions:
+        for model_version in model_versions:
             try:
                 report = self.generate_performance_report(model_version)
                 stats['reports'].append(report)

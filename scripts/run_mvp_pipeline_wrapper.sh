@@ -47,3 +47,4 @@ fi
 echo "================================================================================"
 echo ""
 pause_if_interactive "Press enter to close this window..."
+exit "$EXIT_CODE"

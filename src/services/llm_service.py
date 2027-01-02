@@ -19,6 +19,7 @@ from tenacity import (
 
 from src.config.settings import settings
 from src.utils.redact import redact_url
+from src.utils.urls import public_web_link
 
 # Without a timeout a hung Ollama server blocks the pipeline forever, and the
 # @retry wrapper never fires because the call simply never returns.
@@ -107,7 +108,7 @@ def _get_local_embedding_model():
 
 
 def normalize_openai_base_url(base_url: str | None) -> str:
-    """Return a safe OpenAI base URL, falling back to the official endpoint."""
+    """Use the official endpoint only when no custom endpoint was specified."""
     if not base_url:
         return DEFAULT_OPENAI_BASE_URL
 
@@ -115,10 +116,13 @@ def normalize_openai_base_url(base_url: str | None) -> str:
     if not normalized:
         return DEFAULT_OPENAI_BASE_URL
 
+    if not public_web_link(normalized):
+        raise ValueError("OPENAI_BASE_URL must be an HTTP(S) URL without embedded credentials")
     parsed = urlparse(normalized)
-    if parsed.scheme not in {"http", "https"}:
-        logger.warning("Ignoring invalid OPENAI_BASE_URL without http(s) scheme")
-        return DEFAULT_OPENAI_BASE_URL
+    if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1", "::1", "host.docker.internal"}:
+        raise ValueError("OPENAI_BASE_URL requires HTTPS for remote endpoints")
+    if parsed.query or parsed.fragment:
+        raise ValueError("OPENAI_BASE_URL must not contain a query or fragment")
 
     return normalized
 
@@ -336,7 +340,9 @@ class LLMService:
     def _test_ollama_connection(self):
         """Test connection to Ollama server."""
         try:
-            response = requests.get(f"{self.ollama_base_url}/api/tags", timeout=OLLAMA_PROBE_TIMEOUT)
+            response = requests.get(
+                f"{self.ollama_base_url}/api/tags", timeout=OLLAMA_PROBE_TIMEOUT, allow_redirects=False,
+            )
             if response.status_code == 200:
                 models = response.json().get("models", [])
                 logger.info(f"Connected to Ollama. Available models: {[m['name'] for m in models]}")
@@ -427,8 +433,11 @@ class LLMService:
             # repair the response with regular expressions afterwards.
             payload["format"] = "json"
 
-        response = requests.post(url, json=payload, timeout=OLLAMA_GENERATE_TIMEOUT)
+        response = requests.post(url, json=payload, timeout=OLLAMA_GENERATE_TIMEOUT, allow_redirects=False)
         response.raise_for_status()
+        if response.is_redirect:
+            # Not a ValueError: that would count as an unusable reply to this article
+            raise requests.RequestException("Ollama returned a redirect. Configure the final endpoint.")
 
         result = response.json()
         self._record_usage(
@@ -679,8 +688,7 @@ class LLMService:
             embeddings = model.encode(texts, convert_to_numpy=True, device=LOCAL_EMBEDDING_DEVICE)
             return embeddings.tolist(), LOCAL_EMBEDDING_MODEL
         except ImportError:
-            logger.error("sentence-transformers not installed. Run: pip install sentence-transformers")
-            raise
+            raise  # optional package, left out of the Docker image
         except Exception as e:
             logger.error(f"Failed to generate embedding: {e}")
             raise
@@ -715,7 +723,8 @@ def is_provider_failure(exc: BaseException) -> bool:
     """
     status = getattr(exc, "status_code", None)
     if isinstance(status, int):
-        return status in {401, 403} or _is_worth_retrying(exc)
+        # 404: the configured model does not exist (any more)
+        return status in {401, 403, 404} or _is_worth_retrying(exc)
     return isinstance(exc, (ConnectionError, TimeoutError, requests.RequestException)) or (
         type(exc).__name__ in {"APIConnectionError", "APITimeoutError"}
     )

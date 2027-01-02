@@ -1,6 +1,6 @@
 """Database model for data quality scores."""
 
-from sqlalchemy import Column, DateTime, Float, ForeignKey
+from sqlalchemy import Column, DateTime, Float, ForeignKey, Index, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
 
@@ -27,6 +27,11 @@ class DataQualityScore(Base):
     # Relationships
     news = relationship("RawNews", foreign_keys=[news_id], backref="quality_score")
     duplicate_source = relationship("RawNews", foreign_keys=[duplicate_of])
+
+    __table_args__ = (
+        # Deleting an article looks for the reprints that point to it
+        Index('idx_quality_duplicate_of', 'duplicate_of', postgresql_where=text('duplicate_of IS NOT NULL')),
+    )
 
     def __repr__(self):
         return f"<DataQualityScore(news_id={self.news_id}, score={self.quality_score})>"

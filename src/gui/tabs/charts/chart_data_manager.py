@@ -1,12 +1,8 @@
-"""
-Chart Data Manager
-Manages chart data loading, caching, and infinite scroll functionality
-Follows patterns from MarketDataProvider for consistency
-"""
-
+"""Older bars of the live charts, loaded in portions while scrolling back."""
 import logging
 import threading
-from datetime import datetime, timedelta
+from collections import OrderedDict
+from datetime import timedelta
 
 import pandas as pd
 
@@ -14,390 +10,71 @@ from src.services.market_data import market_data, period_covering
 
 logger = logging.getLogger(__name__)
 
-# Constants (avoid magic numbers)
-THRESHOLD_PERCENTAGE = 0.1  # 10% of data visible on left side triggers load
-MAX_LOADED_CHARTS = 10  # Memory limit for loaded charts
-DEBOUNCE_MS_SERVER = 100  # Server-side debouncing in milliseconds
+MAX_LOADED_CHARTS = 10
 
-# Load amounts per timeframe (how much additional data to fetch)
+# How much is added each time the first bar comes into view
 LOAD_AMOUNTS = {
-    '1d_1m': timedelta(days=1),
-    '5d_5m': timedelta(days=2),
-    '1mo': timedelta(days=30),
-    '3mo': timedelta(days=60),
-    '6mo': timedelta(days=90),
-    '1y': timedelta(days=180),
-    '2y': timedelta(days=365),
-    '5y': timedelta(days=730),
+    "1d_1m": timedelta(days=2),
+    "5d_5m": timedelta(days=7),
+    "1mo": timedelta(days=90),
+    "3mo": timedelta(days=180),
+    "6mo": timedelta(days=365),
+    "1y": timedelta(days=730),
+    "2y": timedelta(days=1095),
+    "5y": timedelta(days=1826),
 }
 
-
 # Bar size of the intraday timeframes; all others use daily bars
-INTRADAY_INTERVALS = {'1d_1m': '1m', '5d_5m': '5m'}
-
-
-def _as_utc_aware(timestamp: datetime) -> datetime:
-    """Interpret a naive timestamp as UTC, the timezone of yfinance data."""
-    return pd.Timestamp(timestamp, tz='UTC') if timestamp.tzinfo is None else timestamp
-
-
-def _match_index_timezone(timestamp: datetime, index: pd.DatetimeIndex) -> datetime:
-    """Drop the timezone of an aware timestamp if the index it is compared to has none."""
-    return pd.Timestamp(timestamp).tz_localize(None) if index.tzinfo is None else timestamp
+INTRADAY_INTERVALS = {"1d_1m": "1m", "5d_5m": "5m"}
 
 
 class ChartDataManager:
-    """
-    Manages chart data loading and caching for infinite scroll functionality.
-
-    Thread-safe implementation with LRU cache for performance.
-    Follows patterns from MarketDataProvider for consistency.
-    """
+    """Bars of the charts that were scrolled back; the least recently used ones are dropped."""
 
     def __init__(self):
-        """Initialize ChartDataManager with market data provider."""
-        # Shared provider: a private instance would bypass the global rate limit.
-        self.market_data = market_data
-        self._cache: dict[str, pd.DataFrame] = {}
-        self._cache_metadata: dict[str, dict] = {}
+        self._cache: OrderedDict[tuple[str, str], pd.DataFrame] = OrderedDict()
         self._lock = threading.Lock()
-        self._access_order: list = []  # For LRU eviction
 
-    def _get_cache_key(self, symbol: str, timeframe: str, start_date: datetime | None = None, end_date: datetime | None = None) -> str:
-        """Generate cache key for chart data."""
-        key_parts = [symbol, timeframe]
-        if start_date:
-            key_parts.append(start_date.isoformat())
-        if end_date:
-            key_parts.append(end_date.isoformat())
-        return ':'.join(key_parts)
-
-    def _update_access_order(self, cache_key: str):
-        """Update LRU access order."""
-        if cache_key in self._access_order:
-            self._access_order.remove(cache_key)
-        self._access_order.append(cache_key)
-
-        # Evict oldest if over limit
-        if len(self._access_order) > MAX_LOADED_CHARTS:
-            oldest_key = self._access_order.pop(0)
-            if oldest_key in self._cache:
-                del self._cache[oldest_key]
-            if oldest_key in self._cache_metadata:
-                del self._cache_metadata[oldest_key]
-            logger.debug(f"Evicted chart data from cache: {oldest_key}")
-
-    def get_initial_data(self, symbol: str, timeframe: str) -> pd.DataFrame | None:
-        """
-        Load initial chart data based on timeframe.
-
-        Args:
-            symbol: Stock ticker symbol
-            timeframe: Chart timeframe (e.g., '1mo', '1y')
-
-        Returns:
-            DataFrame with OHLCV data or None if error
-        """
-        try:
-            # Use existing MarketDataProvider methods
-            if timeframe == '1d_1m':
-                df = self.market_data.get_intraday_data(symbol, days=1)
-            elif timeframe == '5d_5m':
-                df = self.market_data.get_historical_data(symbol, period='5d', interval='5m')
-            else:
-                df = self.market_data.get_historical_data(symbol, period=timeframe)
-
-            if df is None or df.empty:
-                return None
-
-            self.update_cached_data(symbol, timeframe, df)
-
-            logger.debug(f"Loaded initial data for {symbol} ({timeframe}): {len(df)} points")
-            return df
-
-        except Exception as e:
-            logger.error(f"Error loading initial data for {symbol} ({timeframe}): {e}")
+    def load_more_historical(self, symbol: str, timeframe: str, earliest: pd.Timestamp) -> pd.DataFrame | None:
+        """The next portion of bars before ``earliest``, or None if there are none."""
+        amount = LOAD_AMOUNTS[timeframe]
+        earliest = pd.Timestamp(earliest)
+        aware = earliest.tz_localize("UTC") if earliest.tzinfo is None else earliest
+        period = period_covering((pd.Timestamp.now(tz="UTC") - aware + amount).days + 1)
+        df = market_data.get_historical_data(symbol, period=period, interval=INTRADAY_INTERVALS.get(timeframe, "1d"))
+        if df is None or df.empty:
             return None
+        df = df[df.index < (aware.tz_localize(None) if df.index.tz is None else aware)]
+        # Counted from the last bar before the gap: there is no trading on weekends
+        return None if df.empty else df[df.index > df.index[-1] - amount]
 
-    def load_more_future(self, symbol: str, timeframe: str, current_latest_date: datetime) -> pd.DataFrame | None:
-        """
-        Load additional future data after current_latest_date.
-
-        Args:
-            symbol: Stock ticker symbol
-            timeframe: Chart timeframe
-            current_latest_date: Current latest date in loaded data
-
-        Returns:
-            DataFrame with additional future data or None if error/no more data
-        """
-        try:
-            current_latest_date = _as_utc_aware(current_latest_date)
-
-            now_utc = pd.Timestamp.now(tz='UTC')
-
-            # For future data, we typically want recent data up to now
-            # Calculate period from current_latest_date to now
-            period = period_covering((now_utc - current_latest_date).days)
-
-            # Fetch data
-            df = self.market_data.get_historical_data(symbol, period=period, interval=INTRADAY_INTERVALS.get(timeframe, '1d'))
-
-            if df is None or df.empty:
-                logger.debug(f"No more future data available for {symbol}")
-                return None
-
-            # Filter to only data after current_latest_date
-            current_latest_date = _match_index_timezone(current_latest_date, df.index)
-            df = df[df.index > current_latest_date]
-
-            if df.empty:
-                logger.debug(f"No additional data after {current_latest_date} for {symbol}")
-                return None
-
-            logger.debug(f"Loaded {len(df)} additional future data points for {symbol}")
-            return df
-
-        except Exception as e:
-            logger.error(f"Error loading more future data for {symbol}: {e}")
-            return None
-
-    def load_more_historical(self, symbol: str, timeframe: str, current_earliest_date: datetime) -> pd.DataFrame | None:
-        """
-        Load additional historical data before current_earliest_date.
-
-        Args:
-            symbol: Stock ticker symbol
-            timeframe: Chart timeframe
-            current_earliest_date: Current earliest date in loaded data
-
-        Returns:
-            DataFrame with additional historical data or None if error/no more data
-        """
-        try:
-            # Determine how much data to load
-            load_amount = LOAD_AMOUNTS.get(timeframe, timedelta(days=30))
-
-            current_earliest_date = _as_utc_aware(current_earliest_date)
-
-            target_start_date = current_earliest_date - load_amount
-
-            now_utc = pd.Timestamp.now(tz='UTC')
-
-            # Calculate period string for yfinance
-            period = period_covering((now_utc - target_start_date).days)
-
-            # Fetch data
-            df = self.market_data.get_historical_data(symbol, period=period, interval=INTRADAY_INTERVALS.get(timeframe, '1d'))
-
-            if df is None or df.empty:
-                logger.debug(f"No more historical data available for {symbol}")
-                return None
-
-            # Filter to only data before current_earliest_date
-            current_earliest_date = _match_index_timezone(current_earliest_date, df.index)
-            df = df[df.index < current_earliest_date]
-
-            if df.empty:
-                logger.debug(f"No additional data before {current_earliest_date} for {symbol}")
-                return None
-
-            logger.debug(f"Loaded {len(df)} additional historical data points for {symbol}")
-            return df
-
-        except Exception as e:
-            logger.error(f"Error loading more historical data for {symbol}: {e}")
-            return None
-
-    def prepend_data(self, existing_df: pd.DataFrame, new_df: pd.DataFrame) -> pd.DataFrame:
-        """
-        Prepend new data to existing DataFrame efficiently.
-
-        Args:
-            existing_df: Existing DataFrame
-            new_df: New DataFrame to prepend
-
-        Returns:
-            Combined DataFrame with new data at the beginning
-        """
-        if new_df is None or new_df.empty:
-            return existing_df
-
-        if existing_df is None or existing_df.empty:
-            return new_df
-
-        # Use pd.concat for efficient prepending
-        combined = pd.concat([new_df, existing_df])
-
-        # Remove duplicates (keep last occurrence)
-        combined = combined[~combined.index.duplicated(keep='last')]
-
-        # Sort by index to ensure chronological order
-        combined = combined.sort_index()
-
-        return combined
-
-    def append_data(self, existing_df: pd.DataFrame, new_df: pd.DataFrame) -> pd.DataFrame:
-        """
-        Append new data to existing DataFrame efficiently.
-
-        Args:
-            existing_df: Existing DataFrame
-            new_df: New DataFrame to append
-
-        Returns:
-            Combined DataFrame with new data at the end
-        """
-        if new_df is None or new_df.empty:
-            return existing_df
-
-        if existing_df is None or existing_df.empty:
-            return new_df
-
-        # Use pd.concat for efficient appending
-        combined = pd.concat([existing_df, new_df])
-
-        # Remove duplicates (keep last occurrence)
-        combined = combined[~combined.index.duplicated(keep='last')]
-
-        # Sort by index to ensure chronological order
-        combined = combined.sort_index()
-
-        return combined
-
-    def should_load_more_left(self, visible_left_index: int, total_data_points: int, buffer_size: int = 0) -> bool:
-        """
-        Determine if more historical data should be loaded based on threshold and buffer zone.
-
-        Args:
-            visible_left_index: Index of leftmost visible data point
-            total_data_points: Total number of loaded data points
-            buffer_size: Buffer zone size (number of candles to maintain before visible area)
-
-        Returns:
-            True if more data should be loaded, False otherwise
-        """
-        if total_data_points == 0:
-            return False
-
-        # Use buffer zone if provided, otherwise use percentage threshold
-        if buffer_size > 0:
-            return visible_left_index < buffer_size
-        else:
-            # Fallback to percentage threshold
-            percentage_before = visible_left_index / total_data_points
-            return percentage_before < THRESHOLD_PERCENTAGE
-
-    def should_load_more_right(self, visible_right_index: int, total_data_points: int, buffer_size: int = 0) -> bool:
-        """
-        Determine if more future data should be loaded based on threshold and buffer zone.
-
-        Args:
-            visible_right_index: Index of rightmost visible data point
-            total_data_points: Total number of loaded data points
-            buffer_size: Buffer zone size (number of candles to maintain after visible area)
-
-        Returns:
-            True if more data should be loaded, False otherwise
-        """
-        if total_data_points == 0:
-            return False
-
-        # Use buffer zone if provided, otherwise use percentage threshold
-        if buffer_size > 0:
-            return visible_right_index > (total_data_points - buffer_size)
-        else:
-            # Fallback to percentage threshold
-            percentage_after = (total_data_points - visible_right_index) / total_data_points
-            return percentage_after < THRESHOLD_PERCENTAGE
-
-    def should_load_more(self, visible_left_index: int, total_data_points: int) -> bool:
-        """
-        Determine if more data should be loaded based on threshold (legacy method for backward compatibility).
-
-        Args:
-            visible_left_index: Index of leftmost visible data point
-            total_data_points: Total number of loaded data points
-
-        Returns:
-            True if more data should be loaded, False otherwise
-        """
-        return self.should_load_more_left(visible_left_index, total_data_points)
-
-    def get_load_amount(self, timeframe: str) -> timedelta:
-        """
-        Get the load amount for a given timeframe.
-
-        Args:
-            timeframe: Chart timeframe
-
-        Returns:
-            timedelta representing how much data to load
-        """
-        return LOAD_AMOUNTS.get(timeframe, timedelta(days=30))
+    @staticmethod
+    def merge(older: pd.DataFrame | None, newer: pd.DataFrame) -> pd.DataFrame:
+        """All bars in order; where both have one, the newer values win."""
+        if older is None or older.empty:
+            return newer
+        bars = pd.concat([older, newer])
+        return bars[~bars.index.duplicated(keep="last")].sort_index()
 
     def get_cached_data(self, symbol: str, timeframe: str) -> pd.DataFrame | None:
-        """
-        Get cached data if available.
-
-        Args:
-            symbol: Stock ticker symbol
-            timeframe: Chart timeframe
-
-        Returns:
-            Cached DataFrame or None
-        """
-        cache_key = self._get_cache_key(symbol, timeframe)
         with self._lock:
-            if cache_key in self._cache:
-                self._update_access_order(cache_key)
-                return self._cache[cache_key].copy()
-        return None
+            bars = self._cache.get((symbol, timeframe))
+            if bars is None:
+                return None
+            self._cache.move_to_end((symbol, timeframe))
+            return bars.copy()
 
-    def update_cached_data(self, symbol: str, timeframe: str, df: pd.DataFrame):
-        """
-        Update cached data with new DataFrame.
-
-        Args:
-            symbol: Stock ticker symbol
-            timeframe: Chart timeframe
-            df: New DataFrame to cache
-        """
-        cache_key = self._get_cache_key(symbol, timeframe)
+    def update_cached_data(self, symbol: str, timeframe: str, bars: pd.DataFrame) -> None:
         with self._lock:
-            self._cache[cache_key] = df.copy()
-            self._cache_metadata[cache_key] = {
-                'symbol': symbol,
-                'timeframe': timeframe,
-                'earliest_date': df.index[0] if len(df) > 0 else None,
-                'latest_date': df.index[-1] if len(df) > 0 else None,
-                'data_points': len(df),
-                'loaded_at': datetime.now()
-            }
-            self._update_access_order(cache_key)
-
-    def get_cache_metadata(self, symbol: str, timeframe: str) -> dict | None:
-        """
-        Get metadata for cached data.
-
-        Args:
-            symbol: Stock ticker symbol
-            timeframe: Chart timeframe
-
-        Returns:
-            Metadata dict or None
-        """
-        cache_key = self._get_cache_key(symbol, timeframe)
-        with self._lock:
-            return self._cache_metadata.get(cache_key, {}).copy() if cache_key in self._cache_metadata else None
+            self._cache[symbol, timeframe] = bars.copy()
+            self._cache.move_to_end((symbol, timeframe))
+            while len(self._cache) > MAX_LOADED_CHARTS:
+                self._cache.popitem(last=False)
 
 
-# Global instance (singleton pattern)
-_chart_data_manager: ChartDataManager | None = None
+_chart_data_manager = ChartDataManager()
+
 
 def get_chart_data_manager() -> ChartDataManager:
-    """Get global ChartDataManager instance."""
-    global _chart_data_manager
-    if _chart_data_manager is None:
-        _chart_data_manager = ChartDataManager()
+    """The instance shared by all sessions."""
     return _chart_data_manager

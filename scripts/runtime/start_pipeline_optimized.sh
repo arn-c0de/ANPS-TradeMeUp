@@ -30,7 +30,12 @@ echo ""
 echo "Configuration:"
 echo "  - LLM Provider: ${LLM_PROVIDER:-openai}"
 echo "  - PyTorch CUDA: ${PYTORCH_CUDA_ALLOC_CONF}"
-echo "  - Database: ${DATABASE_URL:-postgresql://localhost:5432/trademeup}"
+# Never print DATABASE_URL itself: it contains the password
+if [ -n "${DATABASE_URL:-}" ]; then
+    echo "  - Database: from DATABASE_URL"
+else
+    echo "  - Database: from .env.local or the defaults"
+fi
 echo ""
 
 # Get absolute paths

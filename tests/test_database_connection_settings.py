@@ -1,8 +1,11 @@
+from unittest.mock import Mock
+
 from psycopg.conninfo import conninfo_to_dict
 from sqlalchemy import create_engine
 
 from src.config.settings import Settings
 from src.models.database import normalize_database_url
+from src.utils import cache, redact
 
 
 def test_container_connection_handles_reserved_characters():
@@ -33,3 +36,22 @@ def test_explicit_local_database_url_still_works():
     settings = Settings(_env_file=None, POSTGRES_HOST="", DATABASE_URL=url)
 
     assert settings.database_url == url
+
+
+def test_shared_cache_uses_the_configured_password_without_logging_it(monkeypatch, caplog):
+    password = "fixture-cache@password"
+    settings = Settings(_env_file=None, REDIS_PASSWORD=password)
+    factory = Mock()
+    monkeypatch.setattr("src.config.settings.settings", settings)
+    monkeypatch.setattr(redact, "settings", settings)
+    monkeypatch.setattr(cache.redis.Redis, "from_url", factory)
+
+    cache.DatabaseCache()
+
+    assert factory.call_args.kwargs["password"] == password
+    assert password not in repr(settings)
+    assert redact.redact_text(password) == "[REDACTED]"
+    factory.return_value.ping.side_effect = cache.redis.exceptions.AuthenticationError(f"rejected: {password}")
+    assert not cache.DatabaseCache().enabled
+    assert "rejected: [REDACTED]" in caplog.text
+    assert password not in caplog.text

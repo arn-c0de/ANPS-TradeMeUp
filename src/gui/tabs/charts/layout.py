@@ -20,6 +20,7 @@ def _setting_button(key, value, content, title):
 
 SHORTCUTS = (
     ("1 - 8", "Timeframe"), ("J / K", "Next / previous chart"), ("N", "New chart"), ("F", "Fullscreen"),
+    ("U", "Open the last closed chart again"),
     ("Left / Right", "Move in time"), ("+ / -", "Zoom"), ("0", "Back to the timeframe"),
     ("M", "Measure: then drag from one point to another"), ("Esc", "Remove the measurement, leave fullscreen"),
     ("Wheel", "Zoom; with Shift move in time"), ("Double-click", "Back to the timeframe"),
@@ -102,14 +103,14 @@ def create_layout():
         # Store for cached price data (non-blocking)
         dcc.Store(id='chart-price-cache-store', storage_type='memory', data={}),
 
-        # Store for open chart tabs
+        # Store for open chart tabs. Ids without the symbol are renamed on opening, which draws everything twice
         dcc.Store(id='chart-tabs-store', storage_type='local', data={
             'tabs': [
-                {'id': 'tab-1', 'symbol': 'AAPL', 'timeframe': '1mo', 'chart_type': 'candlestick', 'show_volume': True, 'show_ma': False},
-                {'id': 'tab-2', 'symbol': 'MSFT', 'timeframe': '1mo', 'chart_type': 'candlestick', 'show_volume': True, 'show_ma': False},
-                {'id': 'tab-3', 'symbol': 'GOOGL', 'timeframe': '1mo', 'chart_type': 'candlestick', 'show_volume': True, 'show_ma': False},
+                {'id': 'tab-AAPL-1', 'symbol': 'AAPL', 'timeframe': '1mo', 'chart_type': 'candlestick', 'show_volume': True, 'show_ma': False},
+                {'id': 'tab-MSFT-1', 'symbol': 'MSFT', 'timeframe': '1mo', 'chart_type': 'candlestick', 'show_volume': True, 'show_ma': False},
+                {'id': 'tab-GOOGL-1', 'symbol': 'GOOGL', 'timeframe': '1mo', 'chart_type': 'candlestick', 'show_volume': True, 'show_ma': False},
             ],
-            'active_tab': 'tab-1'
+            'active_tab': 'tab-AAPL-1'
         }),
 
         # Store for bracket/break overlays per chart (DB-backed, memory storage only)
@@ -128,18 +129,26 @@ def create_layout():
         }),
 
         # Written by price_charts.js when the first loaded bar comes into view
-        dcc.Store(id='chart-scroll-request', storage_type='memory', data=None),
+        # A store without ``data`` runs no callback when the page loads; with data=None it does
+        dcc.Store(id='chart-scroll-request', storage_type='memory'),
 
         # Written by price_charts.js: clicked prediction marker, price of a Shift+click, dragged line
-        dcc.Store(id='chart-clicked-prediction', storage_type='memory', data=None),
-        dcc.Store(id='chart-clicked-level', storage_type='memory', data=None),
-        dcc.Store(id='chart-moved-line', storage_type='memory', data=None),
+        dcc.Store(id='chart-clicked-prediction', storage_type='memory'),
+        dcc.Store(id='chart-clicked-level', storage_type='memory'),
+        dcc.Store(id='chart-moved-line', storage_type='memory'),
+
+        # Indicators of a chart that has not chosen any, for price_charts.js
+        dcc.Store(id='chart-toggle-defaults', storage_type='memory',
+                  data={name: shown for name, (_, _, shown) in CHART_TOGGLES.items()}),
+
+        # Message of a failed action, shown above the charts
+        dcc.Store(id='chart-notice', storage_type='memory'),
 
         # Order of the chart tabs after dragging one of them
-        dcc.Store(id='chart-tab-order', storage_type='memory', data=None),
+        dcc.Store(id='chart-tab-order', storage_type='memory'),
 
         # What the display area currently shows, see callbacks/render.py
-        dcc.Store(id='chart-drawn', storage_type='memory', data=None),
+        dcc.Store(id='chart-drawn', storage_type='memory'),
 
         # Counter that redraws the charts without changing their settings
         dcc.Store(id='chart-redraw', storage_type='memory', data=0),
@@ -171,6 +180,10 @@ def create_layout():
             ], className="mb-2"),
             html.Div(id='chart-display-area', className="load-area"),
         ], id="chart-workspace", className="chart-container-normal"),
+
+        # News and predictions of one company, opened from the header of its chart
+        dbc.Offcanvas(html.Div(id="chart-news-body"), id="chart-news-panel", placement="end", is_open=False,
+                      title="News", scrollable=True, backdrop=False),
 
         # Add New Tab Modal
         dbc.Modal([
@@ -249,7 +262,7 @@ def create_layout():
 
         # Trading Overlay Modal (Brackets / Breaks)
         dbc.Modal([
-            dbc.ModalHeader(dbc.ModalTitle(icon_text("layers", "Trading Overlays"))),
+            dbc.ModalHeader(dbc.ModalTitle(icon_text("layers", "Levels"))),
             dbc.ModalBody([
                 dbc.Tabs([
                     dbc.Tab(label="Brackets", tab_id="brackets", children=[

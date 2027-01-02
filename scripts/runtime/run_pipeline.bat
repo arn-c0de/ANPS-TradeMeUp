@@ -42,7 +42,7 @@ echo Select Pipeline Mode:
 echo ================================================================================
 echo.
 echo [1] Full Pipeline (All Agents - ~15 minutes)
-echo [2] Quick Test (5 articles - ~2 minutes)
+echo [2] Quick Test (3 articles - ~2 minutes)
 echo [3] Single Agent Test
 echo [4] Continuous Mode (runs indefinitely)
 echo.
@@ -54,7 +54,7 @@ echo ===========================================================================
 if "%choice%"=="1" (
     echo 🚀 Running FULL PIPELINE...
     echo.
-    python scripts\run_full_pipeline.py
+    python scripts\run_mvp_pipeline.py --limit 5
 ) else if "%choice%"=="2" (
     echo ⚡ Running QUICK TEST...
     echo.
@@ -79,7 +79,7 @@ if "%choice%"=="1" (
     echo 💡 Press CTRL+C to stop
     echo.
     :continuous_loop
-    python scripts\run_full_pipeline.py
+    python scripts\run_mvp_pipeline.py --limit 5
     echo.
     echo ⏳ Waiting 30 minutes before next run...
     timeout /t 1800 /nobreak

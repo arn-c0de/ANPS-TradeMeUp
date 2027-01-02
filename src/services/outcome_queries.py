@@ -1,8 +1,31 @@
 """Shared query for comparing predictions with their realised outcomes."""
-from sqlalchemy import Row, select
+from sqlalchemy import Row, and_, case, func, select
 from sqlalchemy.orm import Session
 
 from src.models.predictions import Prediction, PredictionOutcome
+
+
+def followed_position():
+    """What following a prediction means, as a SQL expression: 1 buys, -1 sells, NULL stays out.
+
+    Multiplied with a return of the market, it gives the return of the call.
+    """
+    def probability(direction):
+        return func.coalesce(Prediction.direction_probabilities[direction].as_float(), 0.0)
+
+    up, flat, down = probability("up"), probability("flat"), probability("down")
+    return case((and_(up > down, up > flat), 1), (and_(down > up, down > flat), -1))
+
+
+def recent_model_versions(db: Session, limit: int) -> list[str]:
+    """Versions of the models in use, the one with the newest prediction first."""
+    return list(db.scalars(
+        select(Prediction.model_version)
+        .where(Prediction.model_version.is_not(None))
+        .group_by(Prediction.model_version)
+        .order_by(func.max(Prediction.created_at).desc(), Prediction.model_version)
+        .limit(limit)
+    ))
 
 
 def predictions_with_outcomes(db: Session, *criteria, limit: int | None = None) -> list[Row]:
@@ -24,6 +47,7 @@ def predictions_with_outcomes(db: Session, *criteria, limit: int | None = None) 
             Prediction.prediction_id,
             Prediction.model_version,
             Prediction.horizon,
+            Prediction.created_at,
             Prediction.confidence,
             Prediction.direction_probabilities,
             Prediction.expected_return,

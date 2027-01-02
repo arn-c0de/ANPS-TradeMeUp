@@ -23,7 +23,7 @@ Description:
 Examples:
   scripts/docker/rebuild-on-change.sh
   scripts/docker/rebuild-on-change.sh --watch
-  scripts/docker/rebuild-on-change.sh src/gui/app.py src/gui/tabs/databases.py
+  scripts/docker/rebuild-on-change.sh src/gui/app.py src/gui/tabs/databases/layout.py
 EOF
 }
 

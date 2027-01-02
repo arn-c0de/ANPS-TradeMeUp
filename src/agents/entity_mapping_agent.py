@@ -7,7 +7,6 @@ OPTIMIZED VERSION:
 - ✅ Proper error handling with rollback
 - ✅ No session state leaks between batches
 """
-import json
 import logging
 import math
 import re
@@ -18,8 +17,22 @@ import yfinance as yf
 from sqlalchemy import Integer, and_, func, select
 from sqlalchemy.orm import Session
 
+from src.agents import entity_catalog
+from src.agents.entity_catalog import (
+    _AMERICAN,
+    _FOREIGN,
+    _MARKET_CONTEXT,
+    _NO_THEME,
+    BROAD_THEMES,
+    FUND_SECTORS,
+    HOME_EXCHANGES,
+    US_FUNDS,
+    _load_known_tickers,
+    _without_company_homes,
+    normalize_ticker_symbol,
+)
 from src.models.database import get_scoped_session
-from src.models.entities import Entity, NewsEntityMapping
+from src.models.entities import Entity, NewsEntityMapping, NewsRelation, NewsTopic
 from src.models.processed_news import ENTITIES_KEY, ProcessedNews
 from src.models.raw_news import RawNews
 from src.services.llm_service import (
@@ -31,19 +44,12 @@ from src.services.llm_service import (
 from src.services.market_data import WARM_UP_WORKERS, market_data
 from src.services.news_records import is_recent, lock_unchanged
 from src.utils.json_helpers import bounded_number, ensure_list, plain_text
+from src.utils.news_relations import RELATIONS_KEY, TOPICS_KEY, clean_topics, resolve_relations
 from src.utils.warning_filters import silence_third_party_warnings
 
 silence_third_party_warnings()
 
 logger = logging.getLogger(__name__)
-
-# Values the extractor emits when it has no ticker to offer. They arrive as
-# ordinary strings, so "None" was being validated as if it were a symbol.
-_NULL_TICKER_STRINGS = frozenset({'NONE', 'NULL', 'N/A', 'NA', 'UNKNOWN', '-', ''})
-
-# A ticker is 1-5 letters, optionally followed by an exchange suffix such as
-# .DE or .PA, and optionally a share-class marker such as BRK-B.
-_TICKER_PATTERN = re.compile(r'^[A-Z]{1,5}(?:[.-][A-Z]{1,4})?$')
 
 
 # An article can name nothing tradeable, and then never gets a mapping. Without a
@@ -60,83 +66,6 @@ def entity_attempts_left():
         func.coalesce(attempts, 0) < MAX_ENTITY_ATTEMPTS,
         ProcessedNews.news_id.in_(select(RawNews.news_id).where(is_recent())),
     )
-
-
-def normalize_ticker_symbol(value: str | None) -> str | None:
-    """Return ``value`` as a well-formed ticker, or None if it is not one.
-
-    Filters out the placeholder strings the extractor uses for "no ticker"
-    before any of them reach a market-data lookup.
-    """
-    if not value or not isinstance(value, str):
-        return None
-
-    symbol = value.strip().upper()
-    if symbol in _NULL_TICKER_STRINGS:
-        return None
-
-    return symbol if _TICKER_PATTERN.match(symbol) else None
-
-
-def _load_known_tickers() -> frozenset:
-    """Tickers from the bundled index constituents.
-
-    These are verifiable without a network call, which keeps the common case
-    working when the market-data provider is unreachable.
-    """
-    path = Path("config/index_constituents.json")
-    if not path.exists():
-        return frozenset()
-
-    try:
-        with open(path, encoding='utf-8') as handle:
-            data = json.load(handle)
-    except (json.JSONDecodeError, OSError) as exc:
-        logger.warning("Could not read %s: %s", path, exc)
-        return frozenset()
-
-    tickers = set()
-    for index in data.values():
-        if isinstance(index, dict):
-            tickers.update(index.get('top_stocks', []))
-    return frozenset(t.upper() for t in tickers if isinstance(t, str))
-
-
-# These words are in headlines on politics, crime and everyday life as well. They
-# stand for a fund only if the headline is about markets or the economy.
-BROAD_THEMES = frozenset({
-    'ai', 'artificial intelligence', 'bank', 'banking', 'financial', 'insurance', 'consumer',
-    'technology', 'software', 'chip', 'china', 'chinese', 'japan', 'japanese',
-    'europe', 'european',
-})
-_MARKET_CONTEXT = re.compile(
-    r'\b(?:stocks?|shares?|equit(?:y|ies)|markets?|index|etfs?|funds?|invest(?:ors?|ing|ments?)'
-    r'|bonds?|yields?|yuan|yen|currenc(?:y|ies)|prices?|inflation|deflation|econom(?:y|ic|ies)'
-    r'|gdp|growth|recession|stimulus|exports?|imports?|tariffs?|trade|factory|industrial|output'
-    r'|demand|profits?|earnings|revenues?|sales|sector|debuts?|ipos?|rall(?:y|ies|ied)|hawkish'
-    r'|dovish|rates?|gains?|losses|slumps?|slides?|falls?|fell|drops?|climbs?|jumps?|surges?'
-    r'|soars?|tumbles?|firms|strength|weakness|bulls?|bears?|valuations?|bubble|confidence|sentiment|cautious)\b'
-)
-# "A billion dollar problem" is no news on the currency, the Bank of Japan no
-# commercial bank
-_NO_THEME = re.compile(r'\b\w*illion[- ]dollars?\b|\bbank (?=of (?!america\b))|\bcentral banks?\b')
-
-# Funds on American shares, bonds and property say nothing about those elsewhere
-US_FUNDS = frozenset({
-    'XLF', 'KBE', 'KIE', 'XLP', 'XLY', 'XRT', 'XLI', 'XLU', 'XLV', 'XLB', 'VNQ', 'XLRE',
-    'AGG', 'TLT', 'LQD', 'HYG', 'XLK', 'QQQ', 'IGV',
-})
-_FOREIGN = re.compile(
-    r"\b(?:asian?|chin(?:a|ese)|hong kong|japan(?:ese)?|indian?|(?:south )?korean?|taiwan(?:ese)?"
-    r"|europe(?:an)?|euro zone|german[y]?|french|france|ital(?:y|ian)|spain|spanish|swiss|uk"
-    r"|brit(?:ain|ish)|ftse|dax|nikkei|canad(?:a|ian)|australian?|brazil(?:ian)?|russian?"
-    r"|mexic(?:o|an)|turk(?:ey|ish)|israeli?|singapore|indonesian?|pakistani?)\b"
-)
-# In the original spelling: "us" is also a pronoun
-_AMERICAN = re.compile(r'\bUS\b|\bU\.S\.|\bAmerican?\b|\bWall Street\b|\bS&P\b|\bNasdaq\b|\bFed\b')
-
-# Exchanges to search when a symbol belongs to someone else in New York
-HOME_EXCHANGES = ('.L', '.PA', '.DE')
 
 
 # Prompt budget for the extraction call, in approximate tokens. Entity
@@ -161,41 +90,7 @@ class EntityMappingAgent:
     - Batch commits (creates all entities and mappings in single transaction)
     - Continues processing even if individual items fail
     """
-
-    # Analyst and financial service firms to EXCLUDE (not companies to trade)
-    # These are often mentioned in news as the source/analyst, not as the subject
-    ANALYST_FIRMS = {
-        'Oppenheimer', 'oppenheimer', 'Oppenheimer & Co',
-        'Wells Fargo Securities', 'wells fargo securities',
-        'RBC Capital', 'RBC Capital Markets', 'rbc capital',
-        'TD Cowen', 'td cowen', 'Cowen',
-        'Scotiabank', 'scotiabank', 'Scotia Capital',
-        'JPMorgan Securities', 'jpmorgan securities',
-        'Goldman Sachs Research', 'goldman sachs research',
-        'Morgan Stanley Research', 'morgan stanley research',
-        'BofA Securities', 'bofa securities', 'Bank of America Securities',
-        'Barclays Capital', 'barclays capital',
-        'Citi Research', 'citi research', 'Citigroup Global Markets',
-        'Deutsche Bank Securities', 'deutsche bank securities',
-        'Credit Suisse Securities', 'credit suisse securities',
-        'UBS Securities', 'ubs securities',
-        'Jefferies', 'jefferies',
-        'Piper Sandler', 'piper sandler',
-        'Raymond James', 'raymond james',
-        'Stifel', 'stifel',
-        'Evercore ISI', 'evercore',
-        'Bernstein Research', 'bernstein',
-        'Wedbush Securities', 'wedbush',
-        'Needham', 'needham',
-        'Truist Securities', 'truist securities',
-        'KeyBanc', 'keybanc',
-        'Baird', 'baird',
-        'BMO Capital', 'bmo capital',
-        'BTIG', 'btig',
-        'Canaccord Genuity', 'canaccord',
-        'Mizuho Securities', 'mizuho securities',
-        'Loop Capital', 'loop capital',
-    }
+    ANALYST_FIRMS = entity_catalog.ANALYST_FIRMS
 
     # Non-tradeable entities to exclude (government agencies, crypto, etc.)
     # Consecutive transport failures before ticker verification is treated as
@@ -204,118 +99,10 @@ class EntityMappingAgent:
 
     # Symbols verifiable without a network call.
     KNOWN_TICKERS = _load_known_tickers()
-
-    EXCLUDE_ENTITIES = {
-        # Government/Regulatory
-        'SEC', 'sec', 'Securities and Exchange Commission',
-        'BoJ', 'boj', 'Bank of Japan',
-        'Fed', 'Federal Reserve', 'FRB',
-        'ECB', 'European Central Bank',
-        'RBI', 'rbi', 'Reserve Bank of India',
-        'BJP', 'bjp',  # Political party
-        'Labour Party', 'Conservative Party',
-        # Crypto (these should use crypto tickers like BTC-USD, ETH-USD)
-        'Bitcoin', 'Ethereum', 'Cardano', 'Polkadot', 'Filecoin',
-        'Uniswap', 'Chainlink', 'Avalanche', 'Solana', 'Cosmos',
-        # Cloud/Tech platforms (part of parent companies)
-        'AWS', 'aws', 'Amazon Web Services',  # Part of AMZN
-        'Azure', 'azure',  # Part of MSFT
-        'Google Cloud', 'GCP',  # Part of GOOGL
-        # Generic/Non-specific
-        'Company', 'companies', 'Corporation',
-    }
-
-    # Common sector mappings
-    SECTORS = {
-        'Technology': 'TECH',
-        'Finance': 'FIN',
-        'Healthcare': 'HEALTH',
-        'Energy': 'ENERGY',
-        'Consumer': 'CONSUMER',
-        'Industrial': 'INDUST',
-        'Materials': 'MAT',
-        'Utilities': 'UTIL',
-        'Real Estate': 'REIT',
-        'Telecom': 'TELECOM'
-    }
-
-    # Theme/Sector to ETF mappings for macro/sector news
-    THEME_TO_ETF = {
-        # Major Indices
-        's&p 500': [('SPY', 'S&P 500 ETF')],
-        's&p': [('SPY', 'S&P 500 ETF')],
-        'nasdaq': [('QQQ', 'Nasdaq-100 ETF')],
-        'dow jones': [('DIA', 'Dow Jones ETF')],
-        'russell': [('IWM', 'Russell 2000 ETF')],
-
-        # Sectors
-        'technology': [('XLK', 'Technology Sector ETF'), ('QQQ', 'Tech-heavy Nasdaq')],
-        'tech sector': [('XLK', 'Technology Sector ETF')],
-        'software': [('IGV', 'Software ETF')],
-        'semiconductor': [('SMH', 'Semiconductor ETF'), ('SOXX', 'Semiconductor ETF')],
-        'chipmaker': [('SMH', 'Semiconductor ETF')],
-        'chip': [('SMH', 'Semiconductor ETF')],
-        'ai': [('BOTZ', 'AI & Robotics ETF'), ('XLK', 'Technology ETF')],
-        'artificial intelligence': [('BOTZ', 'AI & Robotics ETF')],
-
-        'financial': [('XLF', 'Financial Sector ETF')],
-        'banking': [('XLF', 'Financial Sector ETF'), ('KBE', 'Bank ETF')],
-        'bank': [('XLF', 'Financial Sector ETF'), ('KBE', 'Bank ETF')],
-        'insurance': [('KIE', 'Insurance ETF')],
-
-        'healthcare': [('XLV', 'Healthcare Sector ETF')],
-        'biotech': [('XBI', 'Biotech ETF'), ('IBB', 'Biotech ETF')],
-        'health care': [('XLV', 'Healthcare Sector ETF')],
-        'biotechnology': [('XBI', 'Biotech ETF'), ('IBB', 'Biotech ETF')],
-        'pharmaceutical': [('XPH', 'Pharmaceutical ETF')],
-
-        'energy': [('XLE', 'Energy Sector ETF')],
-        'oil': [('XLE', 'Energy ETF'), ('USO', 'Oil Fund')],
-        'natural gas': [('UNG', 'Natural Gas Fund')],
-        'clean energy': [('ICLN', 'Clean Energy ETF')],
-        'solar': [('TAN', 'Solar ETF')],
-
-        'consumer': [('XLP', 'Consumer Staples ETF'), ('XLY', 'Consumer Discretionary ETF')],
-        'retailer': [('XRT', 'Retail ETF')],
-        'retail': [('XRT', 'Retail ETF')],
-
-        'industrial': [('XLI', 'Industrial Sector ETF')],
-        'aerospace': [('ITA', 'Aerospace ETF')],
-        'defense': [('ITA', 'Aerospace & Defense ETF')],
-
-        'real estate': [('VNQ', 'Real Estate ETF'), ('XLRE', 'Real Estate ETF')],
-        'reit': [('VNQ', 'REIT ETF')],
-
-        'materials': [('XLB', 'Materials Sector ETF')],
-        'gold': [('GLD', 'Gold ETF')],
-        'silver': [('SLV', 'Silver ETF')],
-        'commodity': [('DBC', 'Commodity ETF')],
-
-        'utility': [('XLU', 'Utilities Sector ETF')],
-        'utilities': [('XLU', 'Utilities Sector ETF')],
-
-        # International/Currency
-        'china': [('FXI', 'China Large-Cap ETF'), ('MCHI', 'China ETF')],
-        'japan': [('EWJ', 'Japan ETF')],
-        'japanese yen': [('FXY', 'Japanese Yen ETF')],
-        'yen': [('FXY', 'Japanese Yen ETF')],
-        'european': [('VGK', 'European ETF')],
-        'chinese': [('FXI', 'China Large-Cap ETF'), ('MCHI', 'China ETF')],
-        'japanese': [('EWJ', 'Japan ETF')],
-        'europe': [('VGK', 'European ETF')],
-        'emerging market': [('EEM', 'Emerging Markets ETF')],
-        'dollar': [('UUP', 'US Dollar ETF')],
-
-        # Bonds/Fixed Income
-        'bond': [('AGG', 'Bond Aggregate ETF'), ('TLT', 'Long-term Treasury ETF')],
-        'treasury': [('TLT', '20+ Year Treasury ETF')],
-        'corporate bond': [('LQD', 'Corporate Bond ETF')],
-        'high yield': [('HYG', 'High Yield Bond ETF')],
-
-        # Volatility
-        'volatility': [('VXX', 'VIX Short-term Futures ETF')],
-        'vix': [('VXX', 'VIX Futures ETF')],
-    }
+    EXCLUDE_ENTITIES = entity_catalog.EXCLUDE_ENTITIES
+    SECTORS = entity_catalog.SECTORS
+    INDUSTRIES = entity_catalog.INDUSTRIES
+    THEME_TO_ETF = entity_catalog.THEME_TO_ETF
 
     # Symbols the provider confirmed. Shared by all instances, because the
     # pipeline builds a new agent for every iteration.
@@ -398,7 +185,7 @@ Respond ONLY with JSON."""
         """
         theme_entities = []
 
-        title = _NO_THEME.sub(' ', article.title.lower())
+        title = _NO_THEME.sub(' ', _without_company_homes(article.title).lower())
         has_market_context = bool(_MARKET_CONTEXT.search(title))
         is_foreign = bool(_FOREIGN.search(title)) and not _AMERICAN.search(article.title)
         content = f"{article.title} {article.full_text}".lower()
@@ -518,6 +305,9 @@ Respond ONLY with JSON."""
         BYD is listed, but as Boyd Gaming and not as the carmaker, and IMF and RAM
         are funds. Symbols that differ from the name are knowledge of the model.
         """
+        if any(char.isdigit() for char in symbol):
+            # A model easily gets a number wrong, and the wrong one exists as well
+            return self._names_owner(symbol, company_name)
         words = re.findall(r'\w+', company_name.lower())
         if not words or words[0] != symbol.lower():
             return True
@@ -580,6 +370,8 @@ Respond ONLY with JSON."""
         # already failed does not pay for another round of lookups)
         # The suggestion is part of the key: "Meta" with the outdated "FB"
         # must not rule out "Meta" with "META" in a later article.
+        if listing := entity_catalog.COMPANY_LISTINGS.get(company_name.strip().casefold()):
+            return listing
         candidate = normalize_ticker_symbol(suggested_ticker)
         cache_key = (company_name, candidate)
         if cache_key in self._ticker_cache:
@@ -686,6 +478,7 @@ Respond ONLY with JSON."""
         with get_scoped_session() as db:
             all_entities = []
             all_mappings = []
+            all_links = []  # relations between companies, and topics
 
             unchanged = lock_unchanged(db, articles)
             for article, extraction in zip(articles, extractions, strict=True):
@@ -698,32 +491,40 @@ Respond ONLY with JSON."""
                     stats['errors'] += 1
                     continue
 
+                entity_ids: dict[str, str] = {}
                 entities, mappings = self._process_article_no_commit(
-                    db, article, extraction or {'entities': []}
+                    db, article, extraction or {'entities': []}, entity_ids
                 )
 
                 if not mappings:
-                    logger.warning(f"  ⚠️ No entities/mappings extracted for article {article.news_id}")
                     conclusive = extraction is not None and not self._transport_failures
+                    # Many articles are about no company at all; only a failed call is a problem
+                    logger.log(logging.INFO if conclusive else logging.WARNING,
+                               "No entities/mappings extracted for article %s", article.news_id)
                     self._record_attempt(db, article, conclusive)
                     continue
 
                 all_entities.extend(entities)
                 all_mappings.extend(mappings)
+                all_links.extend(self._relations_and_topics(article, extraction or {}, entity_ids))
                 stats['processed'] += 1
                 stats['total_mappings'] += len(mappings)
 
                 # Count by type
-                for entity in entities:
-                    if entity.entity_type == 'company':
-                        stats['companies_found'] += 1
-                    elif entity.entity_type == 'sector':
+                # From the mappings: ``entities`` holds only the newly created
+                # ones, so a batch about known companies reported none found.
+                sector_codes = {*self.SECTORS.values(), 'OTHER'}
+                for mapping in mappings:
+                    if mapping.entity_id in sector_codes:
                         stats['sectors_found'] += 1
+                    else:
+                        stats['companies_found'] += 1
 
             # Several articles can introduce the same entity
             unique_entities = {entity.entity_id: entity for entity in reversed(all_entities)}
             db.bulk_save_objects(unique_entities.values())
             db.bulk_save_objects(all_mappings)
+            db.bulk_save_objects(all_links)
 
         logger.info(f"Entity mapping complete. Stats: {stats}")
         return stats
@@ -734,11 +535,33 @@ Respond ONLY with JSON."""
 
         Missing for failed analyses and for those made before both shared a call.
         """
-        entities = ProcessedNews.llm_metadata[ENTITIES_KEY]
-        rows = db.execute(select(ProcessedNews.news_id, entities).where(
+        keys = (ENTITIES_KEY, RELATIONS_KEY, TOPICS_KEY)
+        rows = db.execute(select(
+            ProcessedNews.news_id, *(ProcessedNews.llm_metadata[key] for key in keys)
+        ).where(
             ProcessedNews.news_id.in_([article.news_id for article in articles])
         ))
-        return {news_id: {'entities': found} for news_id, found in rows if isinstance(found, list)}
+        return {
+            news_id: {'entities': found, RELATIONS_KEY: relations, TOPICS_KEY: topics}
+            for news_id, found, relations, topics in rows if isinstance(found, list)
+        }
+
+    @staticmethod
+    def _relations_and_topics(
+        article: RawNews, extraction: dict, entity_ids: dict[str, str]
+    ) -> list[NewsRelation | NewsTopic]:
+        """Records for what the article says about its companies and its topics."""
+        news_id = str(article.news_id)
+        return [
+            *(NewsRelation(
+                news_id=news_id, entity_from=relation['from'], entity_to=relation['to'],
+                relation_type=relation['type'], effect=relation['effect'],
+                confidence=relation['confidence'], mechanism=relation['mechanism'],
+                evidence=relation['evidence'], created_at=datetime.now(UTC),
+            ) for relation in resolve_relations(extraction.get(RELATIONS_KEY), entity_ids)),
+            *(NewsTopic(news_id=news_id, topic=topic, created_at=datetime.now(UTC))
+              for topic in clean_topics(extraction.get(TOPICS_KEY))),
+        ]
 
     @staticmethod
     def _record_attempt(db: Session, article: RawNews, conclusive: bool) -> None:
@@ -784,11 +607,40 @@ Respond ONLY with JSON."""
 
         return articles
 
+    def _resolve_company(self, entity_text: str, suggested_ticker: str | None) -> str | None:
+        """Ticker of an extracted company, or None if it is not one to trade."""
+        # FILTER OUT ANALYST FIRMS - they're not companies to trade
+        if entity_text in self.ANALYST_FIRMS or entity_text.lower() in self.ANALYST_FIRMS:
+            logger.debug(f"Skipping analyst/financial service firm: {entity_text}")
+            return None
+
+        # FILTER OUT NON-TRADEABLE ENTITIES
+        # The list is in mixed case ("Fed", "Bitcoin"), so compare without it
+        if entity_text.casefold() in {name.casefold() for name in self.EXCLUDE_ENTITIES}:
+            logger.debug(f"Skipping non-tradeable entity: {entity_text}")
+            return None
+
+        # Validate ticker
+        ticker = self._normalize_ticker(entity_text, suggested_ticker)
+
+        # If ticker validation failed, try to find ticker by company name
+        if not ticker:
+            logger.debug(f"Ticker validation failed for '{entity_text}' (suggested: '{suggested_ticker}'). Trying company name lookup...")
+            ticker = self._find_ticker_by_company_name(entity_text)
+
+        # If still no ticker, SKIP this entity instead of creating a fallback
+        # This prevents creating entities we can't get market data for
+        if not ticker:
+            logger.warning(f"Could not find valid ticker for company '{entity_text}' (suggested: '{suggested_ticker}') - SKIPPING")
+            return None
+        return ticker
+
     def _process_article_no_commit(
         self,
         db: Session,
         article: RawNews,
-        extraction: dict | None = None
+        extraction: dict | None = None,
+        entity_ids: dict[str, str] | None = None,
     ) -> tuple[list[Entity], list[NewsEntityMapping]]:
         """
         Process article and extract entities WITHOUT committing.
@@ -799,6 +651,7 @@ Respond ONLY with JSON."""
             db: Database session
             article: Article to process
             extraction: Extraction result, requested from the LLM if omitted
+            entity_ids: Filled with the entity id of every company, by lower-case name and ticker
 
         Returns:
             Tuple of (entities, mappings) lists (not yet committed)
@@ -838,6 +691,7 @@ Respond ONLY with JSON."""
                     created_at=datetime.now(UTC)
                 ))
 
+            sector_sentiments = self._sector_sentiments(entities_data)
             article_text = f"{article.title}\n{article.full_text or ''}".lower()
             for ent in entities_data:
                 # A malformed entry must not cost the article its other entities
@@ -854,71 +708,57 @@ Respond ONLY with JSON."""
 
                 # Handle companies
                 if entity_type == 'company':
-                    # FILTER OUT ANALYST FIRMS - they're not companies to trade
-                    if entity_text in self.ANALYST_FIRMS or entity_text.lower() in self.ANALYST_FIRMS:
-                        logger.debug(f"Skipping analyst/financial service firm: {entity_text}")
+                    ticker = self._resolve_company(entity_text, suggested_ticker)
+                    if ticker is None:
                         continue
 
-                    # FILTER OUT NON-TRADEABLE ENTITIES
-                    # The list is in mixed case ("Fed", "Bitcoin"), so compare without it
-                    if entity_text.casefold() in {name.casefold() for name in self.EXCLUDE_ENTITIES}:
-                        logger.debug(f"Skipping non-tradeable entity: {entity_text}")
-                        continue
+                    # Entity has a valid ticker - proceed with creation
+                    entity = self._get_or_create_entity_no_commit(
+                        db,
+                        entity_id=ticker,
+                        entity_type='company',
+                        entity_name=entity_text,
+                        metadata={
+                            'sector': ent.get('sector'),
+                            'industry': ent.get('industry'),
+                            'suggested_ticker': suggested_ticker,  # Store original suggestion
+                            'ticker_validated': True  # If we got here, ticker is validated
+                        }
+                    )
 
-                    # Validate ticker
-                    ticker = self._normalize_ticker(entity_text, suggested_ticker)
-
-                    # If ticker validation failed, try to find ticker by company name
-                    if not ticker:
-                        logger.debug(f"Ticker validation failed for '{entity_text}' (suggested: '{suggested_ticker}'). Trying company name lookup...")
-                        ticker = self._find_ticker_by_company_name(entity_text)
-
-                    # If still no ticker, SKIP this entity instead of creating a fallback
-                    # This prevents creating entities we can't get market data for
-                    if not ticker:
-                        logger.warning(f"Could not find valid ticker for company '{entity_text}' (suggested: '{suggested_ticker}') - SKIPPING")
-                        continue
-
-                    if ticker:
-                        # Entity has a valid ticker - proceed with creation
-                        entity = self._get_or_create_entity_no_commit(
-                            db,
-                            entity_id=ticker,
-                            entity_type='company',
-                            entity_name=entity_text,
-                            metadata={
-                                'sector': ent.get('sector'),
-                                'industry': ent.get('industry'),
-                                'suggested_ticker': suggested_ticker,  # Store original suggestion
-                                'ticker_validated': True  # If we got here, ticker is validated
-                            }
-                        )
-
-                        # None means the entity is already stored; the article
-                        # still has to be mapped to it.
-                        if entity:
-                            new_entities.append(entity)
-                        add_mapping(
-                            ticker, exposure_type, confidence, mention_count,
-                            self._valid_sentiment(ent.get('sentiment')),
-                        )
+                    # None means the entity is already stored; the article
+                    # still has to be mapped to it.
+                    if entity:
+                        new_entities.append(entity)
+                    add_mapping(
+                        ticker, exposure_type, confidence, mention_count,
+                        self._valid_sentiment(ent.get('sentiment')),
+                    )
+                    if entity_ids is not None:
+                        for name in (entity_text, suggested_ticker, ticker):
+                            if isinstance(name, str) and name:
+                                entity_ids.setdefault(name.casefold(), ticker)
 
                 # Handle sectors
                 elif entity_type == 'sector':
                     sector_code = self._sector_code(entity_text)
+                    if sector_code is None:
+                        logger.debug(f"Not a sector: {entity_text}")
+                        continue
 
                     # Create or get sector entity
                     entity = self._get_or_create_entity_no_commit(
                         db,
                         entity_id=sector_code,
                         entity_type='sector',
-                        entity_name=entity_text,
+                        entity_name=next(name for name, code in self.SECTORS.items() if code == sector_code),
                         metadata={}
                     )
 
                     if entity:
                         new_entities.append(entity)
-                    add_mapping(sector_code, 'indirect', confidence, mention_count)
+                    add_mapping(sector_code, 'indirect', confidence, mention_count,
+                                sector_sentiments.get(sector_code))
 
                 # ✨ NEW: Handle sector ETFs (theme-based mappings)
                 elif entity_type == 'sector_etf':
@@ -936,7 +776,8 @@ Respond ONLY with JSON."""
 
                         if entity:
                             new_entities.append(entity)
-                        add_mapping(ticker, 'indirect', confidence, mention_count)
+                        add_mapping(ticker, 'indirect', confidence, mention_count,
+                                    self._fund_sentiment(ticker, sector_sentiments))
 
                 # Handle people (optional - store as metadata for now)
                 elif entity_type == 'person':
@@ -952,15 +793,41 @@ Respond ONLY with JSON."""
             return [], []
 
     @classmethod
-    def _sector_code(cls, sector_name: str) -> str:
-        """Map an extracted sector name onto its code ('OTHER' if unknown).
+    def _sector_code(cls, sector_name: str) -> str | None:
+        """Code of an extracted sector, or None if the text names no sector.
 
-        The extraction prompt's own example is "Technology Sector", so the
-        suffix and the casing must not decide whether a sector is recognised.
+        The model also calls industries ("airlines") and things that are none at all
+        ("Iran", "S&P 500", "Bitcoin") a sector. The latter were all collected under
+        one code, which so stood for most of the news without saying anything.
         """
         name = sector_name.strip().lower().removesuffix('sector').strip()
         codes = {known.lower(): code for known, code in cls.SECTORS.items()}
-        return codes.get(name, 'OTHER')
+        if name in codes:
+            return codes[name]
+        return next((code for code, words in cls.INDUSTRIES if words.search(name)), None)
+
+    @classmethod
+    def _sector_sentiments(cls, entities: list) -> dict[str, float]:
+        """Average sentiment the model gave each sector; it can name several industries."""
+        values: dict[str, list[float]] = {}
+        for entity in entities:
+            if not isinstance(entity, dict) or entity.get('type') != 'sector' or not entity.get('text'):
+                continue
+            code = cls._sector_code(plain_text(entity['text']))
+            sentiment = cls._valid_sentiment(entity.get('sentiment'))
+            if code and sentiment is not None:
+                values.setdefault(code, []).append(sentiment)
+        return {code: sum(found) / len(found) for code, found in values.items()}
+
+    @staticmethod
+    def _fund_sentiment(ticker: str, sector_sentiments: dict[str, float]) -> float | None:
+        """Sentiment for a sector fund; None leaves it at that of the article.
+
+        A war that drives up the oil price is bad news, but not for oil companies.
+        The mood of an article therefore says nothing about energy shares.
+        """
+        sector = FUND_SECTORS.get(ticker)
+        return sector_sentiments.get(sector, 0.0 if sector == 'ENERGY' else None)
 
     def _get_or_create_entity_no_commit(
         self,

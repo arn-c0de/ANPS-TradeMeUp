@@ -20,7 +20,7 @@ def test_compact_modal():
     try:
         from sqlalchemy import select
 
-        from src.gui.tabs.predictions import get_prediction_details
+        from src.gui.helpers.prediction_details import get_prediction_details
         from src.models.database import engine, get_scoped_session
         from src.models.predictions import Prediction
         from src.models.trading_simulation import TradingSimulation

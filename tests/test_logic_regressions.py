@@ -1,4 +1,5 @@
 """Regression tests for logic errors in the agents, services and simulations."""
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -53,10 +54,24 @@ def test_entity_metadata_reaches_the_column():
 
 
 @pytest.mark.parametrize('name, code', [
-    ('Technology Sector', 'TECH'), ('technology', 'TECH'), ('Basket weaving', 'OTHER'),
+    ('Technology Sector', 'TECH'), ('technology', 'TECH'),
+    ('Airlines', 'INDUST'), ('Defense sector', 'INDUST'), ('Indian banking sector', 'FIN'),
+    ('semiconductors', 'TECH'), ('commercial real estate', 'REIT'), ('Brent crude', 'ENERGY'),
+    ('copper miners', 'MAT'), ('US auto parts sector', 'CONSUMER'),
+    # No sectors at all
+    ('Iran', None), ('S&P 500', None), ('Bitcoin', None), ('Federal Reserve', None),
+    ('Reserve Bank of India', None), ('European Central Bank', None),
+    ('China non-manufacturing sector', None), ('palm oil', None), ('Basket weaving', None),
 ])
 def test_sector_code(name, code):
     assert EntityMappingAgent._sector_code(name) == code
+
+
+def test_something_that_is_no_sector_is_not_mapped():
+    sector = {'type': 'sector', 'confidence': 0.5, 'mention_count': 1}
+    new, mappings = _map_entities([{**sector, 'text': 'Iran'}, {**sector, 'text': 'airlines'}], None)
+    assert [(entity.entity_id, entity.entity_name) for entity in new] == [('INDUST', 'Industrial')]
+    assert [mapping.entity_id for mapping in mappings] == ['INDUST']
 
 
 def test_ingestion_batch_saves_articles(monkeypatch):
@@ -73,12 +88,16 @@ def test_ingestion_batch_saves_articles(monkeypatch):
 def test_news_api_null_fields_do_not_lose_the_batch():
     agent = IngestionAgent(MagicMock())
     agent.session = MagicMock()
-    agent.session.get.return_value.json.return_value = {'articles': [
+    response = agent.session.get.return_value.__enter__.return_value
+    response.status_code = 200
+    response.iter_content.return_value = [json.dumps({'articles': [
+        None,
+        {'title': 'Invalid link', 'url': 'file:///tmp/fixture'},
         {'title': 'A', 'url': 'http://a', 'description': None, 'content': None,
          'source': None, 'publishedAt': None},
         {'title': 'B', 'url': 'http://b', 'description': 'd', 'content': 'c',
          'source': {'name': 'S'}, 'publishedAt': '2026-01-01T10:00:00Z'},
-    ]}
+    ]}).encode()]
     saved = []
     agent._save_article = lambda article: saved.append(article) or 'id'
     assert agent.fetch_news_api('real-key') == 2
@@ -270,10 +289,15 @@ def test_ollama_temperature_is_sent_as_an_option(monkeypatch):
 
     sent = {}
     response = MagicMock()
+    response.is_redirect = False
     response.json.return_value = {'response': '{}'}
-    monkeypatch.setattr(
-        module.requests, 'post', lambda _url, json, **_: sent.update(json) or response
-    )
+
+    def post(_url, json, *, allow_redirects, **_):
+        assert allow_redirects is False
+        sent.update(json)
+        return response
+
+    monkeypatch.setattr(module.requests, 'post', post)
     service = module.LLMService.__new__(module.LLMService)
     service.ollama_base_url, service.model = 'http://x', 'm'
     service._record_usage = lambda *_: None
@@ -429,6 +453,14 @@ def test_evaluation_excludes_samples_resolved_during_the_test_period(caplog):
     # American funds do not follow foreign news
     ('Banks lead losses in Indian shares; oil prices dent sentiment', {'XLE', 'USO'}),
     ('US bonds rally as European shares fall', {'AGG', 'TLT', 'VGK'}),
+    # Names of companies and of a survey, and the home of a company
+    ('Deutsche Bank profit up 10% as investment bank booms', set()),
+    ('S&P Global profit jumps', set()),
+    ('Final S&P U.S. manufacturing index is 52.2 in February', set()),
+    ('S&P 500 ends higher as investors await tech earnings', {'SPY'}),
+    ("China's BYD raises sales target for next year", set()),
+    ("China's industrial profit growth moderates", {'FXI', 'MCHI'}),
+    ("China's Economy Slows as Factory Output Falls", {'FXI', 'MCHI'}),
 ])
 def test_themes_match_whole_words(title, tickers):
     agent = EntityMappingAgent.__new__(EntityMappingAgent)
@@ -479,7 +511,7 @@ def test_both_sides_of_a_lawsuit_get_their_own_direction(monkeypatch):
     processed = SimpleNamespace(sentiment={'overall': 0.5, 'confidence': 0.9}, event_type='legal')
     agent = ImpactScoringAgent()
     monkeypatch.setattr(agent, '_get_surprise_factor', lambda *_: 1.0)
-    monkeypatch.setattr(agent, '_calculate_impact', lambda *_: {
+    monkeypatch.setattr(agent, '_calculate_impact', lambda *_, **__: {
         'impact_score': 0.7, 'impact_breakdown': {}, 'confidence': 0.9,
         'time_horizon': 'long_term', 'expected_volatility_impact': 0.1})
     db = MagicMock()
@@ -531,6 +563,8 @@ def test_a_theme_mentioned_in_passing_is_not_mapped():
     ('BBVA', 'BBVA', ('Banco Bilbao Vizcaya Argentaria, S.A.', 'EQUITY'), 'BBVA'),
     ('Brookfield', 'BAM', ('Brookfield Asset Management Ltd.', 'EQUITY'), 'BAM'),
     ('Google', 'GOOGL', ('', ''), 'GOOGL'),
+    ('BYD', '1211.HK', ('BYD Company Limited', 'EQUITY'), '1211.HK'),
+    ('BYD', '1212.HK', ('Lifestyle International Holdings', 'EQUITY'), None),
 ])
 def test_a_ticker_has_to_belong_to_the_company(monkeypatch, name, ticker, owner, expected):
     agent = EntityMappingAgent.__new__(EntityMappingAgent)
@@ -585,6 +619,22 @@ def test_sharpe_ratio_is_annualised_by_horizon(monkeypatch):
     assert sharpe('1d') == pytest.approx(sharpe('20d') * np.sqrt(20))
 
 
+@pytest.mark.parametrize('recent, accuracy, rmse, alarm', [
+    (5, 0.0, 2.0, False),     # too few to say anything
+    (40, 0.38, 2.0, False),   # 12 points, within chance for 40 predictions
+    (40, 0.20, 2.0, True),
+    (400, 0.38, 2.0, True),   # the same 12 points, with enough predictions
+    (40, 0.50, 2.2, False),
+    (400, 0.50, 2.4, True),
+])
+def test_a_model_got_worse_only_beyond_chance(monkeypatch, recent, accuracy, rmse, alarm):
+    monitor = ModelPerformanceMonitor(MagicMock())
+    monkeypatch.setattr(monitor, 'calculate_accuracy_metrics', lambda _model, days: (
+        {'accuracy': accuracy, 'rmse': rmse, 'total_predictions': recent} if days == 7
+        else {'accuracy': 0.5, 'rmse': 2.0, 'total_predictions': 2000}))
+    assert monitor.detect_model_degradation('m')['degradation_detected'] is alarm
+
+
 def test_power_law_decay_halves_at_the_half_life():
     agent = SignalDecayAgent()
     half_life_hours = agent.EVENT_HALF_LIVES['default'] * 24
@@ -625,3 +675,282 @@ def test_regime_trend_uses_a_real_200_day_average(monkeypatch):
     assert requested[0] == '2y'
     assert indicators['spy_ma200'] > indicators['spy_price'] * 1.05
     assert indicators['breadth'] == -1.0
+
+
+def test_sector_of_a_company_comes_from_its_quote(monkeypatch):
+    from src.agents import impact_scoring_agent as impact
+
+    asked = []
+
+    def quote(ticker):
+        asked.append(ticker)
+        return {'sector': 'Technology'}
+
+    monkeypatch.setattr(impact.market_data, 'get_live_price', quote)
+    agent = ImpactScoringAgent()
+    company = SimpleNamespace(entity_type='company', entity_id='NVDA', metadata_={'industry': None})
+    assert agent._get_sector_sensitivity(agent._sector_code(company)) == 1.2
+    assert company.metadata_['sector'] == 'Technology'
+    assert agent._sector_code(company) == 'TECH' and asked == ['NVDA']
+
+    sector = SimpleNamespace(entity_type='sector', entity_id='ENERGY', metadata_={})
+    assert agent._sector_code(sector) == 'ENERGY'
+    fund = SimpleNamespace(entity_type='company', entity_id='SPY', metadata_=None)
+    monkeypatch.setattr(impact.market_data, 'get_live_price', lambda _: {'sector': None})
+    assert agent._sector_code(fund) == 'default'
+
+
+def test_failed_ticker_suggestion_does_not_block_a_later_correct_one(monkeypatch):
+    agent = EntityMappingAgent()
+    monkeypatch.setattr(agent, '_verify_ticker_online', lambda symbol: False)
+    assert agent._normalize_ticker('Some Company', 'ZZZQ') is None
+    assert agent._normalize_ticker('Some Company', 'AAPL') == 'AAPL'
+
+
+def test_every_known_ticker_is_well_formed():
+    from src.agents.entity_mapping_agent import normalize_ticker_symbol
+
+    tickers = EntityMappingAgent.KNOWN_TICKERS
+    assert 'AAPL' in tickers
+    assert [ticker for ticker in tickers if normalize_ticker_symbol(ticker) != ticker] == []
+    assert normalize_ticker_symbol('2027') is None
+
+
+def test_long_foreign_tickers_and_share_classes_are_accepted():
+    from src.agents.entity_mapping_agent import normalize_ticker_symbol
+    from src.gui.tabs.charts.callbacks.tab_management import TICKER
+    from src.services.portfolio_ledger import _SYMBOL
+
+    for ticker in ('RELIANCE.NS', 'BAJAJ-AUTO.NS', 'NOVO-B.CO', 'M&M.NS', '1211.HK', 'AIR.PA'):
+        assert normalize_ticker_symbol(ticker) == ticker
+        assert TICKER.fullmatch(ticker)
+        assert _SYMBOL.fullmatch(ticker)
+    assert {normalize_ticker_symbol(name) for name in ('BRK', 'BRK-B', 'BRK.B')} == {'BRK.B'}
+    for text in ('RELIANCE', 'YES BANK.NS', 'A' * 17 + '.NS', '.NS'):
+        assert normalize_ticker_symbol(text) is None
+
+
+def test_short_positions_do_not_form_the_loss_tail():
+    from src.simulations.portfolio_risk import PortfolioRiskCalculator
+
+    def position(decision, expected):
+        return SimpleNamespace(decision=decision, expected_return_pct=expected, risk_score=0.3,
+                               entity_id='X', simulation_metadata={}, position_value_usd=100.0)
+
+    db = MagicMock()
+    db.scalars.return_value.all.return_value = [position('sell', -8.0), position('buy', 2.0)]
+    db.execute.return_value.all.return_value = []
+    metrics = PortfolioRiskCalculator().calculate_portfolio_risk(db)
+    assert metrics.portfolio_cvar_95 == pytest.approx(2.0)
+
+
+def test_flat_band_follows_the_volatility_of_new_predictions():
+    from src.ml.feature_engineering import FeatureEngineer
+    from src.utils.prediction_math import (
+        FLAT_BAND_SIGMAS,
+        direction_was_correct,
+        flat_band_pct,
+        get_actual_direction,
+        normal_return_distribution,
+    )
+
+    def flat_call(sigma):
+        return SimpleNamespace(direction_probabilities={'flat': 1.0},
+                               expected_return=normal_return_distribution(0.0, sigma, False))
+
+    calm, wild = flat_call(0.01), flat_call(0.10)
+    assert flat_band_pct(calm) == pytest.approx(FLAT_BAND_SIGMAS)
+    assert direction_was_correct(wild, 3.0) and not direction_was_correct(calm, 3.0)
+    assert get_actual_direction(3.0, wild) == 'flat' and get_actual_direction(3.0, calm) == 'up'
+    # Predictions from before the change keep the band they were made with
+    assert flat_band_pct(SimpleNamespace(expected_return={'p05': -0.2, 'p95': 0.2})) == 1.0
+
+    label = FeatureEngineer(MagicMock())._return_to_direction
+    assert label(0.03, 0.01, 20) == 'up' and label(0.03, 0.05, 20) == 'flat'
+    assert label(0.03) == 'up' and label(0.005) == 'flat'
+
+
+def test_exactly_one_percent_is_still_flat():
+    from src.utils.prediction_math import direction_was_correct, get_actual_direction
+
+    flat_call = SimpleNamespace(direction_probabilities={'flat': 0.8, 'up': 0.2})
+    assert get_actual_direction(1.0) == 'flat'
+    assert direction_was_correct(flat_call, 1.0)
+    assert not direction_was_correct(flat_call, 1.01)
+
+
+def test_flat_calls_do_not_dilute_the_win_rate(monkeypatch):
+    service = PredictionPerformanceService()
+    results = {
+        'a': {'is_correct': True, 'predicted_direction': 'up', 'total_return_pct': 2.0},
+        'b': {'is_correct': True, 'predicted_direction': 'flat', 'total_return_pct': 0.1},
+    }
+    monkeypatch.setattr(service, 'get_batch_performance', lambda *_: results)
+    assert service.get_prediction_accuracy_stats([], MagicMock())['win_rate'] == 100
+
+
+def test_recommended_investment_starts_before_the_risk_adjustment():
+    from src.simulations.risk_calculations import baseline_position_size_pct, risk_position_factor
+
+    stored = 5.0 * risk_position_factor(0.5)
+    assert baseline_position_size_pct(stored, 0.5) == pytest.approx(5.0)
+    assert baseline_position_size_pct(1.0, 0.95) == pytest.approx(5.0)  # floor of the factor
+    assert baseline_position_size_pct(2.5, 0.5, {'baseline_position_size_pct': 4.0}) == 4.0
+    assert baseline_position_size_pct(2.5, None) == 2.5
+
+
+def test_a_missing_embedding_package_is_no_error(monkeypatch, caplog):
+    from src.agents.content_understanding_agent import ContentUnderstandingAgent
+
+    agent = ContentUnderstandingAgent.__new__(ContentUnderstandingAgent)
+    agent.llm = MagicMock()
+    analyzed = [(SimpleNamespace(title='t', full_text='x'), {})]
+    agent.llm.get_embeddings_with_model.side_effect = ImportError('sentence_transformers')
+    agent._add_embeddings(analyzed)
+    assert not caplog.records
+    agent.llm.get_embeddings_with_model.side_effect = RuntimeError('down')
+    agent._add_embeddings(analyzed)
+    assert 'without embeddings' in caplog.text
+
+
+def test_the_simulation_loads_the_prices_of_an_entity_once_and_ahead():
+    from src.simulations.trading_simulator import TradingSimulationEngine
+
+    calls = []
+    provider = MagicMock()
+    provider.warm_up.side_effect = lambda symbols, period: calls.append((sorted(symbols), period))
+    engine = TradingSimulationEngine(market_data_provider=provider)
+    engine.simulate_prediction = lambda _, prediction, *__, **___: calls.append(prediction.prediction_id)
+    db = MagicMock()
+    db.scalars.side_effect = [[SimpleNamespace(entity_id=name) for name in ('AMD', 'MU')], []]
+    engine._simulate_all(db, [SimpleNamespace(prediction_id=n, entity_id=name)
+                              for n, name in enumerate(('AMD', 'MU', 'AMD'))])
+    assert calls == [(['AMD', 'MU'], '1mo'), 0, 1, 2]
+
+
+@pytest.mark.parametrize(('entities', 'expected'), [
+    ([('Energy', 0.4), ('Iran', -0.9)], {'XLE': 0.4, 'XLK': None}),
+    ([('Oil', 0.5), ('solar stocks', 0.1)], {'XLE': 0.3, 'XLK': None}),
+    ([('Technology', -0.2)], {'XLE': 0.0, 'XLK': -0.2}),
+    ([('Energy', 'good')], {'XLE': 0.0, 'XLK': None}),
+])
+def test_a_sector_fund_follows_its_sector_and_not_the_article(entities, expected):
+    found = [{'text': text, 'type': 'sector', 'sentiment': value} for text, value in entities]
+    funds = [{'text': ticker, 'type': 'sector_etf', 'ticker': ticker} for ticker in expected]
+    _, mappings = _map_entities(found + funds, None)
+    stored = {mapping.entity_id: mapping.sentiment for mapping in mappings}
+    assert {ticker: stored[ticker] for ticker in expected} == pytest.approx(expected)
+
+
+def test_age_of_an_article_weakens_the_prediction_not_its_impact():
+    from src.utils.prediction_math import NEWS_HALF_LIFE_HOURS, news_freshness
+
+    assert news_freshness(None) == news_freshness(0) == 1.0
+    assert news_freshness(NEWS_HALF_LIFE_HOURS) == pytest.approx(0.5)
+    assert news_freshness(1000) == 0.1
+
+    agent = PredictionAgent.__new__(PredictionAgent)
+    fresh, stale = (
+        agent._predict_with_heuristics(
+            {'impact_score': 0.8, 'sentiment_overall': 0.8, 'news_age_hours': age}, '5d'
+        ) for age in (0.0, 28.0)
+    )
+    assert stale['expected_return']['mean'] == pytest.approx(fresh['expected_return']['mean'] / 4)
+    assert stale['confidence'] < fresh['confidence']
+
+
+def test_stored_age_becomes_a_feature_once():
+    from src.ml.feature_engineering import FeatureEngineer
+
+    engineer = FeatureEngineer(MagicMock())
+    assert engineer._news_age_hours(SimpleNamespace(impact_breakdown={'news_age_hours': 6.5})) == 6.5
+    # Scores from before the change already contain the decay
+    assert engineer._news_age_hours(SimpleNamespace(impact_breakdown={'time_decay': 0.3})) == 0.0
+    assert 'news_age_hours' in FeatureEngineer.get_feature_names()
+    assert set(engineer._get_default_features()) == set(FeatureEngineer.get_feature_names())
+
+
+def test_brier_score_rewards_honest_probabilities():
+    sure = SimpleNamespace(direction_probabilities={'up': 1.0, 'flat': 0.0, 'down': 0.0})
+    even = SimpleNamespace(direction_probabilities={'up': 1 / 3, 'flat': 1 / 3, 'down': 1 / 3})
+    assert ModelPerformanceMonitor._brier_score(sure, 3.0) == 0
+    assert ModelPerformanceMonitor._brier_score(sure, -3.0) == 2
+    assert ModelPerformanceMonitor._brier_score(even, 3.0) == pytest.approx(2 / 3)
+
+
+def test_longer_horizons_are_traded_only_on_reports():
+    from src.simulations.trading_simulator import TradingSimulationEngine
+
+    engine = TradingSimulationEngine.__new__(TradingSimulationEngine)
+    engine.config = {}
+    db = MagicMock()
+
+    def traded(horizon, event_types):
+        db.scalars.return_value.all.return_value = event_types
+        prediction = SimpleNamespace(horizon=horizon, related_news_ids=['n1'])
+        return engine._horizon_is_traded(db, prediction)
+
+    assert traded('1d', ['product'])
+    assert not traded('5d', ['product'])
+    assert traded('20d', ['product', 'earnings'])
+    assert not engine._horizon_is_traded(db, SimpleNamespace(horizon='5d', related_news_ids=None))
+
+
+def test_a_delisted_symbol_is_no_error_in_the_log():
+    """Every module that installs the filters used to switch the messages on again."""
+    import logging
+
+    from src.utils.warning_filters import silence_third_party_warnings
+
+    silence_third_party_warnings()
+    assert not logging.getLogger("yfinance").isEnabledFor(logging.ERROR)
+
+
+def test_impact_depends_on_how_much_an_article_is_about_the_entity():
+    agent = ImpactScoringAgent()
+
+    def relevance(exposure, confidence):
+        return agent._relevance(SimpleNamespace(exposure_type=exposure, confidence=confidence))
+
+    assert relevance('direct', 0.9) == pytest.approx(0.9)
+    assert relevance('indirect', 0.9) < relevance('supply_chain', 0.9) < relevance('direct', 0.9)
+    assert relevance('direct', None) == pytest.approx(0.5)
+    assert relevance(None, 0.1) == 0.2
+    # With a typical article weight of 0.68 and the threshold of 0.4
+    assert 0.68 * relevance('direct', 0.6) > 0.4 > 0.68 * relevance('indirect', 0.6)
+    assert 0.68 * relevance('indirect', 0.8) > 0.4
+
+
+def test_position_size_of_the_simulation_comes_from_the_config(tmp_path):
+    import json
+
+    from src.simulations.trading_simulator import TradingSimulationEngine
+
+    small = TradingSimulationEngine()
+    assert (small.portfolio_usd, small.baseline_position_usd) == (5000, 250)
+
+    config = tmp_path / "params.json"
+    config.write_text(json.dumps({"position_constraints": {"assumed_portfolio_usd": 100000}}))
+    large = TradingSimulationEngine(config_path=str(config))
+    assert large.baseline_position_usd == 5000
+    # The minimum commission of 1 USD weighs twenty times less on the larger position
+    costs = [engine._estimate_costs_bps(100.0, "medium", "up", "1d",
+                                        shares=engine.baseline_position_usd / 100.0)[1]["commission_bps"]
+             for engine in (small, large)]
+    assert costs == pytest.approx([80.0, 4.0])
+
+
+def test_usual_company_names_lead_to_their_listing():
+    from src.agents import entity_catalog
+    from src.agents.entity_mapping_agent import EntityMappingAgent, normalize_ticker_symbol
+
+    agent = EntityMappingAgent()
+    agent._market_data_unreachable = True  # needs no lookup
+    for name, suggested, listing in (
+        ("CATL", "300750.SZ", "300750.SZ"), ("Deutsche Post", "DPW.DE", "DHL.DE"), ("BT", "BT.L", "BT-A.L"),
+        ("Aramco", None, "2222.SR"), ("Gucci", "RMS", "KER.PA"),
+    ):
+        assert agent._resolve_company(name, suggested) == listing
+    # In the news this is the central bank of India
+    assert agent._resolve_company("RBI", "RBI.VI") is None
+    assert all(normalize_ticker_symbol(symbol) == symbol for symbol in entity_catalog.COMPANY_LISTINGS.values())

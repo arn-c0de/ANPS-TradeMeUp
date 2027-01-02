@@ -91,7 +91,7 @@ alembic upgrade head
 python scripts/run_ingestion.py
 
 # Full pipeline
-python scripts/run_full_pipeline.py
+python scripts/run_mvp_pipeline.py
 ```
 
 ### 7. Start the API and Dashboard
@@ -163,7 +163,7 @@ Check that the API key for the configured `LLM_PROVIDER` is set in `.env.local`.
 
 ## Performance Tips
 
-1. **Smaller batches**: Reduce the `limit` parameters in `run_full_pipeline.py`
+1. **Smaller batches**: Pass a smaller `--limit` to `run_mvp_pipeline.py`
 2. **Local LLM**: Ollama is slower but free
 3. **Cloud LLM**: OpenAI and Anthropic are faster but cost money
 

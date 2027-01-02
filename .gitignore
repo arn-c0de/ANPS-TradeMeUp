@@ -39,7 +39,8 @@ env/
 *.env
 !*.env.example
 
-# Database (temporary files only - .db files will be tracked)
+# Database (never commit database files)
+trademeup.db
 *.db-journal
 *.db-shm
 *.db-wal
@@ -92,6 +93,8 @@ temp/
 *.bak
 *.backup
 backups/
+# Exported trades and broker statements are private
+*.csv
 *.swp
 *.swo
 

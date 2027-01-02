@@ -1,7 +1,17 @@
 # Repository Structure
 
-**Last updated:** 2027-01-01  
+**Last updated:** 2027-01-02  
 **Project version:** 1.0.6
+
+## ANPS and TradeMeUp
+
+ANPS (AI News Prediction System) is the main program with the algorithms; TradeMeUp is its edition for stocks.
+
+| Part | Where |
+|---|---|
+| ANPS: pipeline and algorithms | most of `src/agents/`, `src/services/llm_service.py`, `src/utils/`, news and log tables in `src/models/` |
+| ANPS algorithms, adapted to stocks by TradeMeUp | entity mapping, impact scoring, surprise, regime, scenario and prediction agents in `src/agents/`, `src/ml/`, `config/prompts/` |
+| TradeMeUp | `src/simulations/`, `src/agents/trading_simulation_agent.py`, `src/agents/meta_strategy_agent.py`, market data and portfolio services in `src/services/`, the charts, simulations and portfolio tabs in `src/gui/tabs/`, `config/rss_feeds.json`, `config/index_constituents.json`, `config/simulation_params.json` |
 
 This repository follows a simple separation of concerns:
 
@@ -41,9 +51,10 @@ This repository follows a simple separation of concerns:
 ## `docs/`
 
 - `docs/setup/`: current setup and quickstart documentation
-- `docs/architecture/`: architecture snapshots
+- `docs/architecture/`: architecture snapshots and plans
 - `docs/features/`: feature-focused notes
 - `docs/technical/`: implementation and refactor notes
+- `docs/research/`: research on prediction methods and data sources
 - `docs/reports/`: status reports and historical summaries
 - `docs/fixes/`: targeted bug-fix writeups
 

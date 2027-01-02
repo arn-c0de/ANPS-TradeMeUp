@@ -3,6 +3,8 @@
 The Databases tab browses news, predictions and simulations in the same way.
 Every component id follows from the browser's ``kind``, e.g. ``db-news-page``.
 """
+import logging
+import re
 from collections.abc import Callable
 
 import dash
@@ -10,8 +12,11 @@ import dash_bootstrap_components as dbc
 from dash import Input, Output, State, html
 
 from src.gui.utils.icons import icon, icon_text
-from src.gui.utils.ticks import require_active_tab
+from src.gui.utils.tables import hide_on_phones
+from src.gui.utils.ticks import active_tab_state, require_active_tab, tab_opened
 from src.gui.utils.triggers import parse_component_id
+
+logger = logging.getLogger(__name__)
 
 
 def page_controls(page: int, total: int, page_size: int,
@@ -65,6 +70,7 @@ def register_record_browser(
     row_cells: Callable[[dict], list[html.Td]],
     id_field: str,
     empty_text: str,
+    hidden_on_phones: tuple[str, ...] = (),
     delete_body: Callable[[str], object],
 ) -> None:
     """Register table rendering, pagination and the delete dialog for one kind.
@@ -78,21 +84,28 @@ def register_record_browser(
         [Input(f"db-{kind}-page", "data"),
          Input(f"db-{kind}-delete-status", "children"),
          Input("db-browse-subtabs", "active_tab"),
-         Input("tabs", "active_tab")],
+         tab_opened("databases")],
+        active_tab_state(),
         prevent_initial_call=True,
     )
-    def _render_table(page, _trigger, _active, active_tab):
+    def _render_table(page, _trigger, _active, _opened, active_tab):
         require_active_tab(active_tab, "databases")
         page = page or 0
-        rows, total = fetch_page(page)
-        if not rows and page > 0 and total > 0:
-            # The last row of the last page was deleted: show the new last page
-            page = (total - 1) // page_size
+        try:
             rows, total = fetch_page(page)
+            if not rows and page > 0 and total > 0:
+                # The last row of the last page was deleted: show the new last page
+                page = (total - 1) // page_size
+                rows, total = fetch_page(page)
+        except Exception:
+            # Not the same as an empty table
+            logger.exception("Could not read a page of the %s browser", kind)
+            return dbc.Alert("The records cannot be read. Details are in the server log.",
+                             color="danger"), None
         if not rows:
             table = html.P(empty_text, className="text-muted")
         else:
-            table = dbc.Table([
+            table = hide_on_phones(dbc.Table([
                 html.Thead(html.Tr([html.Th(header) for header in [*headers, ""]])),
                 html.Tbody([
                     html.Tr([
@@ -104,7 +117,7 @@ def register_record_browser(
                     ]) for row in rows
                 ]),
             ], bordered=False, hover=True, responsive=True, size="sm",
-               className="text-light small")
+               className="text-light small"), *hidden_on_phones)
 
         controls = page_controls(
             page, total, page_size,
@@ -115,15 +128,20 @@ def register_record_browser(
     @app.callback(
         Output(f"db-{kind}-page", "data", allow_duplicate=True),
         [Input(f"db-{kind}-prev", "n_clicks"), Input(f"db-{kind}-next", "n_clicks")],
-        State(f"db-{kind}-page", "data"),
+        [State(f"db-{kind}-page", "data"), State(f"db-{kind}-page-info", "children")],
         prevent_initial_call=True,
     )
-    def _paginate(_prev, _next, page):
+    def _paginate(_prev, _next, page, page_info):
         # Re-rendering the buttons also fires this callback, without a click
         trigger = dash.callback_context.triggered[0]
         if not trigger["value"]:
             return dash.no_update
         page = page or 0
+        # Step from the page on screen. After a delete emptied the last page,
+        # the stored number is one ahead and the first click did nothing.
+        shown = re.match(r"Page (\d+)", page_info or "")
+        if shown:
+            page = int(shown.group(1)) - 1
         if "prev" in trigger["prop_id"]:
             return max(0, page - 1)
         return page + 1

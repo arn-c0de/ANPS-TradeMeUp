@@ -33,7 +33,7 @@ def _entity_list_card(direction: str, icon_name: str, title: str) -> dbc.Col:
                     style={"maxHeight": "300px", "overflowY": "auto", "overflowX": "hidden"}
                 ),
                 dcc.Input(id=f"{direction}-entities-scroll-trigger", type="hidden", value="0"),
-                html.Small("Sorted by average sentiment score", className="text-muted d-block mt-2")
+                html.Small("Sorted by average sentiment, weighted by the number of articles", className="text-muted d-block mt-2")
             ])
         ])
     ], lg=6)
@@ -49,7 +49,7 @@ def create_layout():
                     dbc.CardBody([
                         dbc.Row([
                             dbc.Col([
-                                html.Small("Granularity", className="field-label"),
+                                html.Label("Granularity", htmlFor="stats-granularity", className="field-label"),
                                 dcc.Dropdown(
                                     id="stats-granularity",
                                     options=[
@@ -65,7 +65,7 @@ def create_layout():
                                 )
                             ], width=2),
                             dbc.Col([
-                                html.Small("Date Range", className="field-label"),
+                                html.Label("Date Range", htmlFor="stats-date-range", className="field-label"),
                                 dcc.DatePickerRange(
                                     id="stats-date-range",
                                     start_date=None,
@@ -83,11 +83,11 @@ def create_layout():
                                     dbc.Button("30d", id="quick-30d", size="sm", outline=True, color="primary"),
                                     dbc.Button("90d", id="quick-90d", size="sm", outline=True, color="primary"),
                                     dbc.Button("1y", id="quick-1y", size="sm", outline=True, color="primary"),
-                                    dbc.Button("All", id="quick-all", size="sm", outline=True, color="primary")
+                                    dbc.Button("All", id="quick-all", size="sm", outline=False, color="primary")
                                 ], size="sm")
                             ], width=4),
                             dbc.Col([
-                                html.Small("Custom (h)", className="field-label"),
+                                html.Label("Custom (h)", htmlFor="custom-hours-input", className="field-label"),
                                 dbc.Input(
                                     id="custom-hours-input",
                                     type="number",
@@ -214,7 +214,7 @@ def create_layout():
         dbc.Row([
             _entity_list_card("positive", "trending-up", "Positive Entities"),
             _entity_list_card("negative", "trending-down", "Negative Entities"),
-        ], className="mb-3"),
+        ], className="g-3 mb-3"),
 
         # Entity Details Table
         dbc.Row([
@@ -228,7 +228,7 @@ def create_layout():
                                 type="text",
                                 placeholder="Search entities...",
                                 className="d-inline-block ms-3",
-                                style={"width": "300px"}
+                                style={"width": "min(300px, 45vw)"}
                             )
                         ], className="d-flex align-items-center justify-content-between")
                     ]),
@@ -296,7 +296,7 @@ def create_layout():
         ),
 
         # Store for selected entity
-        dcc.Store(id="selected-entity-store", data=None),
+        dcc.Store(id="selected-entity-store"),
 
         # Store for active time filter
         dcc.Store(id="active-filter-store", data="all"),
@@ -305,6 +305,6 @@ def create_layout():
         dcc.Store(id="entity-table-sort-store", data={"column": None, "direction": None}),
 
         # Stores for infinite scroll limits
-        dcc.Store(id="positive-entities-limit", data=50),
-        dcc.Store(id="negative-entities-limit", data=50)
+        dcc.Store(id="positive-entities-limit"),
+        dcc.Store(id="negative-entities-limit")
     ], fluid=True)

@@ -4,6 +4,7 @@ Multi-tab dashboard for monitoring news, predictions, and system health
 """
 
 import logging
+from pathlib import Path
 
 import dash
 import dash_bootstrap_components as dbc
@@ -13,12 +14,13 @@ from src.config.settings import VERSION, settings
 from src.gui.access import dashboard_bind_host, protect_dashboard
 from src.gui.callbacks import register_charts_callbacks, register_common_callbacks
 from src.gui.components import create_navbar
-from src.gui.helpers.prediction_details_popup import create_prediction_modal
+from src.gui.helpers.prediction_details import create_prediction_modal
 from src.gui.tabs import (
     charts,
     control,
     dashboard,
     databases,
+    graph,
     news,
     portfolio,
     predictions,
@@ -28,6 +30,8 @@ from src.gui.tabs import (
     testing,
 )
 from src.gui.tabs import settings as settings_tab
+from src.gui.utils.page_load import cache_versioned_assets
+from src.gui.utils.page_version import META_NAME, code_version, send_version
 from src.gui.utils.ticks import register_tick_callback, tick_stores
 from src.utils.script_logging import configure_script_logging
 from src.utils.warning_filters import silence_third_party_warnings
@@ -43,13 +47,21 @@ except Exception as e:
     # Only the type: the message of a connection error can carry the DB URL.
     logging.getLogger(__name__).warning("DB log handler not attached (%s)", type(e).__name__)
 
+APP_VERSION = code_version(Path(__file__).resolve().parents[1])
+
 # Plain Bootstrap in dark mode; the look comes from assets/theme_dark.css
 app = dash.Dash(
     __name__,
-    external_stylesheets=[dbc.themes.BOOTSTRAP],
+    external_stylesheets=[{
+        "href": "https://cdn.jsdelivr.net/npm/bootstrap@5.3.9/dist/css/bootstrap.min.css",
+        "rel": "stylesheet",
+        "integrity": "sha384-yEPZ7jP9S0QKiUQ0m3jjsO4ProIW7wvR9gXkI7JOGa2XVsw53Yke2bsdkBbjmmiX",
+        "crossorigin": "anonymous",
+    }],
+    meta_tags=[{"name": META_NAME, "content": APP_VERSION}],
     suppress_callback_exceptions=True,
-    # Included by index_string at a fixed position
-    assets_ignore="react_suppress\\.js|export_a4\\.js",
+    # Included by index_string at a fixed position; the 3D library only once it is needed
+    assets_ignore="react_suppress\\.js|export_a4\\.js|graph3d\\.vendor\\.js",
     # Improve asset loading reliability
     serve_locally=True,
     compress=False,  # Disable compression to avoid cache issues during dev
@@ -57,6 +69,8 @@ app = dash.Dash(
 
 app.title = f"ANPS-TradeMeUp v{VERSION} - AI Trading Intelligence"
 protect_dashboard(app.server)
+send_version(app.server, APP_VERSION)
+cache_versioned_assets(app.server)
 
 # Custom dark theme CSS for dropdowns, date pickers and news cards
 app.index_string = '''
@@ -105,11 +119,12 @@ def serve_layout() -> html.Div:
         *tick_stores(),  # per-tab refresh, so hidden tabs do not query the database
         dcc.Store(id="continuous-pipeline-state", data={"running": False, "pid": None}),
         dcc.Store(id="delete-action-store", data={"action": None, "params": None}),
-        dcc.Store(id="rss-fetch-status-store", data=None),
+        control.create_action_toast(),
         dcc.Store(id="portfolio-capital-store", storage_type="local", data={"capital": 100000, "currency": "USD", "risk_adjustment": 0.3}),
 
         # Shared stores for prediction modal (used by multiple tabs)
         dcc.Store(id="prediction-detail-cache", data={}),
+        dcc.Store(id="prediction-live-request"),  # the dialog shows saved figures and waits for live prices
         dcc.Store(id="current-prediction-id", data=None),
         dcc.Store(id="refresh-loading-state", data={}),
         dcc.Store(id="simulation-sync-trigger", data={}),
@@ -130,6 +145,7 @@ def serve_layout() -> html.Div:
                 _nav_tab(simulations, "Simulations", "simulations", "flask-conical"),
                 _nav_tab(statistics, "Statistics", "statistics", "chart-column"),
                 _nav_tab(charts, "Live Charts", "charts", "chart-candlestick"),
+                _nav_tab(graph, "Graph", "graph", "waypoints"),
                 _nav_tab(control, "Agent Control", "control", "sliders-horizontal", group="operations"),
                 _nav_tab(testing, "Testing", "testing", "shield-check"),
                 _nav_tab(system, "System Health", "system", "activity"),
@@ -153,6 +169,7 @@ predictions.register_callbacks(app)
 simulations.register_callbacks(app)
 portfolio.register_callbacks(app)
 statistics.register_callbacks(app)
+graph.register_callbacks(app)
 testing.register_callbacks(app)
 system.register_callbacks(app)
 settings_tab.register_callbacks(app)

@@ -12,6 +12,8 @@
 #                       predictions now, in the foreground
 #   ./run.sh backup     save the database to backups/ and check the file;
 #                       changes nothing in the database
+#   ./run.sh backtest   test and tune the algorithms on past news, in a database
+#                       of its own: ./run.sh backtest --help
 #   ./run.sh status     containers, published ports, venv
 #   ./run.sh smoke      connectivity checks + the full test suite, per test
 #                       (--quick skips the suite)
@@ -118,28 +120,44 @@ stack_running() {
 # ---------------------------------------------------------------------------
 # install
 # ---------------------------------------------------------------------------
-ensure_env_file() {
+ensure_env_file() (
     if [ -f "$ROOT_DIR/.env" ]; then
         ok ".env present"
         return
     fi
     [ -f "$ROOT_DIR/.env.example" ] || die ".env is missing and .env.example is not there to copy"
 
-    install -m 600 "$ROOT_DIR/.env.example" "$ROOT_DIR/.env"
+    local temporary generated=0
+    temporary="$(mktemp "$ROOT_DIR/.env.install.XXXXXXXX")"
+    trap 'rm -f -- "$temporary"' EXIT
 
-    # Both are required: compose refuses to start without POSTGRES_PASSWORD and
-    # SECRET_KEY, and the sample values must never reach a real deployment.
     if command -v openssl >/dev/null 2>&1; then
-        local secret pgpass
+        local secret pgpass redispass apipass workerpass dashboardpass
         secret="$(openssl rand -hex 32)"
         pgpass="$(openssl rand -hex 16)"
-        sed -i -E '/^[[:space:]]*(SECRET_KEY|POSTGRES_PASSWORD)=/d' "$ROOT_DIR/.env"
-        printf '\nSECRET_KEY=%s\nPOSTGRES_PASSWORD=%s\n' "$secret" "$pgpass" >>"$ROOT_DIR/.env"
-        ok ".env created from .env.example with generated SECRET_KEY and POSTGRES_PASSWORD"
+        redispass="$(openssl rand -hex 32)"
+        apipass="$(openssl rand -hex 32)"
+        workerpass="$(openssl rand -hex 32)"
+        dashboardpass="$(openssl rand -hex 32)"
+        sed -E '/^[[:space:]]*(SECRET_KEY|POSTGRES_PASSWORD|REDIS_PASSWORD|(API|WORKER|DASHBOARD)_POSTGRES_(USER|PASSWORD))=/d' \
+            "$ROOT_DIR/.env.example" >"$temporary"
+        printf '\nSECRET_KEY=%s\nPOSTGRES_PASSWORD=%s\nREDIS_PASSWORD=%s\n' "$secret" "$pgpass" "$redispass" >>"$temporary"
+        printf 'API_POSTGRES_USER=trademeup_api\nAPI_POSTGRES_PASSWORD=%s\n' "$apipass" >>"$temporary"
+        printf 'WORKER_POSTGRES_USER=trademeup_worker\nWORKER_POSTGRES_PASSWORD=%s\n' "$workerpass" >>"$temporary"
+        printf 'DASHBOARD_POSTGRES_USER=trademeup_dashboard\nDASHBOARD_POSTGRES_PASSWORD=%s\n' "$dashboardpass" >>"$temporary"
+        generated=1
     else
-        warn ".env created from .env.example - set SECRET_KEY and POSTGRES_PASSWORD by hand (openssl not found)"
+        cat "$ROOT_DIR/.env.example" >"$temporary"
     fi
-}
+    if ! ln -T -- "$temporary" "$ROOT_DIR/.env" 2>/dev/null; then
+        [ -f "$ROOT_DIR/.env" ] || die "could not create .env"
+        ok ".env present"
+    elif [ "$generated" = 1 ]; then
+        ok ".env created from .env.example with generated database and cache credentials"
+    else
+        warn ".env created from .env.example - configure database and Redis credentials before starting (openssl not found)"
+    fi
+)
 
 check_port_conflicts() {
     command -v ss >/dev/null 2>&1 || return 0
@@ -241,7 +259,7 @@ cmd_start() {
     start_stack
 }
 
-# The api container applies the database migrations before it reports healthy.
+# The initialization container migrates the database before the API starts.
 start_stack() {
     check_port_conflicts
     info "starting stack"
@@ -255,10 +273,25 @@ start_stack() {
     ok "all services healthy, database migrated"
     start_maintenance
     cmd_status
+    pipeline_hint
     printf '\nrun %s./run.sh smoke%s to verify connectivity\n' "$C_BOLD" "$C_RESET"
 }
 
 # Price downloads can take minutes, so start does not wait for this.
+# A pipeline started in the GUI ends with its container, the worker does not
+pipeline_hint() {
+    head1 "Pipeline"
+    if [ "${COMPOSE_PROFILES:-}" = worker ]; then
+        ok "the worker collects and analyses news"
+        return
+    fi
+    warn "not running - no news is collected until you start it:"
+    printf '         click "Start Auto" in the GUI (again after every restart), or\n'
+    # --build: the worker has an image of its own, which may be old
+    printf '         %sdocker compose --profile worker up -d --build worker (survives ./run.sh restart)\n' \
+        "${SUDO_UID:+sudo }"
+}
+
 start_maintenance() {
     if docker compose exec -d gui \
         sh -c 'exec sh /app/scripts/docker/maintain.sh >/app/logs/maintenance.log 2>&1'; then
@@ -274,37 +307,58 @@ cmd_maintain() {
     docker compose exec -T gui sh /app/scripts/docker/maintain.sh --force
 }
 
-cmd_backup() {
+# In the container, because only there the key of the language model is set
+cmd_backtest() {
+    require_docker
+    stack_running || die "the stack is not running - start it first with ./run.sh start"
+    # A container of its own with the code of the checkout: a changed algorithm
+    # can be tested without a restart, and the running pipeline goes on
+    local mounts=() dir
+    for dir in src scripts config migrations; do
+        mounts+=(-v "$ROOT_DIR/$dir:/app/$dir:ro")
+    done
+    docker compose run --rm --no-deps -T "${mounts[@]}" gui python scripts/backtest.py "$@"
+}
+
+cmd_backup() (
     require_docker
     [ -n "$(docker compose ps --status running --quiet postgres 2>/dev/null)" ] \
         || die "postgres is not running - start the stack first with ./run.sh start"
 
-    local dir="${BACKUP_DIR:-$ROOT_DIR/backups}" file partial
-    file="$dir/trademeup-$(date +%Y%m%d-%H%M%S).backup"
-    partial="$file.tmp"
+    local dir="${BACKUP_DIR:-$ROOT_DIR/backups}" file partial created_dir=0
     umask 077  # the dump holds everything the database does
-    mkdir -p "$dir"
+    if [ ! -d "$dir" ]; then
+        mkdir -p -- "$dir"
+        created_dir=1
+    fi
+    partial="$(mktemp "$dir/.trademeup-partial.XXXXXXXX")"
+    trap 'rm -f -- "$partial"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    file="$dir/trademeup-$(date +%Y%m%d-%H%M%S)-${partial##*.}.backup"
 
     info "saving the database"
     # The variables are those of the container
     # shellcheck disable=SC2016
     if ! docker compose exec -T postgres \
         sh -c 'exec pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' >"$partial"; then
-        rm -f -- "$partial"
         die "the backup failed"
     fi
     # Reads the whole file; listing its contents would not notice a missing end
     if [ ! -s "$partial" ] \
         || ! docker compose exec -T postgres pg_restore -f /dev/null <"$partial"; then
-        rm -f -- "$partial"
         die "the backup is not readable and was discarded"
     fi
-    mv -- "$partial" "$file"
     if [ -n "${SUDO_UID:-}" ]; then
-        chown "$SUDO_UID:${SUDO_GID:-$SUDO_UID}" "$dir" "$file"
+        if [ "$created_dir" = 1 ]; then
+            chown -h -- "$SUDO_UID:${SUDO_GID:-$SUDO_UID}" "$dir"
+        fi
+        chown -h -- "$SUDO_UID:${SUDO_GID:-$SUDO_UID}" "$partial"
     fi
+    # Publish a verified dump atomically and fail if its destination exists.
+    ln -T -- "$partial" "$file"
     ok "$file ($(du -h "$file" | cut -f1))"
-}
+)
 
 cmd_stop() {
     require_docker
@@ -468,12 +522,15 @@ run_isolated_tests() (
     ' sh "$test_db" >&2 || exit 3
 
     status=0
-    docker compose exec -T \
+    docker compose run --rm --no-deps -T \
         -e POSTGRES_DB="$test_db" -e REDIS_URL=redis://127.0.0.1:1/0 -e MODEL_PATH=./models \
         -e LLM_PROVIDER=openai -e OPENAI_API_KEY=test-key -e OPENAI_BASE_URL=http://127.0.0.1:1 \
         -e ANTHROPIC_API_KEY= -e NEWS_API_KEY= -e ALPHA_VANTAGE_KEY= \
+        -e API_POSTGRES_USER= -e API_POSTGRES_PASSWORD= \
+        -e WORKER_POSTGRES_USER= -e WORKER_POSTGRES_PASSWORD= \
+        -e DASHBOARD_POSTGRES_USER= -e DASHBOARD_POSTGRES_PASSWORD= \
         -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 \
-        api sh /app/scripts/docker/run-isolated-tests.sh "$test_db" || status=$?
+        db-init sh /app/scripts/docker/run-isolated-tests.sh "$test_db" || status=$?
     return "$status"
 )
 
@@ -539,19 +596,24 @@ smoke_compose_valid()  { docker compose config --quiet; }
 smoke_pg_role()        { pg_query "select current_user"; }
 smoke_pg_schema()      { pg_query "select count(*) || ' tables in public' from pg_tables where schemaname = 'public'"; }
 smoke_pg_extensions()  { pg_query "select string_agg(extname, ',') from pg_extension where extname in ('vector', 'uuid-ossp')"; }
-smoke_redis_ping()     { docker compose exec -T redis redis-cli ping; }
+smoke_redis_ping() {
+    docker compose exec -T redis trademeup-redis-entrypoint healthcheck
+}
 smoke_api_to_pg()      { docker compose exec -T api python -c "import psycopg;
 from src.config.settings import settings;
 c=psycopg.connect(settings.database_url);
 print(c.execute('select 1').fetchone()[0] and 'connected')"; }
-smoke_api_to_redis()   { docker compose exec -T api python -c "import os,redis;
+smoke_gui_to_redis()   { docker compose exec -T gui python -c "
 from urllib.parse import urlsplit;
-u=os.environ['REDIS_URL'];
+import redis;
+from src.config.settings import settings;
+u=settings.redis_url;
 assert urlsplit(u).hostname not in {'localhost', '127.0.0.1', '::1'}, 'REDIS_URL points at the container itself';
-assert redis.from_url(u).ping();
+assert redis.from_url(u, password=settings.redis_password.get_secret_value() or None).ping();
 print('connected')"; }
-smoke_alembic()        { docker compose exec -T api sh -c "alembic current 2>/dev/null | grep -q head && echo 'at head'"; }
+smoke_alembic()        { docker compose run --rm --no-deps -T db-init sh -c "alembic current 2>/dev/null | grep -q head && echo 'at head'"; }
 smoke_api_health()     { curl -fsS --max-time 10 "$(api_url)/health"; }
+smoke_api_ready()      { curl -fsS --max-time 10 "$(api_url)/ready"; }
 smoke_api_v1()         { curl -fsS -o /dev/null -w '%{http_code}' --max-time 10 "$(api_url)/docs"; }
 smoke_gui_http() {
     local status
@@ -593,12 +655,13 @@ cmd_smoke() {
 
     head1 "Container to container"
     check "api reaches postgres"            smoke_api_to_pg
-    check "api reaches redis"               smoke_api_to_redis
+    check "gui reaches redis"               smoke_gui_to_redis
     check "migrations at head"              smoke_alembic
 
     if command -v curl >/dev/null 2>&1; then
         head1 "Host to container"
         check "api /health"                 smoke_api_health
+        check "api /ready"                  smoke_api_ready
         check "api /docs"                   smoke_api_v1
         check "gui responds"                smoke_gui_http
     fi
@@ -638,6 +701,7 @@ main() {
         rebuild) cmd_rebuild ;;
         maintain) cmd_maintain ;;
         backup)  cmd_backup ;;
+        backtest) cmd_backtest "$@" ;;
         status)  cmd_status ;;
         smoke)   cmd_smoke "$@" ;;
         test)    cmd_test ;;

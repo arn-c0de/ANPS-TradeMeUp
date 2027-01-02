@@ -20,7 +20,9 @@ Entity Types:
 - company: Public companies that can be traded (provide ticker if known)
   Without a US listing, add the exchange suffix: Airbus is AIR.PA, Anglo American
   is AAL.L. The bare AIR and AAL are other companies.
-- sector: Industry sectors (Technology, Finance, Healthcare, etc.)
+- sector: one of Technology, Finance, Healthcare, Energy, Consumer, Industrial,
+  Materials, Utilities, Real Estate or Telecom.
+  Countries, indices, currencies, cryptocurrencies and central banks are no sectors.
 
 Exposure Types:
 - direct: Company explicitly discussed as the main subject
@@ -32,6 +34,8 @@ Sentiment - judge every entity on its own, not the tone of the article:
 The same news can help one company and hurt another. If A wins a lawsuit against
 B, A is positive and B is negative. The same goes for market share, lost orders
 and the two sides of a takeover.
+For a sector, judge the shares of its companies: rising oil prices are good for
+Energy, even if their cause is a war.
 
 DO NOT EXTRACT:
 - People and places

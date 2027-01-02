@@ -1,10 +1,277 @@
 # Changelog
 
-**Last updated:** 2027-01-01
+**Last updated:** 2027-01-02
 
 All notable changes to this project will be documented in this file.
 
 ## [1.0.6] - 2027-01-01
+
+### Changed (look of the dashboard)
+- The dashboard takes its look from the ANPS logo: black and gunmetal with its cyan, the wide typeface
+  Archivo (served locally), square edges and a slanted edge on the open page in the navigation.
+  The header shows the lettering of the logo, key figures form one band instead of a row of boxes,
+  and card titles do without icons
+- The prediction dialog shows its figures like the tabs and the probabilities as one bar. In the News Feed
+  only a clear mood and a strong impact are colored. Strongest Signals and News Mood have a bar per company
+- The exit strategy in the prediction dialog is a price scale from stop loss to take profit that shows the
+  entry and the current price, also for falling predictions. Costs, risks and position are plain lists
+- Statistics lists an entity as positive or negative only if its average says so; the other ones were at the
+  end of both lists. Companies without a logo have the same color everywhere, and no
+  digits in their initials in the indices
+- On phones, filters stand two in a row, and the tables of predictions, simulations, entities, holdings and
+  trades show each row in two lines instead of running off the screen
+- Event types have the same names in the news, the statistics and the backtest
+
+### Changed (documentation)
+- The docs now say how the two names relate: ANPS (AI News Prediction System) is the main
+  program with the algorithms, TradeMeUp its edition for stocks. `docs/STRUCTURE.md` lists
+  which folders belong to which
+
+### Changed (code structure)
+- The tabs Control, Dashboard, Databases, Portfolio, Predictions, Settings and Simulations and the
+  prediction dialog are packages now, with separate modules for layout, data and callbacks; the
+  data and callbacks of Statistics are split by topic.
+  Import from the new modules: names with a leading underscore are not re-exported
+- `src/simulations/transaction_costs.py` holds the cost model and `src/agents/entity_catalog.py`
+  the tickers, sectors and themes, both taken out of larger modules
+- Logic that existed twice has one place: recommended investment, commission, exit levels,
+  prediction interval, missing analyses, entity filters and the color of gains
+- `scripts/run_mvp_pipeline.py`, the trading simulation and the News Feed are split into smaller
+  functions. Colors of decisions and risk, the sentiment limit and the sessions per horizon are defined once
+
+### Fixed (calculations)
+- Portfolio: prices in pence were imported from CSV files as pounds. Record filled the trade form with nothing for
+  numbers from 1,000, and with slightly more shares than are held. Cheap coins got a purchase price of zero from a
+  pasted list. A split that was entered is no longer blamed on another one, and currencies without an exchange rate
+  are named instead of silently missing from the totals
+- The replay bought one whole share less than it had decided, or none
+- Simulated trades took prices in yen, pence or euros for dollars, in the costs, the traded volume and the limits for
+  cheap stocks. Stored simulations are right once they are calculated again
+- The backtest counted news of a weekend as up to four trades, and kept the running price of European and Asian
+  shares as a close. Load the prices again with `prices --refresh`
+- A company that always beats the estimate by the same amount no longer counts as a surprise
+- Ensembles of opposite predictions claimed the confidence of each of them. The comparison of two models could name
+  the worse one as winner. The confidence of a trained model left out small moves in the right direction
+- Prediction dialog: the exit strategy starts at the price it was calculated from, the range leaves out the time before
+  the entry, prices have the currency of the exchange, and unknown figures are a dash instead of zero
+- A new relation in the graph stays new when a second article confirms it
+- The money to invest pays the fees of the suggested purchases as well, and sales for money needed soon bring in
+  enough after their fees
+- A rise and a fall that are equally likely are no direction, in all tabs, the scoring and the API alike
+- The backtest loads enough history of the benchmark for its trend. Simulations compare the average result with the
+  expectation of the same trades. A capital of 0 is no longer 100,000 in the prediction dialog
+- A pasted number with a space as thousands separator is pointed out, as it can be read in two ways
+
+### Fixed (missing simulations, cache)
+- The worker makes up for simulations that failed, for example while no prices were available. It only
+  looked at the 50 newest predictions, so older ones of the same week stayed without a simulation
+- The dashboard tries Redis again after a minute if it was unreachable. It went on without a cache,
+  and therefore slower, until the next restart
+
+### Fixed (databases tab, log files)
+- Pages of news, predictions and simulations show every record once. Records of one batch have the same
+  time, and the order among them changed from page to page
+- If the database cannot be read, the tables say so instead of "No predictions found", and a failed
+  deletion is in the server log
+- `logs/pipeline_activity.log` and `logs/dashboard.log` no longer grow without limit: at 10 MB a file is
+  set aside as `.1`, which replaces the one before
+- "Clear Entire Database" says what it keeps: the portfolio, chart drawings and backtest results
+
+### Fixed (fact checks, monitoring, averages)
+- Facts are only checked in articles up to MAX_NEWS_AGE_DAYS old, like all other model calls. The worker
+  went on to ever older articles, and paid for results that nothing uses
+- The warning about a model getting worse needs 30 recent predictions and a change beyond chance; five were enough
+- The accuracy on the dashboard and the average return in the statistics leave out combined predictions, which
+  counted the same call twice
+- First and last article of a topic in the relationship graph no longer depend on the order of the database
+
+### Fixed (comparison of models)
+- The comparison of two models names a winner only if they differ over separate periods of the same horizon.
+  It counted every prediction on its own, although those of one day share the market, so that equal models
+  got a winner most of the time
+
+### Fixed (verdicts of the backtest)
+- The 95% range of the backtest allows for overlapping returns. Predictions over 5 or 20 sessions made on
+  neighbouring days share most of their prices, but counted as independent, so that pure luck often looked
+  like an edge. Over 20 sessions, a verdict now needs 80 days. Earlier verdicts and tuned parameters for 5
+  and 20 sessions should be checked again
+
+### Fixed (costs of simulated trades)
+- The commission counts twice, as a position is opened and closed. With the position of 250 USD that the
+  simulation assumes, costs were 0.4% too low. Stored simulations keep their costs until they are run again
+
+### Fixed (holdings without a price)
+- A holding whose price cannot be loaded counts with its cost when the limits are checked. It counted as
+  nothing, so all other holdings looked too large, and sales were suggested for them
+- The share of right predictions is green or red compared with chance, which is lower for undecided ones
+- Hong Kong closes at noon on 24 and 31 December
+
+### Fixed (hit rate of the signals)
+- The hit rate that stops suggestions counts only predictions of a rise or fall. Undecided ones are right in
+  about a third of the cases by chance, so many of them blocked purchases although the signals worked
+
+### Fixed (suggested sales)
+- The portfolio no longer suggests sales that are not worth their fee. What is slightly above the limit is
+  kept, and on bad news at least the smallest sensible order is sold. The replay of the past already did so
+- Bad news are no reason to sell while the predictions are no better than chance, as in the emergency mode
+
+### Fixed (waiting articles)
+- Predictions use the age of the article, the prices and the market regime at the time they are made. They
+  used those from when the article was scored, so an article that waited in a backlog counted as fresh
+
+### Fixed (quotes without a price, model failures)
+- An answer of Yahoo without a price no longer counts as a price of zero. It replaced the last good quote,
+  and recalculating a simulation at that moment emptied the stored trade
+- A model that does not exist, or an Ollama address that redirects, counts as a failure of the provider.
+  Articles stay open instead of getting a made-up analysis or credibility
+
+### Fixed (age of articles, relationships)
+- Articles of Atom feeds that only state when an entry was updated counted as published at the time of
+  the download. Old reports looked brand new and had their full effect on the predictions
+- Articles dated in the future count as published now, not as the newest ones until that day
+- If the prices of a company cannot be loaded, its known correlations stay for up to seven days
+
+### Fixed (export and model comparison)
+- One number that is not finite no longer prevents the export of the database; it is exported as empty
+- The model comparison and the performance reports start with the model in use. They took any five models
+  in no fixed order, so that the current one could be missing
+- A replacement that other tables do not allow says so
+
+### Fixed (numbers in imported trades)
+- 1.000 shares of a German CSV file or pasted list were stored as one share, and a price of 1.250 as 1.25.
+  The other numbers of the file now show what the separator means; if they do not, the import names the
+  line instead of guessing, and the preview of a pasted list asks to check the position
+
+### Fixed (gaps in the price data)
+- A day without a closing price no longer turns the return of a prediction into "not a number", which was
+  stored as a wrong prediction. The last known close is used; a return that stays unknown is not stored
+- One simulation that the database refuses no longer fails the whole batch
+- A single day without prices no longer replaces the volatility-based stop loss with the simpler one
+
+### Fixed (market regime)
+- A failed download no longer counts as a calm market. The placeholder stored in that case replaced the
+  measured regime in impact scores, prediction features, simulations and the dashboard. They now use the
+  last measured one, for up to seven days. Without the VIX, no regime is made up either
+
+### Fixed (unknown values)
+- Index cards in Statistics say "No data" if the prices cannot be loaded. They showed +0.00%, and an
+  unchanged index as a loss
+- The prediction dialog shows neutral sentiment in gray, like the News Feed, not in red
+- `GET /entities` sorts by id, so that `limit` always returns the same entities
+
+### Fixed (simulation settings)
+- `risk_weights` and the slippage for stressed markets in `config/simulation_params.json` take effect.
+  The code used its own values. With the shipped settings all results stay the same
+- The file says which of its limits and presets are not implemented yet
+
+### Security (start script)
+- `scripts/runtime/start_pipeline_optimized.sh` no longer prints `DATABASE_URL`, which contains the password
+
+### Fixed (scripts)
+- "Full Pipeline" and "Continuous Mode" in `scripts/runtime/run_pipeline.sh` and `.bat` run all agents.
+  They stopped after the entity mapping, so they never made a prediction
+- "Regime Detection Agent" in the same menu starts again; it failed for lack of a database session
+- `scripts/backfills/run_backfill_all.py` ends with an error if a phase fails. It reported success. It now
+  runs the phases of `scripts/backfill_all_agents.py` and also updates the market regime
+- Two check scripts named commands and files that do not exist
+
+### Fixed (risk colors)
+- Top Performers on the dashboard colors the risk like all other tabs: yellow above 0.4, red above 0.7.
+  It used 0.3 and 0.6. A missing risk score is gray, not red there or green in the Simulations tab
+
+### Added (research)
+- `scripts/evaluate_price_signals.py` checks on ten years of prices whether stocks that are
+  cheap compared with their own past do better later, and lists them with `--cheap 20`.
+  So far they do not, so the predictions are unchanged
+- `--fundamentals` adds value, profitability and profit growth from the reports at SEC EDGAR,
+  each counted from the day after its filing. They do not prove useful either
+- `--universe 2500` repeats the test with the stocks that were traded most at each time, not
+  with today's large companies. Prices are kept in `logs/prices/` for three days
+
+### Added (key figures)
+- News Feed, Predictions and Simulations start with a row of key figures. Those of Predictions and
+  Simulations follow the filters and count everything that matches, not only the 200 rows of the table:
+  share of right calls, average result of following them, confidence and risk. A sell earns what the price
+  lost, and results of fewer than 30 calls are gray
+- News Feed: articles of the day compared with the day before, waiting and failed ones, mood, strong
+  impact and the most frequent event. Each article shows the logos of its companies
+- Portfolio: largest position and how spread out the holdings are, best and weakest of the last session
+  and by gain
+- Dashboard: two more cards, "Simulated Trades" with the results by horizon and "Connections" with the
+  findings of the Graph tab
+- Graph: number of companies, average mood, and the best and worst mood, while nothing is selected
+- Live Charts: the header names the volume compared with the average, and the latest prediction
+- Statistics: share of the predictions with a gain beside the average return
+- Predictions: "Track record" shows for the predictions that ended in the last 90 days whether a higher
+  confidence was right more often, which companies are predicted best and worst, and what buying
+  everything would have earned
+- News Feed and Simulations: underlined numbers of the key figures filter the list below
+- News Feed: filter by company; the search waits until you stop typing, and the list says when it shows only the
+  newest 100 articles
+- Portfolio: "News about your holdings" lists the articles of the last 7 days, with the company and its mood
+- Live Charts: a button in the header of each chart opens the latest news and predictions of the company
+- Agent Control: the phases of the backfill show how many articles wait for them
+- Simulations: limits, costs, tax and stop loss of the portfolio simulation are folded away, so the
+  results are further up. Impact Scoring in the backfill no longer counts articles without a company
+- System Health: how many articles of the last 24 hours got through each step
+
+### Fixed (system health)
+- "Agent Pipeline Status" showed every agent as operational, whatever happened. It now shows the time of the
+  latest stored result, and says so for agents that store none
+
+### Added (dashboard)
+- Four cards sum up the other tabs, each with a link to its tab: value, gains and largest moves of
+  your portfolio; the strongest signals of the predictions; mood, companies and topics of the news;
+  and the latest result of each pipeline step with the errors and warnings of the last 24 hours
+- Companies in these cards open their latest prediction or their live chart, and the counters at the top
+  open their tab. The signals show how often past predictions were right, and the latest error is named
+- Cards that seldom change are refreshed every 30 seconds instead of every five: about 40% fewer requests
+- The portfolio card also shows the three latest articles about your holdings
+- The sidebar and all other tabs can be reached with the Tab key and opened with Enter or Space, and the focused button has a visible frame
+- Pipeline Health names the steps that articles are waiting for
+- "Hide cards" leaves out cards you do not need, and their neighbours take the place. The choice stays in this browser. Hidden cards are not loaded, so the figures of a hidden portfolio card never leave the server
+- Recent News shows the sentiment and the companies of each article, and the weekday if it is not from today
+- "Coming Up" lists how many predictions end on the next days, and the next holidays and short days of
+  the exchanges. The agent activity moved next to the server logs
+- Long company names no longer cover the numbers of Top Performers, and the accuracy chart fills its card
+- A failed query says "Could not be loaded" and is logged. The dashboard said that the database may be empty,
+  or that there are no finished predictions
+- Top Performers shows a longer period, and says so, when the chosen one has no results
+
+### Added (emergency mode)
+- The dashboard warns when clearly negative news on wars and crises pile up compared with usual days,
+  or the markets fall sharply. The levels are Calm, Tense, Alert and Emergency; Emergency takes both.
+  It uses analyses that exist already, so it costs no tokens
+- Portfolio: "Emergency mode" (Automatic, On, Off) lists what to sell in a crisis, each with a reason:
+  positions above your limit, bad news about the company, or money you need within a year. Purchases
+  are paused meanwhile. It never suggests to sell everything: after 38 shocks since 1990 the S&P 500
+  was higher 20 sessions later in 74% of the cases (`scripts/evaluate_crisis_rule.py`)
+- "Why this level" shows each measured figure next to its limits, how news and markets add up and what
+  is missing for an emergency. "Articles behind it" lists the counted articles, up to 50, with time,
+  sentiment and the words that made them count; "Negative, but not counted" lists the others and why
+- Streaming wars, labor strikes or "pre-pandemic" no longer count as a danger for the markets. Attacks
+  described without the word war, closed sea routes, failing banks and market crashes now do
+- "Why" at each sale and each suggestion of the Portfolio tab shows the rule, its figures, the news
+  signal and the articles behind the predictions. On phones it has a line of its own below the figures
+
+### Added (portfolio simulation)
+- Simulations: "Portfolio Simulation" replays the past with your holdings and cash, or with an
+  amount of money only. It follows the suggestions of the Portfolio tab, using the predictions
+  stored at the time and real opening prices, and compares the result with not trading at all
+  and with the MSCI World
+- It can also start with what you held back then according to your trades, lists the gain by
+  security, and tells skill from luck: the same signals dealt to random securities, up to 40 times
+- "Other settings" shows what deciding less often, only buying, a stop loss or a smaller limit
+  would have changed. The simulated trades can be saved as CSV
+- Portfolio Settings: "Use my portfolio" calculates the amounts of the single simulations with
+  the current value of your holdings and cash instead of an entered capital
+- Trading Simulations: the costs belong to the amount under "Invest", no longer to an assumed
+  position of 250 USD, for which the least commission made every trade look expensive
+- The card shows how many prices are loaded, and keeps them for an hour, so that other settings
+  are tried without waiting
+- Settings: total amount, additional cash, monthly payments, currency, period, how often to decide, only buying,
+  limits per stock and sector, risk per stock, fee, spread, tax on gains, stop loss, take profit
+  and whole shares. The results stay in the browser and are not stored
 
 ### Added (portfolio)
 - New tab "Portfolio" for the securities you own. Enter purchases and sales with
@@ -16,6 +283,18 @@ All notable changes to this project will be documented in this file.
 - Suggestions from the predictions of the last 14 days: what to buy more of, reduce
   or add, with amounts for the money to invest. Limits per stock and sector apply,
   and the achieved hit rate is shown next to them
+- Suggestions name the number of shares, the price and what the amount usually moves in a
+  month. Stocks with wild prices get smaller amounts (risk per stock), orders are large
+  enough for their fees, and can be limited to whole shares. Without an entered amount,
+  the recorded cash is invested
+- The details of a prediction say what it means for your portfolio: what you hold, and
+  for how much to buy or sell, or why not. The exported image leaves this out. The
+  investment of the simulation there is now labeled as simulated
+- "Record" opens the trade form with the numbers of a suggestion, securities to watch say
+  why no amount is suggested, and the limits count all cash, not only the money to invest
+- The suggestions say how many securities got new predictions in the last 7 days, and warn
+  when it is too few to ever judge the signals, e.g. because the worker is not running
+- Predictions: "My securities" shows only the predictions for what you hold
 - Dividends and stock splits. A split that seems to be missing is pointed out
 - Import and export of trades as CSV, with English or German headers, numbers and
   dates. Trades that are already stored are skipped
@@ -34,10 +313,49 @@ All notable changes to this project will be documented in this file.
   tracked by Git; rebuild the Docker image after adding one). Nothing is loaded from
   the internet to show them
 - The value over time can be limited to one month, three months or a year
-- On small screens the tables leave out less important columns
+- On small screens the tables leave out less important columns, headlines are shown in
+  full, and the row of tabs scrolls to the active one
+- Predictions: the column "24h" is gone, it never showed a value
+- Settings: where the values come from `.env` (Docker), "Save" shows the lines to put there. It said
+  "Settings saved!" but changed nothing. The tab shows saved values again when it is opened, and a model
+  that is not in the list stays selected
+- Graph: the legend explains the color of topics and the red arrows
+- Phones: the top bar takes one row less. Tablets: it fits the screen; the page was wider than it
+- The pipeline state in the top bar follows in every tab, and shows "Starting" and "Stopping". It only
+  changed while Agent Control was open
+- An empty database: the tabs say how to fill it instead of blaming the filters or naming agents to run
+- `scripts/dev/test_with_database.sh` runs the tests with a temporary PostgreSQL, so that none is skipped
+- "Fetch RSS", "Start Auto" and "Stop Auto" say what happens, also when it fails; "Fetch RSS" reports
+  the number of new articles
+- Agent Control: "Run Selected Agent" works. Status, log and the list of runs show what really happens;
+  the log stayed empty and the status stayed on "RUNNING". A second run is refused while one is running.
+  The log follows the newest line. Runs no longer open a terminal window on Linux and macOS, their output is in the tab. The switch
+  "Use OpenAI", which did nothing, is gone; the provider is chosen in the settings
+- Calculating or deleting a simulation reports the result and loads the table again; failures were silent
+- Deleting a simulation, all server logs or the import history asks first. One click next to
+  "Refresh" used to be enough
+- Labels of filters and forms belong to their field: a click on them selects it, and screen readers name it
+- Server logs can show errors and warnings together, and similar messages in a row appear once with
+  their number, with technical details folded. Articles without a company and a run without new articles are no longer warnings
+- Server logs are readable on phones, where the message had no room
+- Buttons are large enough to hit on phones, and placeholders and "No Impact" have more contrast
+- Statistics: the predictions of a stock say whether they were right. They said "Unknown"
+  and "No reasoning available" for every prediction
+- The search in the news feed and the entity table takes % and _ literally
+- Prediction details start with the prediction itself and fit on phones. A "hold" recommends no
+  investment, a price that has not moved is not "wrong", missing prices are no longer $0.0000,
+  and the limits that a simulation violates are named
+- Statistics: an entity in several lists could not be opened from each of them
+- Agents have the same number in Testing, Agent control and System health
+- Predictions and simulations no longer show parts of the SQL error when loading fails
 - Holdings can be sorted by value, gain, last session or name
 - The holdings table shows the change since the last close and the share as a bar, and
   numbers are aligned to the right
+- Holdings listed outside the US find their news by company name, e.g. SAP for SAP.DE
+- Lists of positions copied from a broker can be pasted, as quantity and purchase price
+  or as gain in percent and current value, and are checked before they are saved
+- Trades, amounts, brokers and cash stay in the local database; only symbols, ISINs and
+  currency pairs are sent to Yahoo for prices. CSV files are ignored by Git
 - The value over time is compared with the same money in an MSCI World fund, and gains
   and dividends are listed by year
 - Trades far from the market price of their day are pointed out. No amounts for
@@ -46,6 +364,75 @@ All notable changes to this project will be documented in this file.
   were worth following
 - New migrations `portfolio`, `portfolio_events` and `portfolio_cash`
 - Live quotes carry currency, sector and type, and several are loaded in parallel
+
+### Added (relationship graph)
+- New tab "Graph": companies, sectors, topics and articles as a 3D network. Connections
+  come from shared articles, relations stated by the news, price correlation and sectors.
+  Old news fade, a ring shows the predicted direction, and a timeline replays the period
+- Filters for period, event, sector, kind and strength of a connection, and for the
+  surroundings of one company. A click shows news, connections and the evidence
+- Findings: companies without news that are closely connected with affected ones, prices
+  moving against the news, pairs that no longer move together, new connections, and the
+  companies that connect the most others
+- The closest chain of connections between two companies, a flat 2D view, and filters that
+  are kept for the next visit
+- The graph refreshes every two minutes while it is open, without moving the nodes, and can
+  be saved as an image. Charts and prediction details have a button that opens it
+- `scripts/backfill_relations.py` finds relations and topics in older articles. It only
+  counts them by default; `--preview 3` shows examples and `--apply` stores the result
+- "What if" estimates whom good or bad news for a company would reach
+- The content analysis also extracts relations between companies, with direction, effect
+  and evidence, and the topics of an article, in the same model call. Applies to newly
+  analyzed articles
+- Correlations are calculated for the 100 most mentioned companies instead of 20, and
+  also for the last 20 sessions
+- New migration `news_relations`; both new tables are part of the database export
+- The graph is only drawn while something moves or the pointer is over it, so an open tab
+  no longer keeps the processor and graphics card busy. Connections are only curved where two
+  nodes share several, and links of the same color are drawn together, which makes the
+  graph several times faster with all layers on. A refresh redraws only the names that changed
+- The rankings on the Statistics tab load more entities when scrolled to their end, which did
+  nothing before. They start with 20 instead of 50 rows built from fewer components, so the
+  tab opens faster
+- The details of a prediction open at once with the saved figures. Live prices replace them
+  a moment later instead of keeping the dialog empty for about two seconds
+
+### Added (top bar)
+- The top bar shows date, weekday and time, and the local time and status of the
+  exchanges in New York, London, Frankfurt and Tokyo
+- A click lists eight exchanges with their hours, whether they are open, closed, in
+  pre-market, after-hours or lunch break, and when they open or close next. Public
+  holidays and shortened days are considered. Lunar holidays in Hong Kong and
+  Shanghai are noticed 45 minutes after the opening, when their index does not move
+- The list also shows the leading index of each exchange with its change, how much of
+  the session is over, the next opening or closing, and upcoming holidays. Closed
+  exchanges cause no requests for quotes. A click on an index opens its live chart
+- "Live" turns into "Offline" when the dashboard server stops answering
+
+### Fixed (times)
+- News, predictions, simulations and logs show the time of the system. They showed UTC,
+  one or two hours behind in Germany. The date filters of predictions and simulations
+  follow the local day, and the containers use the time zone of the host
+- Accuracy per day, news volume, the date range of the statistics, and the ranges for
+  exporting and deleting data follow the local day as well
+
+### Changed (speed of the dashboard)
+- Opening a tab asks the server only for the data of that tab. Before, a dozen
+  callbacks of the other tabs ran first, and the opened tab waited for them
+- The tables of Statistics and Databases are removed while their tab is hidden, as
+  those of the other tabs already were. They slowed down every later tab change
+- Portfolio and index trends appear at once with quotes of up to 10 minutes ago and
+  daily prices of up to an hour ago, which are renewed in the background. Before, they
+  waited for Yahoo every minute
+- Index trends load their prices in parallel
+- The page loads with 12 requests for data instead of 34. Charts, filters and dialogs of
+  hidden tabs start when they are needed, and links such as `#charts` open without
+  asking the server
+- The browser keeps scripts and styles until they change
+- Server logs are sent only when there are new entries, and the 500 lines of the
+  fullscreen view only while it is open
+- Opening the dashboard loads the prices of the portfolio in the background, at most
+  every ten minutes, so that its tab does not wait for Yahoo after a restart
 
 ### Changed (token use)
 - Content analysis and entity extraction share one model call per article. Entity
@@ -95,12 +482,51 @@ All notable changes to this project will be documented in this file.
 - New predictions are calibrated before they are simulated. Calibration weighs
   the achieved accuracy by the number of scored predictions
 
+### Changed (how predictions are made and scored)
+- The impact of an article now says how much it matters to the company: the article's
+  weight times how directly it concerns the company. Before, a company named in passing
+  scored like the one the article was about
+- The age of an article no longer lowers its impact. It weakens the predicted move
+  instead, and articles older than 48 hours get no new prediction
+  (`MAX_PREDICTION_NEWS_AGE_HOURS`). A backlog in the pipeline used to push every
+  score below the threshold for predictions
+- The confidence of a prediction is the chance that its direction turns out right.
+  Clear signals now reach the 0.55 a simulation needs; before, almost none did
+- "Flat" follows the volatility of the stock and the horizon instead of a fixed 1%.
+  Predictions made before keep the 1% they were made with
+- Simulations trade 5 and 20 day predictions only on earnings and guidance; other news
+  moves a price for a session or two (`config/simulation_params.json`)
+- The sector of a company comes from its quote. It was missing for nearly all of them,
+  so every company scored with the same sector sensitivity
+- The performance monitor reports the Brier score, and the Sharpe ratio is annualised
+  per horizon. Models trained earlier have to be trained again: the age of the article
+  is a new feature
+- The sources behind these changes are in `docs/research/news-prediction-best-practice-2026.md`
+
+### Fixed (calculations)
+- The market trend was always "sideways": too few days were loaded for the 200-day average
+- A prediction counted as wrong while its horizon ran and as correct at the end, for the
+  same move; the prediction popup could also take its entry price from the next session
+- The recommended investment deducted the risk twice
+- The average return counted a correct short call as a loss
+- A failed price download replaced a stored simulation with an empty "hold"
+- The sentiment bar of a company showed counts as percentages, and totals in the company
+  and stock dialogs were the size of the list, not of the data
+- Small negative amounts lost their sign, and a value of exactly zero showed as "N/A"
+- A ticker suggestion that failed once blocked the company for the rest of the run
+- Exporting a time span wrote all stored prices, and deleting the last row of a page
+  showed an empty table
+
 ### Changed (model training)
 - 1, 5 and 20 days get a model each. Older model files are no longer used
 - New features: volatility and the momentum over 5 and 20 sessions
 - The evaluation excludes samples that overlap the test period, and a model has to
   beat the most frequent direction by more than chance. The saved model is then
   trained on all samples
+
+### Fixed (server logs)
+- Requests of the dashboard to its own server are no longer stored as log entries.
+  They buried the messages of the agents and filled the database
 
 ### Changed (dashboard and statistics charts)
 - The accuracy chart shows the accuracy over the last 7 days and sizes each day by
@@ -110,6 +536,10 @@ All notable changes to this project will be documented in this file.
 - News volume includes days without articles and a 7-day average, and uses hours for
   periods up to 48 hours
 - Event types are ranked with readable names, and all bars carry their value
+- The lists of positive and negative entities weigh the average by the number of
+  articles, so a single strong article no longer leads them
+- A failed query says so and is logged, instead of asking to run the pipeline or
+  showing parts of the SQL error
 
 ### Changed (live charts)
 - The toolbar sets timeframe, chart type and indicators of the active chart with one
@@ -138,6 +568,16 @@ All notable changes to this project will be documented in this file.
   Before, they stood still for up to 5 minutes
 - A message appears above the charts when the price crosses one of your levels while
   the tab is open
+- "New" finds every security on Yahoo Finance by name or ticker, not only companies
+  from the articles. Typing, Enter and Enter again adds a chart
+- With more charts than fit, the tab bar scrolls to the active one, follows the mouse
+  wheel and fades where more tabs are hidden
+- The change of prices below one dollar has four digits instead of "+0.00"
+- The last candle follows the quotes between two updates, and the price line no longer
+  leaves the visible range
+- Compared lines carry their symbol at the end
+- Enter adds a level in the levels dialog; high and low above a chart follow the quotes
+- A closed chart can be brought back with its settings, by "Undo" or the key U
 - Chart tabs can be dragged to another place; the first ones are shown in split views
 - Split views only redraw the chart that changed. Selecting a chart redrew all of them
 - Levels show their distance from the price, and "Latest" returns to the newest bar
@@ -160,6 +600,20 @@ All notable changes to this project will be documented in this file.
 - The refresh button also loads the quote again. Panning a chart and changing its
   settings no longer send requests for the list of levels
 - Markers of predictions at the edge of the price range were cut off
+- A level that could not be saved disappeared or snapped back without a word; now a
+  message says so
+- Charts showed every price in dollars. They now use the currency of the exchange, and
+  indices are shown as points
+- An unknown symbol was listed with a price of zero; the chart now says that no prices
+  were found
+- Scrolling back ended after 5 years; it now reaches the first trading day in 2Y and 5Y,
+  and the averages of 5Y start with its first bar. Older bars arrive in portions
+- A chart could be moved so far that no bar was left in view
+- Of two quick clicks or keys, such as changing the chart and then its timeframe, one
+  could be lost or hit the wrong chart
+- Moving and zooming with keys and buttons draws a chart fewer times, which shows most
+  with several indicators
+- In small charts with several indicators, the values above the plot covered its candles
 - Lines below one dollar kept only two decimals when they were dragged
 - Intraday charts refresh by themselves; 1-minute bars are at most 50 seconds old
 - Changing the timeframe loads the levels saved for it
@@ -204,12 +658,42 @@ All notable changes to this project will be documented in this file.
   Reckitt to Rocket Companies
 - An ensemble needs at least two predictions. One made of a single prediction was a copy
   and counted twice in the simulation and the statistics
+- Industries such as airlines, banks or chips are assigned to their sector. Countries,
+  indices and cryptocurrencies no longer count as a sector; all of them used to end up in "OTHER"
+- A page left open over an update of the dashboard says so and offers to reload. Until
+  now its buttons, such as "Start Auto", silently did nothing
+- The quality check counts an article as valid if it is analysed. It used to report every
+  short feed item as low quality. Missing embeddings are no longer logged as an error
+- Foreign tickers with digits, such as HEN3.DE or 1211.HK, are no longer rejected
+- The trading simulation loads the prices of all entities in parallel
+- Sector funds follow the sentiment for their sector instead of that of the article. Rising
+  oil prices caused by a war led to a falling prediction for energy shares
+- No prediction is made from an article that is neutral for the entity and no surprise; it
+  could only say "no change"
+- A company without prices, such as one that was taken over, no longer logs an error at every
+  start of the pipeline
+- The pipeline counts exactly the articles that still get a prediction as pending; old ones
+  counted for a week and could hide a real backlog
+- Too few finished predictions for a calibration are no warning; the log tells how many there are
+- Aramco, CATL, BT, Deutsche Post and other companies known by another name than their listing are found
+- Deutsche Bank, S&P Global and "China's BYD" in a headline are no news on American banks,
+  the S&P 500 and the Chinese market
+- The Simulations tab has a Backtest page: fetch and analyse past news for any period, test the algorithms, compare
+  parameter values and run the final check, all in the background with progress, a stop button and earlier results.
+- `scripts/backtest.py` and `./run.sh backtest` replay past news with the live algorithms in a
+  database of their own, tune weights and thresholds and check the result on a holdout
 - The log names the reason when a feed fails, for example the HTTP status
 
 ### Fixed (wrong companies)
 - A ticker that merely repeats the name of a company has to belong to it. News on the
   carmaker BYD was mapped to Boyd Gaming, and the IMF, the DOJ and the Ram brand to
   unrelated listings
+- Foreign tickers with more than six characters or a share class before the exchange
+  are accepted: RELIANCE.NS, YESBANK.NS, NOVO-B.CO. Their companies were dropped without
+  a lookup, and the longest could not be entered in the charts or the portfolio
+- Berkshire Hathaway is found as BRK and BRK-B, too, and stays one company (BRK.B)
+- Statistics, graph and API no longer list the remainder of unsorted articles. It led the
+  top entities as "Rail Sector", a name it got from the first article in it
 
 ### Fixed (theme funds)
 - An article is only mapped to the fund of a theme that its headline names. Before, one
@@ -238,6 +722,7 @@ All notable changes to this project will be documented in this file.
 - New migration `news_fingerprints`, which also recalculates the stored hashes
 
 ### Changed (run.sh)
+- `./run.sh start` and `restart` tell whether the pipeline runs and how to start it
 - `./run.sh backup` saves the database to `backups/` and reads the file back to check it
 - `start` and `restart` update the images first, so new code and migrations are
   always applied. Without a network they continue with the existing images
@@ -354,6 +839,29 @@ All notable changes to this project will be documented in this file.
 - The sentiment filter only searched the newest 500 articles
 
 ### Security
+- RSS requests connect only to validated public addresses. The dashboard and
+  interactive API documentation verify the integrity of their CDN assets.
+- REST API sessions use read-only transactions and browser CORS is opt-in.
+  Compose restricts Redis commands and keeps application code owned by root.
+- New Compose installations separate migrations from REST API startup and give the
+  REST API a dedicated PostgreSQL login with a table allowlist.
+- The pipeline worker uses a dedicated PostgreSQL login on new installations.
+  Compose separates the dashboard, API and worker networks, and waits for the
+  API's database readiness check before starting dependent services.
+- New Compose installations also give the dashboard a dedicated login. It can
+  manage live application rows and owns the separate backtest database.
+- REST API statements time out after at most 15 seconds. NewsAPI and SEC EDGAR
+  responses have size limits, and SEC EDGAR cache writes are atomic.
+- Application containers use a read-only root filesystem. Pipeline and backtest
+  logs use private file permissions and bounded reads.
+- New Compose installations get a dedicated Redis password. Backup files are
+  published only after verification, and restores check for core application
+  tables before switching databases. Restores reject a target changed since
+  confirmation and disable connections to the retained previous database.
+- Portfolio CSV exports escape formula-like text and restore it on import.
+  Pasted names stay local, and oversized CSV imports are rejected.
+- Research price caches use CSV instead of Pickle. The JUnit reader rejects
+  document type declarations and oversized reports.
 - All dependencies moved to the latest release of their current major version
 - Removed `aiohttp`, `celery` and `python-multipart`. Nothing imported them
 - The Docker image installs `requirements-docker.lock`, which pins every

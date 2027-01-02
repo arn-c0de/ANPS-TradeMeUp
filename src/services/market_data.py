@@ -3,10 +3,13 @@ Live Market Data Provider
 Fetches real-time stock market data from various sources
 """
 import logging
+import math
 import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta
 
 import pandas as pd
@@ -17,6 +20,9 @@ from src.utils.warning_filters import silence_third_party_warnings
 silence_third_party_warnings()
 
 logger = logging.getLogger(__name__)
+
+# Yahoo quotes some exchanges in hundredths of the currency
+MINOR_UNITS = {"GBp": "GBP", "GBX": "GBP", "ZAc": "ZAR", "ILA": "ILS"}
 
 # Historical bars change at most once per trading day, but an unbounded cache
 # would pin a stale snapshot for the whole process lifetime.
@@ -31,14 +37,21 @@ FAILED_FETCH_TTL = 60  # seconds
 # Downloads in flight while warming up. The rate limit still spaces the requests.
 WARM_UP_WORKERS = 8
 
+# Inside serve_stale(), data up to this age is returned at once and renewed meanwhile
+STALE_QUOTE_LIMIT = 600  # seconds
+STALE_HISTORY_LIMIT = 3600  # seconds; only for daily bars
+
 EARNINGS_CACHE_TTL = 3600  # seconds
 EARNINGS_REPORTS = 12  # enough past reports to tell how large a usual surprise is
+
+SEARCH_CACHE_MAX_ENTRIES = 500
 
 MAX_SYMBOL_LENGTH = 12  # funds such as 0P0000XYZ1.F have the longest ones
 
 # Periods yfinance accepts, with the number of days each one covers
-_PERIODS_BY_DAYS = ((7, '7d'), (30, '1mo'), (90, '3mo'), (180, '6mo'), (365, '1y'), (730, '2y'))
-_LONGEST_PERIOD = '5y'
+_PERIODS_BY_DAYS = ((7, '7d'), (30, '1mo'), (90, '3mo'), (180, '6mo'), (365, '1y'), (730, '2y'),
+                    (1826, '5y'), (3652, '10y'))
+_LONGEST_PERIOD = 'max'
 
 
 def period_covering(days: int) -> str:
@@ -57,11 +70,29 @@ def yahoo_symbol(symbol: str) -> str:
     return f"{symbol[:-2]}-{symbol[-1]}" if symbol.endswith((".A", ".B")) else symbol
 
 
+_stale_allowed: ContextVar[bool] = ContextVar("stale_market_data_allowed", default=False)
+
+
+@contextmanager
+def serve_stale(allowed: bool = True) -> Iterator[None]:
+    """Within this block, slightly outdated data is returned instead of waiting for Yahoo.
+
+    For displays that refresh themselves: they appear at once, and the next refresh
+    shows the data downloaded in the background. Decisions need current prices.
+    """
+    token = _stale_allowed.set(allowed)
+    try:
+        yield
+    finally:
+        _stale_allowed.reset(token)
+
+
 class MarketDataProvider:
     """Provides real-time and historical market data"""
 
     def __init__(self):
         self.cache = {}
+        self._search_cache: dict[str, list[dict]] = {}
         self.cache_timeout = 60  # seconds a live quote counts as fresh
         self.cache_max_age = 3600  # 1 hour max for fallback when a fetch fails
 
@@ -80,10 +111,12 @@ class MarketDataProvider:
         self._fetch_locks: dict[tuple, threading.Lock] = {}
         self._failed_at: dict[tuple, float] = {}
 
-        self._earnings_cache: dict[str, tuple[float, pd.DataFrame | None]] = {}
+        # Downloads for serve_stale(), one at a time per quote or history
+        self._renewing: set[tuple] = set()
+        self._renewing_lock = threading.Lock()
+        self._renewals = ThreadPoolExecutor(WARM_UP_WORKERS, "market-data-renewal")
 
-        # Suppress yfinance logging
-        logging.getLogger('yfinance').setLevel(logging.CRITICAL)
+        self._earnings_cache: dict[str, tuple[float, pd.DataFrame | None]] = {}
 
         # Common stock symbols for quick search
         self.common_symbols = {
@@ -138,10 +171,13 @@ class MarketDataProvider:
         instead of waiting for every download in turn. Without ``quotes`` only
         the daily bars are loaded.
         """
+        stale = _stale_allowed.get()  # not inherited by the threads
+
         def load(symbol: str) -> None:
             try:
-                if not quotes or self.get_live_price(symbol):
-                    self.get_historical_data(symbol, period=period, interval="1d")
+                with serve_stale(stale):
+                    if not quotes or self.get_live_price(symbol):
+                        self.get_historical_data(symbol, period=period, interval="1d")
             except Exception as exc:
                 logger.debug("Warm-up failed for %s (%s)", symbol, type(exc).__name__)
 
@@ -177,6 +213,24 @@ class MarketDataProvider:
     def _fetch_lock(self, key: tuple) -> threading.Lock:
         """The lock that serialises downloads of one quote or history."""
         return self._fetch_locks.setdefault(key, threading.Lock())
+
+    def _renew(self, key: tuple, download: Callable, *args) -> None:
+        """Run a download in the background, unless it is already on its way."""
+        with self._renewing_lock:
+            if key in self._renewing:
+                return
+            self._renewing.add(key)
+
+        def run() -> None:
+            try:
+                download(*args)
+            except Exception as exc:
+                logger.debug("Renewal failed for %s (%s)", key[0], type(exc).__name__)
+            finally:
+                with self._renewing_lock:
+                    self._renewing.discard(key)
+
+        self._renewals.submit(run)
 
     def _failed_recently(self, key: tuple) -> bool:
         """Whether the last download for ``key`` returned nothing a moment ago."""
@@ -215,11 +269,12 @@ class MarketDataProvider:
 
     @staticmethod
     def _coerce_price(value) -> float:
-        """yfinance returns None for fields it has no value for; treat those as 0."""
+        """yfinance returns None or NaN for fields it has no value for; treat those as 0."""
         try:
-            return float(value) if value is not None else 0.0
+            number = float(value) if value is not None else 0.0
         except (TypeError, ValueError):
             return 0.0
+        return number if math.isfinite(number) else 0.0
 
     def get_live_price(self, symbol: str) -> dict | None:
         """
@@ -242,6 +297,11 @@ class MarketDataProvider:
             return cached
 
         key = (symbol, 'quote')
+        if _stale_allowed.get():
+            stale = self._get_cached_data(symbol, max_age=STALE_QUOTE_LIMIT)
+            if stale:
+                self._renew(key, self.get_live_price, symbol)
+                return stale
         with self._fetch_lock(key):
             # Another thread may have finished the same download meanwhile
             cached = self._get_cached_data(symbol, max_age=self.cache_timeout)
@@ -271,15 +331,19 @@ class MarketDataProvider:
             if not info or not isinstance(info, dict):
                 return None
 
+            # Yahoo answers unknown symbols, and known ones during a disturbance,
+            # without a price. Kept as a price of zero, such an answer replaced
+            # the last good quote and emptied stored simulations.
+            price = self._coerce_price(info.get('currentPrice')) or self._coerce_price(info.get('regularMarketPrice'))
+            if price <= 0:
+                return None
+
             # A present-but-None field defeats dict.get()'s default, so every
             # numeric field goes through _coerce_price. Callers compare these
             # against thresholds and would raise on None.
             return {
                 'symbol': symbol,
-                'price': self._coerce_price(
-                    info.get('currentPrice') if info.get('currentPrice') is not None
-                    else info.get('regularMarketPrice')
-                ),
+                'price': price,
                 'change': self._coerce_price(info.get('regularMarketChange')),
                 'change_percent': self._coerce_price(info.get('regularMarketChangePercent')),
                 'volume': self._coerce_price(info.get('volume')),
@@ -293,6 +357,7 @@ class MarketDataProvider:
                 'currency': info.get('currency'),  # GBp and the like are hundredths
                 'sector': info.get('sector'),
                 'asset_type': info.get('quoteType'),
+                'market_time': info.get('regularMarketTime'),  # of the last trade, in epoch seconds
                 'timestamp': datetime.now()
             }
         except Exception as e:
@@ -305,15 +370,18 @@ class MarketDataProvider:
                 logger.debug(f"Error fetching price for {symbol}: {e}")
             return None
 
-    def _get_cached_history(self, key: tuple[str, str, str]) -> pd.DataFrame | None:
-        """Return a private copy of a cached history frame, or None if expired."""
+    def _get_cached_history(self, key: tuple[str, str, str], max_age: float | None = None) -> pd.DataFrame | None:
+        """Return a private copy of a cached history frame, or None if expired.
+
+        An expired frame stays for serve_stale() until a new one replaces it.
+        """
         entry = self._historical_cache.get(key)
         if not entry:
             return None
         fetched_at, df = entry
-        max_age = MINUTE_BARS_CACHE_TTL if key[2] == "1m" else HISTORICAL_CACHE_TTL
+        if max_age is None:
+            max_age = MINUTE_BARS_CACHE_TTL if key[2] == "1m" else HISTORICAL_CACHE_TTL
         if time.time() - fetched_at >= max_age:
-            self._historical_cache.pop(key, None)
             return None
         # Hand out a copy: callers localize the index or add columns in place,
         # and mutating the cached frame would corrupt every later reader.
@@ -369,6 +437,11 @@ class MarketDataProvider:
         cached = self._get_cached_history(key)
         if cached is not None:
             return cached
+        if interval == "1d" and _stale_allowed.get():
+            stale = self._get_cached_history(key, max_age=STALE_HISTORY_LIMIT)
+            if stale is not None:
+                self._renew(key, self._get_history, symbol, period, interval)
+                return stale
 
         with self._fetch_lock(key):
             # Another thread may have finished the same download meanwhile
@@ -422,6 +495,28 @@ class MarketDataProvider:
             DataFrame with intraday data
         """
         return self._get_history(symbol, f"{days}d", "1m")
+
+    def find_symbols(self, query: str) -> list[dict]:
+        """Securities that Yahoo finds for a name or ticker: ``symbol``, ``name`` and ``exchange``."""
+        key = query.strip().lower()
+        if len(key) < 2:
+            return []
+        if key in self._search_cache:
+            return self._search_cache[key]
+        try:
+            found = yf.Search(key, max_results=8, news_count=0).quotes
+        except Exception as exc:
+            logger.warning("Symbol search not available (%s)", type(exc).__name__)
+            return []
+        results = [
+            {"symbol": item["symbol"], "name": item.get("longname") or item.get("shortname") or item["symbol"],
+             "exchange": item.get("exchDisp") or ""}
+            for item in found if item.get("symbol") and len(item["symbol"]) <= MAX_SYMBOL_LENGTH
+        ]
+        if len(self._search_cache) >= SEARCH_CACHE_MAX_ENTRIES:
+            self._search_cache.pop(next(iter(self._search_cache)), None)
+        self._search_cache[key] = results
+        return results
 
     def search_symbols(self, query: str, limit: int = 10) -> list[dict]:
         """
@@ -481,19 +576,34 @@ class MarketDataProvider:
         """
         if not symbols:
             return {}
+        stale = _stale_allowed.get()  # not inherited by the threads
+
+        def load(symbol: str) -> dict | None:
+            with serve_stale(stale):
+                return self.get_live_price(symbol)
+
         with ThreadPoolExecutor(min(WARM_UP_WORKERS, len(symbols)), "market-data") as pool:
-            quotes = dict(zip(symbols, pool.map(self.get_live_price, symbols), strict=True))
+            quotes = dict(zip(symbols, pool.map(load, symbols), strict=True))
         return {symbol: quote for symbol, quote in quotes.items() if quote}
 
-    def symbol_of_isin(self, isin: str) -> str | None:
-        """The symbol Yahoo lists first for an ISIN, or None."""
-        self._rate_limit(isin)
+    def find_symbol(self, text: str) -> str | None:
+        """The symbol of the security Yahoo lists first for an ISIN or a name, or None."""
+        return next((symbol for symbol, _ in self.find_securities(text)), None)
+
+    def find_securities(self, text: str) -> list[tuple[str, str]]:
+        """Symbol and name of the securities Yahoo finds for an ISIN or a name, best first."""
+        self._rate_limit(text)
         try:
-            matches = yf.Search(isin, max_results=1, news_count=0).quotes
+            matches = yf.Search(text, max_results=8, news_count=0).quotes
         except Exception as exc:
-            logger.warning("ISIN lookup failed (%s)", type(exc).__name__)
-            return None
-        return matches[0].get("symbol") if matches else None
+            logger.warning("Symbol lookup failed (%s)", type(exc).__name__)
+            return []
+        return [
+            (match["symbol"], match.get("longname") or match.get("shortname") or match["symbol"])
+            for match in matches
+            if match.get("quoteType") in ("EQUITY", "ETF", "MUTUALFUND", "CRYPTOCURRENCY")
+            and len(match.get("symbol") or "") in range(1, MAX_SYMBOL_LENGTH + 1)
+        ]
 
     def get_market_indices(self) -> dict[str, dict]:
         """

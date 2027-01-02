@@ -6,7 +6,7 @@
     "commission": {
       "per_share": 0.005,
       "min_commission": 1.0,
-      "description": "Commission charged per share with minimum per trade"
+      "description": "Commission per share with a minimum per trade; a position pays it twice, to open and to close"
     },
     "spread_bps": {
       "low_volatility": 4.0,
@@ -38,7 +38,7 @@
       "moderate_borrow_annual_pct": 5.0,
       "hard_to_borrow_annual_pct": 25.0,
       "very_hard_to_borrow_annual_pct": 50.0,
-      "description": "Annual short-selling borrow costs as percentage of position value"
+      "description": "Annual short-selling borrow costs as percentage of position value; only easy_to_borrow is used so far"
     },
     "regulatory_fees": {
       "sec_fee_bps": 0.278,
@@ -48,12 +48,14 @@
   },
 
   "position_constraints": {
+    "assumed_portfolio_usd": 5000,
+    "baseline_position_usd": 250,
     "max_position_size_pct": 10.0,
     "max_sector_concentration_pct": 25.0,
     "max_leverage": 2.0,
     "min_liquidity_usd": 100000,
     "max_daily_volume_participation_pct": 5.0,
-    "description": "Position sizing and portfolio-level risk limits"
+    "description": "Position sizing and risk limits; max_sector_concentration_pct and max_leverage are not yet implemented"
     },
 
   "penny_stock_handling": {
@@ -100,7 +102,9 @@
     "min_expected_return_pct": 0.75,
     "max_risk_score": 0.65,
     "max_cost_ratio": 0.70,
-    "description": "Thresholds for BUY/SELL/HOLD decisions"
+    "always_traded_horizons": ["1d"],
+    "longer_horizon_event_types": ["earnings", "guidance"],
+    "description": "Thresholds for BUY/SELL/HOLD decisions; longer horizons are traded only on the listed event types"
   },
 
   "risk_weights": {
@@ -114,10 +118,11 @@
     "correlation_breakdown": 0.05,
     "position_concentration": 0.05,
     "liquidity_constraint": 0.03,
-    "description": "Risk component weights (must sum to 1.0)"
+    "description": "Risk component weights; the score is divided by their sum"
   },
 
   "presets": {
+    "description": "Not yet implemented: no preset is applied",
     "conservative": {
       "description": "Higher costs, stricter risk limits for conservative backtesting",
       "cost_multiplier": 1.5,
@@ -144,7 +149,7 @@
     "description": "Stop loss and take profit calculation parameters",
 
     "atr_based": {
-      "description": "ATR-based stops adapt to market volatility using Average True Range",
+      "description": "ATR-based stops adapt to market volatility using Average True Range; min_risk_reward_ratio is not yet implemented",
       "atr_period_days": 14,
       "atr_multiplier_stop_loss": {
         "low": 1.5,

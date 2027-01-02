@@ -28,30 +28,23 @@ from sqlalchemy.orm import Session
 from src.agents import build_agent
 from src.agents.content_understanding_agent import ContentUnderstandingAgent
 from src.agents.data_quality_agent import DataQualityAgent
-from src.agents.entity_mapping_agent import EntityMappingAgent, entity_attempts_left
-from src.agents.fact_verification_agent import FactVerificationAgent, worth_verifying
+from src.agents.entity_mapping_agent import EntityMappingAgent
+from src.agents.fact_verification_agent import FactVerificationAgent
 from src.agents.impact_scoring_agent import ImpactScoringAgent
 from src.agents.prediction_agent import PredictionAgent
 from src.agents.regime_detection_agent import RegimeDetectionAgent
-from src.agents.surprise_quantification_agent import SurpriseQuantificationAgent, surprise_pending
+from src.agents.surprise_quantification_agent import SurpriseQuantificationAgent
 from src.config.settings import settings
-from src.models.analysis import FactVerification, ImpactScore, SurpriseScore
-from src.models.data_quality import DataQualityScore
+from src.models.analysis import ImpactScore
 from src.models.database import SessionLocal
-from src.models.entities import NewsEntityMapping
-from src.models.processed_news import ProcessedNews
-from src.models.raw_news import RawNews
+from src.services.backlog import COUNT_PENDING
 from src.services.entity_queries import predictable_entity_ids
-from src.services.news_records import is_recent
 from src.utils.pipeline_lock import exclusive_pipeline_work, verify_pipeline_lock
 from src.utils.redact import redact_url, set_status
 from src.utils.script_logging import configure_script_logging
 
 configure_script_logging()
 logger = logging.getLogger(__name__)
-
-# Articles below this quality score are not worth running NLP over.
-MIN_QUALITY_FOR_CONTENT = 0.6
 
 # Safety margin on the iteration cap, so a phase whose agent keeps reporting
 # progress on the same rows cannot spin forever.
@@ -88,32 +81,9 @@ def print_llm_config():
 # Pending-work queries
 #
 # Each returns how many rows still need this phase, which drives both the
-# "nothing to do" short-circuit and the iteration cap.
+# "nothing to do" short-circuit and the iteration cap. The others are in
+# src/services/backlog.py, which the Control tab shows as well.
 # --------------------------------------------------------------------------
-
-def _count_without_quality(db: Session) -> int:
-    return db.scalar(select(func.count()).select_from(select(RawNews).outerjoin(
-        DataQualityScore, RawNews.news_id == DataQualityScore.news_id
-    ).where(DataQualityScore.news_id.is_(None)).subquery()))
-
-
-def _count_without_content(db: Session) -> int:
-    return db.scalar(select(func.count()).select_from(select(RawNews).join(
-        DataQualityScore, RawNews.news_id == DataQualityScore.news_id
-    ).where(
-        DataQualityScore.quality_score >= MIN_QUALITY_FOR_CONTENT,
-        is_recent(),
-    ).outerjoin(
-        ProcessedNews, RawNews.news_id == ProcessedNews.news_id
-    ).where(ProcessedNews.news_id.is_(None)).subquery()))
-
-
-def _count_missing(db: Session, related_model, *criteria) -> int:
-    """Count ProcessedNews rows that have no matching row in ``related_model``."""
-    return db.scalar(select(func.count()).select_from(select(ProcessedNews).outerjoin(
-        related_model, ProcessedNews.news_id == related_model.news_id
-    ).where(related_model.news_id.is_(None), *criteria).subquery()))
-
 
 def _count_predictable_impacts(db: Session) -> int:
     """High-impact scores are the input to prediction generation.
@@ -158,7 +128,7 @@ PHASES: list[BackfillPhase] = [
         label='Quality Assessment',
         noun='articles assessed',
         agent_class=DataQualityAgent,
-        count_pending=_count_without_quality,
+        count_pending=COUNT_PENDING['quality'],
         batch_size=100,
     ),
     BackfillPhase(
@@ -167,7 +137,7 @@ PHASES: list[BackfillPhase] = [
         label='Content Understanding',
         noun='articles analyzed',
         agent_class=ContentUnderstandingAgent,
-        count_pending=_count_without_content,
+        count_pending=COUNT_PENDING['content'],
     ),
     BackfillPhase(
         key='entities',
@@ -175,7 +145,7 @@ PHASES: list[BackfillPhase] = [
         label='Entity Mapping',
         noun='articles mapped',
         agent_class=EntityMappingAgent,
-        count_pending=lambda db: _count_missing(db, NewsEntityMapping, entity_attempts_left()),
+        count_pending=COUNT_PENDING['entities'],
         batch_size=30,
         extra=('total_mappings', 'mappings'),
     ),
@@ -185,9 +155,7 @@ PHASES: list[BackfillPhase] = [
         label='Surprise Scoring',
         noun='articles scored',
         agent_class=SurpriseQuantificationAgent,
-        count_pending=lambda db: _count_missing(
-            db, SurpriseScore, surprise_pending()
-        ),
+        count_pending=COUNT_PENDING['surprises'],
         extra=('surprises_found', 'surprises found'),
     ),
     BackfillPhase(
@@ -196,7 +164,7 @@ PHASES: list[BackfillPhase] = [
         label='Impact Scoring',
         noun='articles scored',
         agent_class=ImpactScoringAgent,
-        count_pending=lambda db: _count_missing(db, ImpactScore),
+        count_pending=COUNT_PENDING['impact'],
         # The agent reports this as 'total_scores'; the previous code read a
         # non-existent 'impact_scores' key, so the tally always showed 0.
         extra=('total_scores', 'impact scores created'),
@@ -208,7 +176,7 @@ PHASES: list[BackfillPhase] = [
         label='Fact Verification',
         noun='articles verified',
         agent_class=FactVerificationAgent,
-        count_pending=lambda db: _count_missing(db, FactVerification, worth_verifying()),
+        count_pending=COUNT_PENDING['facts'],
     ),
     BackfillPhase(
         key='predictions',
@@ -318,9 +286,9 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main():
+def main(argv: list[str] | None = None):
     """Run complete backfill process"""
-    args = build_parser().parse_args()
+    args = build_parser().parse_args(argv)
     with exclusive_pipeline_work() as work:
         _run_backfill(args, work)
 

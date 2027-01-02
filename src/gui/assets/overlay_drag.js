@@ -2,12 +2,12 @@
     const LABEL_CLASS = "overlay-drag-label";
     const ATTACHED_KEY = "__overlayDragAttached";
 
-    function formatPrice(value) {
+    function formatPrice(value, prefix) {
         const num = typeof value === "number" ? value : parseFloat(value);
         if (!Number.isFinite(num)) {
             return null;
         }
-        return `$${num.toFixed(Math.abs(num) < 1 ? 4 : 2)}`;
+        return `${prefix}${num.toFixed(Math.abs(num) < 1 ? 4 : 2)}`;
     }
 
     function extractShapeValue(eventData) {
@@ -76,7 +76,7 @@
 
         graph.on("plotly_relayouting", (eventData) => {
             const value = extractShapeValue(eventData);
-            const text = formatPrice(value);
+            const text = formatPrice(value, graph.layout?.meta?.prefix ?? "$");
             if (text) {
                 showLabel(text);
             }

@@ -3,7 +3,7 @@ Quick test to verify modal shows saved performance without refetching
 """
 from sqlalchemy import desc, select
 
-from src.gui.tabs import predictions
+from src.gui.helpers import prediction_details as predictions
 from src.models.database import SessionLocal
 from src.models.predictions import Prediction, PredictionOutcome
 

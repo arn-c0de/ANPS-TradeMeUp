@@ -12,6 +12,7 @@ sys.path.insert(0, str(project_root))
 
 import logging
 
+from src.agents import build_agent
 from src.agents.content_understanding_agent import ContentUnderstandingAgent
 from src.agents.data_quality_agent import DataQualityAgent
 from src.agents.entity_mapping_agent import EntityMappingAgent
@@ -47,9 +48,9 @@ def run_agent(number: int):
         run_ingestion()
         return
     agent_class = BATCH_AGENTS[number]
-    with exclusive_pipeline_work():
+    with exclusive_pipeline_work(), SessionLocal() as db:
         logger.info(f"Running {agent_class.__name__}...")
-        logger.info(f"Result: {agent_class().process_batch()}")
+        logger.info(f"Result: {build_agent(agent_class, db).process_batch()}")
 
 
 def run_ingestion():

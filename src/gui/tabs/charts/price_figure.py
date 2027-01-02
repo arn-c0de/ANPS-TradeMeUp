@@ -23,9 +23,9 @@ from src.gui.tabs.charts.utils import _build_overlay_shapes
 from src.gui.utils.plot_theme import DOWN, UP, apply_dark_theme
 from src.gui.utils.price_format import format_price
 
-BACKGROUND = "#0b0e14"
-MUTED = "#8f9bb0"
-CLOSE_COLOR = "#dbe2ec"
+BACKGROUND = "#0a0b0c"
+MUTED = "#929aa1"
+CLOSE_COLOR = "#d3d7da"
 # Fixed color per line, chosen to stay apart for color-blind readers as well
 MA_COLORS = {20: "#d28e05", 50: "#338ced", 200: "#e24d8b"}
 EMA_COLORS = {9: "#3fb8c9", 21: "#e76624"}
@@ -51,6 +51,17 @@ def weekly_bars(df: pd.DataFrame) -> pd.DataFrame:
     rules = {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}
     weeks = df.resample("W-MON", label="left", closed="left")
     return weeks.agg({name: rule for name, rule in rules.items() if name in df.columns}).dropna(subset=["Close"])
+
+
+def last_bar_span(index: pd.DatetimeIndex, timeframe: str) -> list[float] | None:
+    """Start and end of the last bar in epoch seconds: a quote from in between belongs to it."""
+    if index.tz is None:
+        return None
+    if timeframe in INTRADAY_TIMEFRAMES:
+        length = pd.Timedelta(minutes=1 if timeframe == INTRADAY_TIMEFRAMES[0] else 5)
+    else:
+        length = pd.DateOffset(days=7 if timeframe in WEEKLY_TIMEFRAMES else 1)
+    return [index[-1].timestamp(), (index[-1] + length).timestamp()]
 
 
 def home_range(total: int, period_bars: int) -> list[float]:
@@ -136,7 +147,7 @@ def _add_indicators(fig, df, history, labels, shown, intraday) -> list[pd.Series
     if "bb" in shown:
         lower, upper = bollinger_bands(close)
         add(lower, "BB low", MUTED, width=1)
-        add(upper, "BB high", MUTED, width=1, fill="tonexty", fillcolor="rgba(143, 155, 176, 0.08)")
+        add(upper, "BB high", MUTED, width=1, fill="tonexty", fillcolor="rgba(146, 154, 161, 0.08)")
     if "ma" in shown:
         for window, color in MA_COLORS.items():
             if not (intraday and window == 200):
@@ -207,17 +218,21 @@ def _style(fig: go.Figure, view: list[float], revision: str, meta: dict) -> go.F
         fig, autosize=True, margin={"l": 8, "r": 66, "t": 32, "b": 24}, showlegend=False,
         # Opaque: Plotly outlines the crosshair in the contrast color of the background
         paper_bgcolor=BACKGROUND, plot_bgcolor=BACKGROUND,
-        modebar={"bgcolor": "rgba(0,0,0,0)", "color": "#66728a", "activecolor": "#dbe2ec"},
+        modebar={"bgcolor": "rgba(0,0,0,0)", "color": "#6d757c", "activecolor": "#d3d7da"},
         hovermode="x", hoversubplots="axis", hoverdistance=50, spikedistance=-1, dragmode="pan", bargap=0.25,
-        hoverlabel={"bgcolor": "#1f2735", "bordercolor": "#344055", "font": {"size": 12, "color": "#dbe2ec"}},
+        hoverlabel={"bgcolor": "#262a2e", "bordercolor": "#3d444a", "font": {"size": 12, "color": "#d3d7da"}},
         uirevision=revision, meta=meta,
     )
-    spike = {"showspikes": True, "spikemode": "across", "spikethickness": 1, "spikedash": "dot", "spikecolor": "#66728a"}
+    spike = {"showspikes": True, "spikemode": "across", "spikethickness": 1, "spikedash": "dot", "spikecolor": "#6d757c"}
     # The range always comes from the server, so the axes never keep an older one
     fresh = str(time.time())
-    fig.update_yaxes(side="right", fixedrange=True, zeroline=False, uirevision=fresh,
+    # Likewise, a dragged line shows its stored price, also when saving failed
+    fig.update_layout(editrevision=fresh)
+    # The margins are fixed; measuring every label would double the time to draw
+    fig.update_yaxes(side="right", fixedrange=True, automargin=False, zeroline=False, uirevision=fresh,
                      spikesnap="cursor", **spike)
     fig.update_xaxes(type="category", range=view, nticks=8, tickangle=0, showgrid=False, zeroline=False,
+                     automargin=False, ticklabeloverflow="hide past div",
                      anchor="free", position=0, rangeslider={"visible": False}, uirevision=fresh,
                      spikesnap="hovered data", **spike)
     return fig
@@ -255,7 +270,7 @@ def build_price_figure(
         line={"color": last_color, "width": 1, "dash": "dot"},
     ))
     fig.add_annotation(
-        xref="paper", x=1, xanchor="left", yref="y", y=math.log10(last) if log and last > 0 else last, text=format_price(last).lstrip("$"),
+        xref="paper", x=1, xanchor="left", yref="y", y=math.log10(last) if log and last > 0 else last, text=format_price(last, ""),
         showarrow=False, bgcolor=last_color, borderpad=2, font={"size": 11, "color": BACKGROUND},
     )
 
@@ -281,7 +296,7 @@ def build_price_figure(
     )
     return _style(fig, visible, revision, {
         "timeframe": timeframe, "home": home, "history": True, "weekly": weekly,
-        "volumeAxis": axes.get("volume"), "macdAxis": axes.get("macd"),
+        "lastBar": last_bar_span(df.index, timeframe), "volumeAxis": axes.get("volume"), "macdAxis": axes.get("macd"),
     })
 
 
@@ -314,4 +329,4 @@ def build_compare_figure(frames: dict[str, pd.DataFrame], *, timeframe: str, vie
         "range": fit_range([change[column] for column in change.columns], visible), "ticksuffix": "%",
     })
     _style(fig, visible, revision, {"timeframe": timeframe, "home": home, "history": False, "unit": "%", "weekly": weekly})
-    return fig.update_yaxes(zeroline=True, zerolinecolor="#66728a")
+    return fig.update_yaxes(zeroline=True, zerolinecolor="#6d757c")

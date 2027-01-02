@@ -3,17 +3,12 @@ from datetime import date, datetime, timedelta
 
 import plotly.graph_objects as go
 
+from src.gui.utils.event_names import event_name
 from src.gui.utils.plot_theme import ACCENT, DOWN, UP, apply_dark_theme
 
-NEUTRAL = "#66728a"
-TEXT = "#dbe2ec"
+NEUTRAL = "#6d757c"
+TEXT = "#d3d7da"
 MAX_EVENT_TYPES = 9
-
-
-def _readable(name) -> str:
-    if name == "m_and_a":
-        return "M&A"
-    return str(name or "unknown").replace("_", " ").capitalize()
 
 
 def _bars(values, **options) -> go.Bar:
@@ -24,7 +19,7 @@ def _bars(values, **options) -> go.Bar:
 
 def event_figure(events: list[tuple]) -> go.Figure:
     """Articles per event type, most frequent first; rare types share one bar."""
-    ranked = sorted(((_readable(name), count) for name, count in events), key=lambda event: (-event[1], event[0]))
+    ranked = sorted(((event_name(name), count) for name, count in events), key=lambda event: (-event[1], event[0]))
     shown, rest = ranked[:MAX_EVENT_TYPES], ranked[MAX_EVENT_TYPES:]
     if rest:
         shown.append((f"{len(rest)} more type{'s' if len(rest) > 1 else ''}", sum(count for _, count in rest)))
@@ -57,7 +52,7 @@ def sentiment_figure(positive: int, neutral: int, negative: int) -> go.Figure:
     """Share of positive, neutral and negative articles, always in this order."""
     fig = go.Figure(go.Pie(
         labels=["Positive", "Neutral", "Negative"], values=[positive, neutral, negative],
-        marker={"colors": [UP, NEUTRAL, DOWN], "line": {"color": "#11161f", "width": 2}},
+        marker={"colors": [UP, NEUTRAL, DOWN], "line": {"color": "#121416", "width": 2}},
         sort=False, direction="clockwise", hole=0.66, textinfo="label+percent", textposition="outside",
         textfont={"color": TEXT}, hovertemplate="%{label}: %{value:,} articles (%{percent})<extra></extra>",
     ))
@@ -72,7 +67,7 @@ def impact_figure(low: int, medium: int, high: int) -> go.Figure:
     total = sum(counts) or 1
     fig = go.Figure(_bars(
         counts, x=["Low<br>below 0.4", "Medium<br>0.4 to 0.7", "High<br>0.7 and more"], y=counts,
-        marker={"color": ["#2f5f9e", "#4580cf", "#7fb2ff"]}, customdata=[count / total for count in counts],
+        marker={"color": ["#145a76", "#1a87b1", ACCENT]}, customdata=[count / total for count in counts],
         hovertemplate="%{x}: %{y:,} articles (%{customdata:.1%})<extra></extra>",
     ))
     apply_dark_theme(fig, showlegend=False, dragmode=False, bargap=0.4, margin={"l": 12, "r": 12, "t": 24, "b": 44})

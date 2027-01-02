@@ -10,7 +10,7 @@ from xgboost import XGBClassifier
 from scripts.train_prediction_model import save_model
 from src.agents.prediction_agent import PredictionAgent
 from src.config.settings import settings
-from src.gui.tabs import databases
+from src.gui.tabs.databases import history, transfer
 from src.ml.feature_engineering import FeatureEngineer
 
 
@@ -49,18 +49,18 @@ def test_replacement_rolls_back_if_any_imported_row_fails(monkeypatch):
     with Session(engine) as db, db.begin():
         db.add(Record(id=1, name="existing"))
 
-    monkeypatch.setattr(databases, "_engine", engine)
-    monkeypatch.setattr(databases, "_TABLE_ORDER_EXPORT", ["records"])
-    monkeypatch.setattr(databases, "_MODEL_MAP", {"records": Record})
-    monkeypatch.setattr(databases, "_MODEL_COLUMNS", {"records": {"id", "name"}})
-    monkeypatch.setattr(databases, "_COLUMN_ATTRS", {"records": {"id": "id", "name": "name"}})
+    monkeypatch.setattr(transfer, "_engine", engine)
+    monkeypatch.setattr(transfer, "_TABLE_ORDER_EXPORT", ["records"])
+    monkeypatch.setattr(transfer, "_MODEL_MAP", {"records": Record})
+    monkeypatch.setattr(transfer, "_MODEL_COLUMNS", {"records": {"id", "name"}})
+    monkeypatch.setattr(transfer, "_COLUMN_ATTRS", {"records": {"id": "id", "name": "name"}})
     backup = {
-        "format": databases.EXPORT_FORMAT,
-        "format_version": databases.EXPORT_FORMAT_VERSION,
+        "format": transfer.EXPORT_FORMAT,
+        "format_version": transfer.EXPORT_FORMAT_VERSION,
         "data": {"records": [{"id": 2, "name": "replacement"}, {"id": 3, "name": None}]},
     }
 
-    outcome = databases._execute_import(backup, "replace")
+    outcome = transfer._execute_import(backup, "replace")
 
     assert outcome["errors"]
     with Session(engine) as db:
@@ -70,26 +70,26 @@ def test_replacement_rolls_back_if_any_imported_row_fails(monkeypatch):
 
 def test_invalid_date_range_does_not_run_an_unfiltered_import():
     backup = {
-        "format": databases.EXPORT_FORMAT,
-        "format_version": databases.EXPORT_FORMAT_VERSION,
+        "format": transfer.EXPORT_FORMAT,
+        "format_version": transfer.EXPORT_FORMAT_VERSION,
         "data": {"raw_news": [{"title": "test row"}]},
     }
 
-    outcome = databases._execute_import(backup, "merge", "custom", "invalid-date")
+    outcome = transfer._execute_import(backup, "merge", "custom", "invalid-date")
 
     assert outcome == {"results": {}, "errors": ["Invalid custom date range."]}
 
 
 def test_import_rejects_malformed_base64():
     content = json.dumps({
-        "format": databases.EXPORT_FORMAT,
-        "format_version": databases.EXPORT_FORMAT_VERSION,
+        "format": transfer.EXPORT_FORMAT,
+        "format_version": transfer.EXPORT_FORMAT_VERSION,
         "data": {},
     })
     encoded = base64.b64encode(content.encode()).decode()
 
-    assert databases._parse_import_file(encoded)[1] is None
-    assert databases._parse_import_file(f"!!{encoded}")[0] is None
+    assert transfer._parse_import_file(encoded)[1] is None
+    assert transfer._parse_import_file(f"!!{encoded}")[0] is None
 
 
 def test_export_respects_import_size_limit(tmp_path, monkeypatch):
@@ -106,25 +106,25 @@ def test_export_respects_import_size_limit(tmp_path, monkeypatch):
     with Session(engine) as db, db.begin():
         db.add(Record(id=1, name="ü" * 100))
 
-    monkeypatch.setattr(databases, "_engine", engine)
-    monkeypatch.setattr(databases, "_TABLE_ORDER_EXPORT", ["records"])
-    monkeypatch.setattr(databases, "_MODEL_MAP", {"records": Record})
-    monkeypatch.setattr(databases, "HISTORY_FILE", tmp_path / "history.json")
-    monkeypatch.setattr(databases, "MAX_IMPORT_BYTES", 400)
+    monkeypatch.setattr(transfer, "_engine", engine)
+    monkeypatch.setattr(transfer, "_TABLE_ORDER_EXPORT", ["records"])
+    monkeypatch.setattr(transfer, "_MODEL_MAP", {"records": Record})
+    monkeypatch.setattr(history, "HISTORY_FILE", tmp_path / "history.json")
+    monkeypatch.setattr(transfer, "MAX_IMPORT_BYTES", 400)
 
     with pytest.raises(ValueError, match="import size limit"):
-        databases._export_db(["records"])
+        transfer._export_db(["records"])
 
-    assert databases._load_history() == []
-    monkeypatch.setattr(databases, "MAX_IMPORT_BYTES", 1000)
-    content, stats = databases._export_db(["records"])
-    backup, error = databases._parse_import_file(base64.b64encode(content.encode()).decode())
+    assert history._load_history() == []
+    monkeypatch.setattr(transfer, "MAX_IMPORT_BYTES", 1000)
+    content, stats = transfer._export_db(["records"])
+    backup, error = transfer._parse_import_file(base64.b64encode(content.encode()).decode())
     assert error is None
     assert stats == {"records": 1}
     assert backup["data"]["records"] == [{"id": 1, "name": "ü" * 100}]
 
 
 def test_import_interprets_explicit_false_and_rejects_invalid_values():
-    assert databases._coerce_row({"visible": "false"}, "chart_overlays")["visible"] is False
+    assert transfer._coerce_row({"visible": "false"}, "chart_overlays")["visible"] is False
     with pytest.raises(ValueError, match="chart_overlays.visible"):
-        databases._coerce_row({"visible": "unknown"}, "chart_overlays")
+        transfer._coerce_row({"visible": "unknown"}, "chart_overlays")

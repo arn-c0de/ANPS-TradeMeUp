@@ -1,8 +1,14 @@
 """Entity lookups shared by several agents."""
-from sqlalchemy import Select, func, select
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import Float, Select, cast, func, or_, select
 from sqlalchemy.orm import Session
 
+from src.config.settings import settings
+from src.models.analysis import ImpactScore
 from src.models.entities import Entity, NewsEntityMapping
+from src.models.processed_news import ProcessedNews
+from src.models.raw_news import RawNews
 
 
 def most_mentioned_companies(db: Session, limit: int) -> list[str]:
@@ -28,6 +34,16 @@ NON_EQUITY_FUNDS = frozenset({
 })
 
 
+# Articles without any sector were once mapped to this code. It stands for nothing in
+# particular, got the name of whatever came first and would lead every list.
+UNSORTED_ENTITY_ID = 'OTHER'
+
+
+def stands_for_something():
+    """SQL criterion on NewsEntityMapping: the entity is more than a remainder."""
+    return NewsEntityMapping.entity_id != UNSORTED_ENTITY_ID
+
+
 def priced_entity_ids() -> Select:
     """Entity ids that are tickers.
 
@@ -44,3 +60,34 @@ def predictable_entity_ids() -> Select:
 def is_predictable(entity: Entity) -> bool:
     """The condition of :func:`predictable_entity_ids` for a loaded entity."""
     return entity.entity_type != 'sector' and entity.entity_id not in NON_EQUITY_FUNDS
+
+
+def gives_direction():
+    """SQL criterion on ImpactScore: the article says whether the price rises or falls.
+
+    The impact only tells how much an article matters, and every new one matters
+    enough. Without a sentiment or a surprise the prediction would be zero: a
+    reader's letter by an employee of Walmart is no news on its shares.
+    """
+    own = cast(ImpactScore.impact_breakdown["entity_sentiment"].astext, Float)
+    article = select(cast(ProcessedNews.sentiment["overall"].astext, Float)).where(
+        ProcessedNews.news_id == ImpactScore.news_id
+    ).correlate(ImpactScore).scalar_subquery()
+    surprise = cast(ImpactScore.impact_breakdown["surprise_factor"].astext, Float)
+    return or_(func.coalesce(own, article, 0.0) != 0.0, func.coalesce(surprise, 1.0) != 1.0)
+
+
+def awaits_prediction(since: datetime) -> tuple:
+    """SQL criteria on ImpactScore: important and new enough for a prediction.
+
+    Whether it already has one is not checked. The score does not shrink with
+    the age of the article, so the age counts on its own.
+    """
+    oldest = datetime.now(UTC) - timedelta(hours=settings.max_prediction_news_age_hours)
+    return (
+        ImpactScore.impact_score >= settings.min_prediction_impact_threshold,
+        ImpactScore.created_at >= since,
+        ImpactScore.entity_id.in_(predictable_entity_ids()),
+        gives_direction(),
+        ~ImpactScore.news_id.in_(select(RawNews.news_id).where(RawNews.published_at < oldest)),
+    )

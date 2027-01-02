@@ -1,0 +1,759 @@
+#!/usr/bin/env python3
+"""Test and tune the algorithms on past news, in a database of its own.
+
+    python scripts/backtest.py init                     create the database
+    python scripts/backtest.py import --from 2026-07-01 copy articles of the live one
+    python scripts/backtest.py fetch --from 2026-09-01 --to 2026-10-01
+    python scripts/backtest.py analyze --max-tokens 300000
+    python scripts/backtest.py prices                   download daily prices
+    python scripts/backtest.py run --set threshold=0.5  score past predictions
+    python scripts/backtest.py tune --grid threshold=0.4,0.5,0.6
+    python scripts/backtest.py verify --set threshold=0.5
+
+The live database is only read, by ``import``. Only ``analyze`` costs tokens.
+``--json`` prints one JSON document on stdout. Exit codes: 0 done, 1 failed,
+2 wrong usage. Guide: docs/technical/BACKTESTING.md
+"""
+import argparse
+import json
+import logging
+import os
+import sys
+import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from urllib.parse import quote_plus
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from sqlalchemy import create_engine, func, select, text
+from sqlalchemy.engine import URL, make_url
+from sqlalchemy.exc import OperationalError
+
+from src.config.settings import settings
+from src.utils.script_logging import configure_script_logging
+
+logger = logging.getLogger("backtest")
+
+SUFFIX = "_backtest"
+# Next to the other logs: shared between host and containers, not in Git
+EXPERIMENT_LOG = PROJECT_ROOT / "logs" / "backtest" / "experiments.jsonl"
+
+FETCH_TOPICS = ("business", "markets", "shares")
+FETCH_PAUSE_SECONDS = 4.0  # Google answers faster requests with 429
+FETCH_ATTEMPTS = 3
+ANALYZE_BATCH = 20
+PRICE_LEAD_DAYS = 420  # the trend needs 200 sessions before the first article
+TREND_LEAD_DAYS = 300  # calendar days of 200 sessions, with holidays
+BACKTEST_MARK = "themes_only"
+# They create or migrate the database themselves, and only one may run at a time
+DATA_COMMANDS = ("import", "fetch", "analyze", "prices")
+
+
+class UsageError(Exception):
+    """A request that cannot be carried out, with a message for the user."""
+
+
+def _url(engine_url: str) -> URL:
+    url = make_url(engine_url)
+    return url.set(drivername="postgresql+psycopg") if url.drivername == "postgresql" else url
+
+
+def _database_name(url: URL) -> str:
+    return url.query.get("dbname") or url.database
+
+
+def _with_database(url: URL, name: str) -> URL:
+    if "dbname" in url.query:
+        return url.update_query_dict({"dbname": name})
+    return url.set(database=name)
+
+
+def _reachable(url: URL) -> bool:
+    engine = create_engine(url, connect_args={"connect_timeout": 3})
+    try:
+        with engine.connect():
+            return True
+    except OperationalError:
+        return False
+    finally:
+        engine.dispose()
+
+
+def live_url() -> URL:
+    """The live database, also from the host, where the container's port is published."""
+    url = _url(settings.database_url)
+    if _reachable(url):
+        return url
+    for port in (os.environ.get("POSTGRES_PORT"), "5433", "5432"):
+        if not port or not port.isdigit():
+            continue
+        published = URL.create(
+            url.drivername, url.username, url.password, "127.0.0.1", int(port), _database_name(url))
+        if _reachable(published):
+            return published
+    raise UsageError("the database is not reachable - start the stack with ./run.sh start")
+
+
+def use_backtest_database(live: URL) -> URL:
+    """Point every model and agent of this process to the backtest database.
+
+    Has to run before src.models.database is imported, which creates the engine.
+    """
+    if "src.models.database" in sys.modules:
+        raise RuntimeError("the database was opened before it was selected")
+    name = _database_name(live)
+    target = live if name.endswith(SUFFIX) else _with_database(live, name + SUFFIX)
+    settings.database_url = target.render_as_string(hide_password=False)
+    return target
+
+
+def require_backtest_database() -> None:
+    """Refuse to write anywhere else, whatever the settings say."""
+    from src.models.database import engine
+
+    with engine.connect() as connection:
+        name = connection.scalar(text("select current_database()"))
+    if not name.endswith(SUFFIX):
+        raise RuntimeError(f"{name} is not a backtest database")
+
+
+def lock_data():
+    """Connection that holds the lock of the commands that change the data.
+
+    An analysis during a fetch spends its budget on the days that are there
+    already, and two analyses would pay for the same articles twice.
+    """
+    from src.models.database import engine
+
+    connection = engine.connect().execution_options(isolation_level="AUTOCOMMIT")
+    if not connection.scalar(text("select pg_try_advisory_lock(hashtext('backtest-data'))")):
+        connection.close()
+        raise UsageError("another command is changing the backtest data - wait until it is done")
+    return connection
+
+
+def parse_day(value: str) -> datetime:
+    try:
+        return datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=UTC)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a date like 2026-07-31") from None
+
+
+def positive(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("has to be at least 1")
+    return number
+
+
+# --- data -------------------------------------------------------------------
+
+def cmd_init(args, live: URL, target: URL) -> dict:
+    name = _database_name(target)
+    admin = create_engine(live, isolation_level="AUTOCOMMIT")
+    try:
+        with admin.connect() as connection:
+            exists = connection.scalar(text("select 1 from pg_database where datname = :n"), {"n": name})
+            if not exists:
+                quoted = connection.dialect.identifier_preparer.quote(name)
+                connection.execute(text(f"CREATE DATABASE {quoted}"))
+    finally:
+        admin.dispose()
+    require_backtest_database()
+
+    from alembic import command
+    from alembic.config import Config
+
+    from src.models.database import Base, engine
+
+    # Not from alembic.ini, whose logging section would replace the one of this script
+    migrations = Config()
+    migrations.set_main_option("script_location", str(PROJECT_ROOT / "migrations"))
+    command.upgrade(migrations, "head")
+    import src.models  # noqa: F401 - registers the tables on Base
+    Base.metadata.create_all(bind=engine)
+    return {"database": name, "created": not exists}
+
+
+def cmd_import(args, live: URL, target: URL) -> dict:
+    """Copy articles with what was derived from them; known ones are kept."""
+    from sqlalchemy.dialects.postgresql import insert
+
+    from src.agents.entity_mapping_agent import _ATTEMPTS_KEY
+    from src.models import (
+        DataQualityScore,
+        Entity,
+        NewsEntityMapping,
+        ProcessedNews,
+        RawNews,
+        SurpriseScore,
+    )
+    from src.models.database import engine
+
+    source = create_engine(live, connect_args={"options": "-c default_transaction_read_only=on"})
+    copied = {}
+    try:
+        with source.connect() as reader, engine.begin() as writer:
+            window = [RawNews.published_at >= args.start]
+            if args.end:
+                window.append(RawNews.published_at < args.end)
+            ids = list(reader.scalars(select(RawNews.news_id).where(*window)))
+            entities = select(NewsEntityMapping.entity_id).where(NewsEntityMapping.news_id.in_(ids))
+            steps = [
+                (RawNews.__table__, RawNews.news_id.in_(ids)),
+                (Entity.__table__, Entity.entity_id.in_(entities)),
+                *((model.__table__, model.news_id.in_(ids)) for model in
+                  (DataQualityScore, ProcessedNews, NewsEntityMapping, SurpriseScore)),
+            ]
+            for table, criterion in steps:
+                rows = [dict(row) for row in reader.execute(select(table).where(criterion)).mappings()]
+                for row in rows:
+                    if table is ProcessedNews.__table__ and row.get("llm_metadata"):
+                        row["llm_metadata"].pop(_ATTEMPTS_KEY, None)  # the limit is for the live one
+                    if table is DataQualityScore.__table__ and row.get("duplicate_of") not in ids:
+                        row["duplicate_of"] = None
+                size = select(func.count()).select_from(table)
+                before = writer.scalar(size)
+                if rows:
+                    writer.execute(insert(table).on_conflict_do_nothing(), rows)
+                copied[table.name] = writer.scalar(size) - before
+    finally:
+        source.dispose()
+    return {"articles_in_window": len(ids), "copied": copied}
+
+
+def cmd_fetch(args, live: URL, target: URL) -> dict:
+    """Headlines of Reuters from past days, through the search of Google News."""
+    from src.agents import ingestion_agent
+    from src.models.database import get_scoped_session
+
+    end = args.end or datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    days = (end - args.start).days
+    if days < 1:
+        raise UsageError("--to has to be after --from")
+    saved = failed = 0
+    with get_scoped_session() as db:
+        agent = ingestion_agent.IngestionAgent(db)
+        # A bare headline must not replace an article that was collected live, and
+        # with it discard an analysis that was paid for
+        agent._update_article = lambda *_: False
+        for number in range(days):
+            day = args.start + timedelta(days=number)
+            for topic in FETCH_TOPICS:
+                if saved >= args.max_articles:
+                    break
+                query = quote_plus(f"site:reuters.com {topic} after:{day:%Y-%m-%d} "
+                                   f"before:{day + timedelta(days=1):%Y-%m-%d}")
+                articles = []
+                for attempt in range(FETCH_ATTEMPTS):
+                    time.sleep(FETCH_PAUSE_SECONDS * (1 + 4 * attempt))
+                    articles = agent._parse_rss_feed(
+                        f"https://news.google.com/rss/search?q={query}&hl=en-US&gl=US&ceid=US:en",
+                        f"Reuters {topic.title()} (via Google News)")
+                    if articles:
+                        break
+                failed += not articles
+                articles = [a for a in articles if args.start <= a.published_at < end]
+                saved += agent._save_articles(articles, limit=args.max_articles - saved)
+                db.commit()
+            logger.info("%s: %d articles so far", f"{day:%Y-%m-%d}", saved)
+    _check_quality()
+    return {"saved": saved, "requests_without_result": failed}
+
+
+def _check_quality() -> None:
+    """Only checked articles are analysed."""
+    from src.agents.data_quality_agent import DataQualityAgent
+
+    while DataQualityAgent().process_batch(limit=200).get("processed"):
+        pass
+
+
+def cmd_analyze(args, live: URL, target: URL) -> dict:
+    """Analysis and entities of all open articles, until the token budget is spent."""
+    settings.max_news_age_days = 36_500  # is_recent() would skip every past article
+    if args.themes_only:
+        return {"mapped_by_theme": _map_themes()}
+    if args.stored_only:
+        return {"mapped": _map_stored(), "open": _open_articles()}
+
+    from src.agents.content_understanding_agent import ContentUnderstandingAgent
+    from src.agents.entity_mapping_agent import EntityMappingAgent
+    from src.agents.surprise_quantification_agent import SurpriseQuantificationAgent
+
+    _forget_theme_mappings()
+    _check_quality()  # what an interrupted fetch left behind
+
+    class EvenlyOverDays(ContentUnderstandingAgent):
+        def _find_unprocessed_articles(self, db, limit):
+            return _evenly_over_days(
+                db, super()._find_unprocessed_articles(db, 100_000), args.start, args.end)[:limit]
+
+    content, mapper = EvenlyOverDays(), EntityMappingAgent()
+    usage = {agent.llm for agent in (content, mapper)}  # usually one shared service
+
+    def tokens() -> int:
+        return sum(service.get_usage()["total_tokens"] for service in usage)
+
+    start = tokens()
+
+    def spend(name, agent, after_batch=lambda: 0) -> int:
+        """Run batches until the budget is spent or nothing moves any more."""
+        total = 0
+        while (before := tokens()) - start < args.max_tokens:
+            done = agent.process_batch(limit=ANALYZE_BATCH).get("processed", 0)
+            total += done
+            after_batch()
+            logger.info("%s: %d articles, %d tokens", name, total, tokens() - start)
+            # Without either the rest is unusable or the provider is down
+            if not done and tokens() == before:
+                break
+        return total
+
+    # The analysis names the companies as well. They are mapped at once: a spent
+    # budget must not leave articles that are paid for without them.
+    analyzed = spend("Analysis", content, _map_stored)
+    _map_stored()
+    spend("Companies", mapper)  # analyses from before both shared a call
+    surprises = SurpriseQuantificationAgent().process_batch(limit=500)["processed"]
+    used = tokens() - start
+    return {"analyzed": analyzed, "surprises": surprises, "tokens": used, "budget": args.max_tokens,
+            "budget_spent": used >= args.max_tokens, "open": _open_articles()}
+
+
+def _evenly_over_days(db, articles: list, start=None, end=None) -> list:
+    """Order articles so that the day with the fewest analyses comes first.
+
+    Trades of one day move together, so ten days with ten articles tell far more
+    than one day with a hundred, for the same tokens.
+    """
+    from collections import Counter
+
+    from src.models import ProcessedNews, RawNews
+
+    done = Counter(moment.date() for moment in db.scalars(
+        select(RawNews.published_at).join(ProcessedNews, ProcessedNews.news_id == RawNews.news_id)))
+    ranked = []
+    for article in sorted(articles, key=lambda article: str(article.news_id)):  # random, but stable
+        moment = article.published_at
+        if (start and moment < start) or (end and moment >= end):
+            continue
+        ranked.append((done[moment.date()], moment.date(), len(ranked), article))
+        done[moment.date()] += 1
+    return [article for *_, article in sorted(ranked, key=lambda row: row[:3])]
+
+
+def _map_stored() -> int:
+    """Map the articles whose analysis already names the companies. Costs no tokens."""
+    from types import SimpleNamespace
+
+    from src.agents.entity_mapping_agent import EntityMappingAgent
+    from src.models.processed_news import ENTITIES_KEY, ProcessedNews
+
+    class StoredOnly(EntityMappingAgent):
+        found = 0
+
+        def _find_articles_without_mappings(self, db, limit, offset=0):
+            articles = super()._find_articles_without_mappings(db, 100_000)
+            stored = {
+                news_id for news_id, entities in db.execute(
+                    select(ProcessedNews.news_id, ProcessedNews.llm_metadata[ENTITIES_KEY]))
+                if isinstance(entities, list)}
+            chosen = [article for article in articles if article.news_id in stored][:limit]
+            self.found = len(chosen)
+            return chosen
+
+    agent = StoredOnly()
+    agent.llm = SimpleNamespace(concurrency=1)  # has no way to ask a model
+    mapped = 0
+    # Ends: every pass maps an article or uses up one of its few attempts
+    while True:
+        mapped += agent.process_batch(limit=100).get("processed", 0)
+        if not agent.found:
+            return mapped
+
+
+def _map_themes() -> int:
+    """Map articles to funds by the words of their headline, without a language model."""
+    from src.agents.entity_mapping_agent import EntityMappingAgent
+    from src.models import NewsEntityMapping, ProcessedNews, RawNews
+    from src.models.database import get_scoped_session
+
+    agent = EntityMappingAgent.__new__(EntityMappingAgent)
+    mapped = 0
+    with get_scoped_session() as db:
+        for article, processed in db.execute(
+            select(RawNews, ProcessedNews)
+            .join(ProcessedNews, ProcessedNews.news_id == RawNews.news_id)
+            .where(~select(NewsEntityMapping.mapping_id).where(
+                NewsEntityMapping.news_id == RawNews.news_id).exists())
+        ).all():
+            entities, mappings = agent._process_article_no_commit(db, article, {"entities": []})
+            if not mappings:
+                continue
+            for entity in entities:
+                db.merge(entity)
+            db.add_all(mappings)
+            db.flush()
+            processed.llm_metadata = {**(processed.llm_metadata or {}), BACKTEST_MARK: True}
+            mapped += 1
+    return mapped
+
+
+def _forget_theme_mappings() -> None:
+    """Let the full extraction see the articles that only have theme mappings."""
+    from sqlalchemy import delete
+
+    from src.models import NewsEntityMapping, ProcessedNews
+    from src.models.database import get_scoped_session
+
+    with get_scoped_session() as db:
+        marked = list(db.scalars(select(ProcessedNews).where(
+            ProcessedNews.llm_metadata[BACKTEST_MARK].astext == "true")))
+        db.execute(delete(NewsEntityMapping).where(
+            NewsEntityMapping.news_id.in_([row.news_id for row in marked])))
+        for row in marked:
+            row.llm_metadata = {k: v for k, v in row.llm_metadata.items() if k != BACKTEST_MARK}
+
+
+def _open_articles() -> int:
+    from src.models import ProcessedNews, RawNews
+    from src.models.database import SessionLocal
+
+    with SessionLocal() as db:
+        return db.scalar(select(func.count()).select_from(RawNews).where(
+            ~select(ProcessedNews.news_id).where(ProcessedNews.news_id == RawNews.news_id).exists()))
+
+
+def cmd_prices(args, live: URL, target: URL) -> dict:
+    """Store the daily bars of all mapped tickers, so that later runs need no network."""
+    from sqlalchemy.dialects.postgresql import insert
+
+    from src.models import NewsEntityMapping, RawNews
+    from src.models.database import SessionLocal, get_scoped_session
+    from src.models.predictions import MarketData
+    from src.services.backtest import BENCHMARK, VOLATILITY_INDEX
+    from src.services.entity_queries import predictable_entity_ids
+    from src.services.horizon_outcomes import completed_bars, normalize_daily_bars
+    from src.services.market_data import market_data, period_covering
+
+    with SessionLocal() as db:
+        oldest = db.scalar(select(func.min(RawNews.published_at)).where(
+            RawNews.news_id.in_(select(NewsEntityMapping.news_id))))
+        if oldest is None:
+            raise UsageError("no article has a ticker yet - run import and analyze first")
+        tickers = set(db.scalars(select(NewsEntityMapping.entity_id).where(
+            NewsEntityMapping.entity_id.in_(predictable_entity_ids())).distinct()))
+        stored = {} if args.refresh else {
+            ticker: (first, last) for ticker, first, last in db.execute(select(
+                MarketData.ticker, func.min(MarketData.timestamp), func.max(MarketData.timestamp)
+            ).group_by(MarketData.ticker))}
+    tickers |= {BENCHMARK, VOLATILITY_INDEX}
+    known = {ticker for ticker, bars_from_to in stored.items()
+             if _covers(*bars_from_to, oldest, datetime.now(UTC),
+                        TREND_LEAD_DAYS if ticker == BENCHMARK else 30)}
+    current = len(tickers & known)
+    tickers -= known
+    oldest = max(oldest, datetime.now(UTC) - timedelta(days=5 * 365))
+    period = period_covering((datetime.now(UTC) - oldest).days + PRICE_LEAD_DAYS)
+    market_data.warm_up(tickers, period=period, quotes=False)
+
+    missing, bars = [], 0
+    now = datetime.now(UTC)
+    with get_scoped_session() as db:
+        for ticker in sorted(tickers):
+            frame = normalize_daily_bars(market_data.get_historical_data(ticker, period=period))
+            # By the end of the bar, not by its date: today's bar of Frankfurt or Tokyo
+            # begins on the day before in UTC, and its running price was stored as final
+            if frame is None or (frame := completed_bars(frame, now)).empty:
+                missing.append(ticker)
+                continue
+            rows = [{"ticker": ticker, "timestamp": moment.to_pydatetime().replace(tzinfo=UTC),
+                     "close": float(close)}
+                    for moment, close in frame["Close"].items()]
+            # Closes are adjusted for dividends in hindsight: replace, never mix
+            db.execute(MarketData.__table__.delete().where(MarketData.ticker == ticker))
+            for offset in range(0, len(rows), 1000):
+                db.execute(insert(MarketData.__table__).on_conflict_do_nothing(), rows[offset:offset + 1000])
+            bars += len(rows)
+    return {"downloaded": len(tickers) - len(missing), "already_current": current, "bars": bars,
+            "missing": missing}
+
+
+def _covers(
+    first: datetime, last: datetime, oldest_article: datetime, now: datetime, lead_days: int = 30
+) -> bool:
+    """Whether stored bars suffice: Yahoo blocks who downloads hundreds of histories again.
+
+    The live charts and the pipeline would be blocked as well. Four days bridge a
+    weekend with a holiday. A company listed after the first article starts late
+    for good, and is downloaded again each time. Only the benchmark needs a longer
+    lead: without 200 sessions before an article, its trend was silently neutral.
+    """
+    return last >= now - timedelta(days=4) and first <= oldest_article - timedelta(days=lead_days)
+
+
+def cmd_status(args, live: URL, target: URL) -> dict:
+    from src.models import NewsEntityMapping, ProcessedNews, RawNews
+    from src.models.database import SessionLocal
+    from src.models.predictions import MarketData
+    from src.services.backtest import holdout_start
+    from src.services.entity_queries import predictable_entity_ids
+
+    month = func.to_char(RawNews.published_at, "YYYY-MM")
+    with SessionLocal() as db:
+        months = {
+            name: {"articles": articles, "analyzed": analyzed, "with_entities": mapped}
+            for name, articles, analyzed, mapped in db.execute(
+                select(month, func.count(),
+                       func.count().filter(RawNews.news_id.in_(select(ProcessedNews.news_id))),
+                       func.count().filter(RawNews.news_id.in_(select(NewsEntityMapping.news_id))))
+                .group_by(month).order_by(month))}
+        tickers, newest = db.execute(select(
+            func.count(MarketData.ticker.distinct()), func.max(MarketData.timestamp))).one()
+        unpriced = db.scalar(select(func.count(NewsEntityMapping.entity_id.distinct())).where(
+            NewsEntityMapping.entity_id.in_(predictable_entity_ids()),
+            NewsEntityMapping.entity_id.not_in(select(MarketData.ticker))))
+    return {"months": months, "priced_tickers": tickers, "tickers_without_prices": unpriced,
+            "prices_until": f"{newest:%Y-%m-%d}" if newest else None,
+            "holdout_from": f"{holdout_start():%Y-%m-%d}",
+            "experiments": len(_experiments()),
+            "holdout_checks": sum(e["command"] == "verify" for e in _experiments())}
+
+
+# --- evaluation --------------------------------------------------------------
+
+def _experiments() -> list[dict]:
+    if not EXPERIMENT_LOG.exists():
+        return []
+    return [json.loads(line) for line in EXPERIMENT_LOG.read_text().splitlines() if line.strip()]
+
+
+def _record(command: str, **details) -> None:
+    """Keep every trial: the more there were, the less the best one means."""
+    EXPERIMENT_LOG.parent.mkdir(parents=True, exist_ok=True)
+    entry = {"at": datetime.now(UTC).isoformat(timespec="seconds"), "command": command, **details}
+    with EXPERIMENT_LOG.open("a") as file:
+        file.write(json.dumps(entry) + "\n")
+
+
+def _parameters(items: list[str]) -> dict[str, float]:
+    from src.services.backtest import parse_parameter
+
+    result = {}
+    for item in items or []:
+        name, values = parse_parameter(item)
+        if len(values) != 1:
+            raise ValueError(f"{name}: --set takes one value, tune --grid several")
+        result[name] = values[0]
+    return result
+
+
+def _load(start, end, delay):
+    from src.models.database import SessionLocal
+    from src.services.backtest import load_samples
+
+    with SessionLocal() as db:
+        samples, left_out = load_samples(db, start, end, delay)
+    if not samples:
+        raise UsageError(f"nothing to evaluate in this period (left out: {left_out or 'no articles'}) "
+                         "- see the status command")
+    return samples, left_out
+
+
+def cmd_run(args, live: URL, target: URL) -> dict:
+    """Scorecard of the time before the holdout."""
+    from src.services.backtest import (
+        before_holdout,
+        by_day,
+        by_event_type,
+        holdout_start,
+        replay,
+        summarize,
+    )
+
+    parameters = _parameters(args.set)
+    border = holdout_start(args.holdout_days)
+    samples, left_out = _load(args.start, min(args.end or border, border), args.delay)
+    trades = before_holdout(replay(samples, parameters, args.delay), border)
+    cards = summarize(trades, args.cost)
+    _record("run", parameters=parameters, net_bps={h: c.get("net_bps") for h, c in cards.items()})
+    return {"period": [f"{samples[0].as_of:%Y-%m-%d}", f"{samples[-1].as_of:%Y-%m-%d}"],
+            "samples": len(samples), "left_out": left_out, "parameters": parameters,
+            "horizon": args.horizon, "horizons": cards,
+            "by_day": by_day(trades, args.horizon, args.cost), "by_event_type": by_event_type(trades, args.horizon, args.cost)}
+
+
+def cmd_tune(args, live: URL, target: URL) -> dict:
+    """Compare combinations before the holdout, which is never touched."""
+    from src.services.backtest import holdout_start, parse_parameter, tune
+
+    grid = dict(parse_parameter(item) for item in args.grid)
+    border = holdout_start(args.holdout_days)
+    samples, _ = _load(args.start, min(args.end or border, border), args.delay)
+    result = tune(samples, grid, args.horizon, border, args.cost, args.delay)
+    result["results"] = result["results"][:args.top]
+    _record("tune", grid=grid, horizon=args.horizon, combinations=result["combinations"],
+            recommended=result["recommended"])
+    return result
+
+
+def cmd_verify(args, live: URL, target: URL) -> dict:
+    """Final check of one set of parameters on the holdout."""
+    from src.services.backtest import MIN_DAYS, compare, holdout_start
+
+    parameters = _parameters(args.set)
+    if not parameters:
+        raise UsageError("verify needs the parameters to check: --set name=value")
+    border = holdout_start(args.holdout_days)
+    samples, left_out = _load(border, None, args.delay)
+    days = len({sample.outcomes["1d"].day for sample in samples if "1d" in sample.outcomes})
+    if days < MIN_DAYS:
+        # Looking would use the holdout up without an answer
+        raise UsageError(f"the newest {args.holdout_days} days have outcomes for {days} days, {MIN_DAYS} are "
+                         "needed - nothing was checked; analyse more recent news first")
+    earlier = sum(e["command"] == "verify" for e in _experiments())
+    result = compare(samples, parameters, args.cost, args.delay)
+    _record("verify", parameters=parameters, verdict={h: r["verdict"] for h, r in result.items()})
+    return {"holdout_from": f"{border:%Y-%m-%d}", "samples": len(samples), "left_out": left_out,
+            "parameters": parameters, "earlier_holdout_checks": earlier, "horizons": result}
+
+
+def cmd_params(args, live, target) -> dict:
+    from src.services.backtest import PARAMETERS, default_parameters
+
+    values = default_parameters()
+    return {name: {"live": values[name], "min": low, "max": high,
+                   "where": f"{owner}.{attribute}" + (f"[{key!r}]" if key else "")}
+            for name, (owner, attribute, key, low, high) in PARAMETERS.items()}
+
+
+# --- output ------------------------------------------------------------------
+
+def _card_line(horizon: str, card: dict) -> str:
+    if not card["trades"]:
+        return f"  {horizon:>3}  no trades"
+    ic = "   -" if card["rank_ic"] is None else f"{card['rank_ic']:+.2f}"
+    return (f"  {horizon:>3}  {card['trades']:5d} trades on {card['days']:3d} days  "
+            f"hit {card['hit_rate']:5.1%} (always up {card['always_up']:5.1%})  "
+            f"net {card['net_bps']:+7.1f} bp [{card['net_bps_low']:+.0f} .. {card['net_bps_high']:+.0f}]  "
+            f"IC {ic}  {card['verdict']}")
+
+
+def show(command: str, result: dict) -> None:
+    if command == "run":
+        print(f"{result['samples']} article-ticker pairs, {' to '.join(result['period'])}, "
+              f"left out: {result['left_out'] or 'none'}")
+        for horizon, card in result["horizons"].items():
+            print(_card_line(horizon, card))
+        print("by event type:")
+        for event, row in result["by_event_type"].items():
+            print(f"  {event:12} {row['trades']:5d} trades  hit {row['hit_rate']:5.1%}  "
+                  f"net {row['net_bps']:+7.1f} bp")
+    elif command == "tune":
+        print(f"{result['combinations']} combinations, before the holdout")
+        print("live" + _card_line(result["horizon"], result["live"]))
+        for row in result["results"]:
+            print(_card_line(result["horizon"], row), f"thirds better: {row['thirds_better']}/3",
+                  row["parameters"])
+        print("recommended for verify:", result["recommended"] or "nothing - keep the live parameters")
+    elif command == "verify":
+        print(f"holdout from {result['holdout_from']}, looked at {result['earlier_holdout_checks']} "
+              "times before")
+        for horizon, row in result["horizons"].items():
+            print("live   " + _card_line(horizon, row["live"]))
+            print("changed" + _card_line(horizon, row["changed"]))
+            print(f"         {row['verdict']}", *(
+                [f"({row['difference_bps']:+.1f} bp a day, {row['difference_low']:+.0f} .. "
+                 f"{row['difference_high']:+.0f})"] if "difference_bps" in row else []))
+    else:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--json", action="store_true", help="print one JSON document")
+    parser.add_argument("--verbose", action="store_true", help="show the log of the agents")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    def add(name, function, text_, window=False, evaluation=False):
+        sub = commands.add_parser(name, help=text_)
+        sub.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+        sub.set_defaults(function=function)
+        if window:
+            sub.add_argument("--from", dest="start", type=parse_day, required=window == "required")
+            sub.add_argument("--to", dest="end", type=parse_day, help="first day left out")
+        if evaluation:
+            sub.add_argument("--holdout-days", type=positive, default=30,
+                             help="newest days kept for verify (default 30)")
+            sub.add_argument("--cost", type=float, default=10.0, help="round trip in basis points")
+            sub.add_argument("--delay", type=positive, default=30,
+                             help="minutes from publication to the prediction")
+        return sub
+
+    add("init", cmd_init, "create or migrate the backtest database")
+    add("import", cmd_import, "copy articles from the live database", window="required")
+    add("fetch", cmd_fetch, "collect past headlines", window="required").add_argument(
+        "--max-articles", type=positive, default=1000)
+    analyze = add("analyze", cmd_analyze, "analyse open articles (costs tokens)", window=True)
+    analyze.add_argument("--max-tokens", type=positive, default=300_000)
+    analyze.add_argument("--themes-only", action="store_true",
+                         help="map funds by headline, without tokens")
+    analyze.add_argument("--stored-only", action="store_true",
+                         help="map the companies of finished analyses, without tokens")
+    add("prices", cmd_prices, "download the daily prices").add_argument(
+        "--refresh", action="store_true", help="also those that are already stored")
+    add("status", cmd_status, "what the database holds")
+    add("params", cmd_params, "parameters that can be tuned")
+    run = add("run", cmd_run, "score the live or changed parameters", window=True, evaluation=True)
+    run.add_argument("--set", action="append", metavar="NAME=VALUE")
+    run.add_argument("--horizon", choices=("1d", "5d", "20d"), default="1d")
+    tuning = add("tune", cmd_tune, "compare combinations of parameters", window=True, evaluation=True)
+    tuning.add_argument("--grid", action="append", required=True, metavar="NAME=V1,V2")
+    tuning.add_argument("--horizon", choices=("1d", "5d", "20d"), default="1d")
+    tuning.add_argument("--top", type=positive, default=10)
+    verify = add("verify", cmd_verify, "final check on the newest days", evaluation=True)
+    verify.add_argument("--set", action="append", metavar="NAME=VALUE")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    configure_script_logging(logging.INFO if args.verbose else logging.WARNING)
+    logger.setLevel(logging.INFO)
+    try:
+        live = target = None
+        if args.command != "params":
+            live = live_url()
+            target = use_backtest_database(live)
+            if args.command != "init":
+                if not _reachable(target):
+                    if args.command not in DATA_COMMANDS:
+                        raise UsageError("there is no backtest database yet - fetch or import news first")
+                    cmd_init(args, live, target)
+                require_backtest_database()
+            if args.command in DATA_COMMANDS:
+                lock = lock_data()  # noqa: F841 - held until the process ends
+                cmd_init(args, live, target)
+            elif args.command == "init" and _reachable(target):
+                require_backtest_database()
+                lock = lock_data()  # noqa: F841 - held until the process ends
+        result = args.function(args, live, target)
+    except (UsageError, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    except Exception as error:
+        logger.error("%s failed (%s)", args.command, type(error).__name__, exc_info=args.verbose)
+        return 1
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+    else:
+        show(args.command, result)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

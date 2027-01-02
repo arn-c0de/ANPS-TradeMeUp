@@ -89,7 +89,7 @@ AGENT_TESTS = {
         "tier": "TIER 4: Prediction"
     },
     "agent_7": {
-        "id": "7",
+        "id": "2.5",
         "name": "Fact Verification Agent",
         "description": "Verify news claims and detect misinformation",
         "module": "src.agents.fact_verification_agent",
@@ -98,7 +98,7 @@ AGENT_TESTS = {
         "tier": "TIER 3: Analysis"
     },
     "agent_8": {
-        "id": "8",
+        "id": "5.6",
         "name": "Correlation Analysis Agent",
         "description": "Analyze correlations between news and market movements",
         "module": "src.agents.correlation_analysis_agent",
@@ -107,7 +107,7 @@ AGENT_TESTS = {
         "tier": "TIER 3: Analysis"
     },
     "agent_9": {
-        "id": "9",
+        "id": "5.5",
         "name": "Signal Decay Agent",
         "description": "Track news impact decay over time",
         "module": "src.agents.signal_decay_agent",
@@ -116,7 +116,7 @@ AGENT_TESTS = {
         "tier": "TIER 3: Analysis"
     },
     "agent_10": {
-        "id": "10",
+        "id": "7.5",
         "name": "Scenario Generation Agent",
         "description": "Generate market scenarios based on news",
         "module": "src.agents.scenario_generation_agent",
@@ -124,7 +124,7 @@ AGENT_TESTS = {
         "tier": "TIER 4: Prediction"
     },
     "agent_11": {
-        "id": "11",
+        "id": "6.5",
         "name": "Confidence Calibration Agent",
         "description": "Calibrate prediction confidence levels",
         "module": "src.agents.confidence_calibration_agent",
@@ -132,7 +132,7 @@ AGENT_TESTS = {
         "tier": "TIER 4: Prediction"
     },
     "agent_12": {
-        "id": "12",
+        "id": "7",
         "name": "Meta Strategy Agent",
         "description": "Optimize strategy selection and weighting",
         "module": "src.agents.meta_strategy_agent",
@@ -140,7 +140,7 @@ AGENT_TESTS = {
         "tier": "TIER 5: Optimization"
     },
     "agent_13": {
-        "id": "13",
+        "id": "12.5",
         "name": "Model Performance Monitor",
         "description": "Monitor and analyze model performance",
         "module": "src.agents.model_performance_monitor",
@@ -148,7 +148,7 @@ AGENT_TESTS = {
         "tier": "TIER 5: Optimization"
     },
     "agent_14": {
-        "id": "14",
+        "id": "13",
         "name": "A/B Testing Agent",
         "description": "Run A/B tests on strategies and models",
         "module": "src.agents.ab_testing_agent",
@@ -156,7 +156,7 @@ AGENT_TESTS = {
         "tier": "TIER 5: Optimization"
     },
     "simulation_engine": {
-        "id": "15",
+        "id": "8.5",
         "name": "Trading Simulation Engine",
         "description": "Validate predicted market impact, risk scoring, and trade decisions",
         "module": "src.simulations.trading_simulator",
@@ -177,7 +177,7 @@ def _tier_card(tier: str, agents: list) -> dbc.Card:
             html.H5(icon_text(_TIER_ICONS.get(number, "bot"), name)),
             html.Span(f"Tier {number}", className="text-muted small"),
         ]),
-        html.Div([_agent_row(key, info) for key, info in agents]),
+        html.Div([_agent_row(key, info) for key, info in sorted(agents, key=lambda agent: float(agent[1]["id"]))]),
     ], className="mb-3")
 
 
@@ -220,7 +220,6 @@ def create_layout():
 
         # Store for test results
         dcc.Store(id="store-test-results", data={}),
-        dcc.Interval(id="interval-test-monitor", interval=1000, disabled=True)
 
     ], fluid=True)
 

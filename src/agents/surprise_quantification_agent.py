@@ -89,7 +89,10 @@ class SurpriseQuantificationAgent:
     def _usual_surprise(self, earlier: pd.DataFrame, estimate: float) -> float:
         """How far the reports of a company usually miss the estimate, in dollars per share."""
         if len(earlier) >= MIN_EARLIER_REPORTS:
-            usual = float((earlier['reported'] - earlier['estimate']).std())
+            # Around zero, not around their mean: a company that always beats the
+            # estimate by the same amount surprises nobody when it does so again
+            misses = earlier['reported'] - earlier['estimate']
+            usual = float(((misses ** 2).sum() / (len(misses) - 1)) ** 0.5)
         else:
             usual = self.HISTORICAL_STD['eps']
         # Estimates met to the cent every time must not turn one cent into a shock
@@ -244,7 +247,9 @@ class SurpriseQuantificationAgent:
                 .join(NewsEntityMapping, RawNews.news_id == NewsEntityMapping.news_id)
                 .where(surprise_pending(), _direct_company())
                 .group_by(RawNews.news_id, RawNews.published_at)
-                .order_by(RawNews.published_at.desc())
+                # Articles without a report stay open. Newest first, more of
+                # them than the limit kept older articles from ever being read.
+                .order_by(func.random())
                 .limit(limit)
             ).all()
 

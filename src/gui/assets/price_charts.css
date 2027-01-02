@@ -7,7 +7,7 @@
 :is(.chart-toolbar, .chart-view-tools) .btn.active { color: var(--text-strong); background: rgba(var(--accent-rgb), 0.22); border-color: var(--accent); z-index: 1; }
 :is(.chart-toolbar, .chart-view-tools) .btn:disabled { opacity: 0.35; }
 .chart-toggles { display: flex; flex-wrap: wrap; gap: 0.3rem; }
-.chart-toggles .btn { border-radius: 999px; }
+.chart-toggles .btn { border-radius: 2px; }
 .chart-view-tools { display: flex; align-items: center; gap: 0.4rem; flex: none; margin-left: auto; padding-left: 0.75rem; }
 .chart-view-tools .dash-dropdown { width: 9.5rem; min-height: 28px; }
 
@@ -35,7 +35,7 @@
 .chart-actions { gap: 0.4rem; flex: 0 1 auto; }
 .chart-actions .btn { flex: none; min-height: 24px; padding: 0.1rem 0.45rem; font-size: 0.72rem; }
 .chart-symbol { font-size: 0.9rem; font-weight: 650; color: var(--text-strong); }
-.chart-period { padding: 0 0.35rem; font-size: 0.68rem; color: var(--muted); border: 1px solid var(--border-strong); border-radius: 4px; }
+.chart-period { padding: 0 0.35rem; font-size: 0.68rem; color: var(--muted); border: 1px solid var(--border-strong); border-radius: 2px; }
 .chart-price { font-size: 0.9rem; font-weight: 600; color: var(--text-strong); font-variant-numeric: tabular-nums; }
 .chart-change { font-variant-numeric: tabular-nums; }
 .chart-fact, .chart-updated { color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -43,7 +43,7 @@
 .chart-fact b { font-weight: 600; color: var(--text); }
 
 .level-chips { display: flex; gap: 0.3rem; min-width: 0; overflow-x: auto; scrollbar-width: none; }
-.level-chip { display: inline-flex; align-items: center; gap: 0.3rem; flex: none; padding: 0.05rem 0.45rem; font-size: 0.7rem; color: var(--text); background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: 999px; }
+.level-chip { display: inline-flex; align-items: center; gap: 0.3rem; flex: none; padding: 0.05rem 0.45rem; font-size: 0.7rem; color: var(--text); background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: 2px; }
 .level-chip small { color: var(--muted); font-variant-numeric: tabular-nums; }
 .level-chip:hover { background: var(--surface-3); }
 .level-dot { width: 7px; height: 7px; border-radius: 50%; }
@@ -57,10 +57,20 @@
 @keyframes chart-loading { from { background-position: -70% 0; } to { background-position: 170% 0; } }
 @media (prefers-reduced-motion: reduce) { #chart-display-area[data-dash-is-loading]::before { animation: none; background: var(--accent); } }
 
+/* Above the charts in fullscreen, which are at 3000 */
+#chart-news-panel { z-index: 3100; --bs-offcanvas-width: 380px; --bs-offcanvas-bg: var(--surface); }
+/* It is attached to the page, so it would stay open over the other tabs */
+body:not(:has(.tab-pane.active #chart-workspace)) #chart-news-panel { display: none; }
+/* Beside the charts where there is room, otherwise over them */
+@media (min-width: 1200px) { body:has(#chart-news-panel.show) #chart-workspace { padding-right: 372px !important; } }
+
 /* Less important values give way in narrow panels */
 .chart-panel { container-type: inline-size; }
+@container (max-width: 1150px) { .chart-fact-extra { display: none; } }
 @container (max-width: 760px) { .chart-fact, .chart-updated { display: none; } }
 @container (max-width: 460px) { .chart-actions .icon-text span, .level-chips { display: none; } }
+/* All buttons stay in reach; the facts give way */
+@container (max-width: 460px) { .chart-head .chart-actions { flex: none; gap: 0.2rem; } .chart-head .chart-facts { flex: 1 1 0; gap: 0.45rem; } .chart-facts :is(.chart-period, .company-logo) { display: none; } .chart-facts .chart-change { overflow: hidden; text-overflow: ellipsis; } }
 @media (max-width: 900px) {
     .chart-tabs-row { flex-wrap: wrap; row-gap: 0.4rem; }
     .chart-grid:is(.split-h, .quad) { grid-template-columns: minmax(0, 1fr) !important; grid-template-rows: none; grid-auto-rows: 380px; height: auto; }
@@ -72,18 +82,26 @@
 .chart-price-tag { position: absolute; z-index: 5; padding: 0 4px; font-size: 11px; line-height: 17px; color: var(--text-strong); background: var(--border-strong); border-radius: 2px; transform: translateY(-50%); pointer-events: none; font-variant-numeric: tabular-nums; }
 
 /* Same bar in the other charts while pointing at one of them */
-.chart-linked-line { position: absolute; z-index: 4; width: 0; border-left: 1px dotted #66728a; pointer-events: none; }
+.chart-linked-line { position: absolute; z-index: 4; width: 0; border-left: 1px dotted #6d757c; pointer-events: none; }
 
 /* Measured range: covers the price pane and clips its content */
 #chart-display-area.measuring .nsewdrag { cursor: crosshair !important; }
 .chart-measure { --tone: var(--success-rgb); position: absolute; z-index: 5; overflow: hidden; pointer-events: none; }
 .chart-measure.down { --tone: var(--danger-rgb); }
 .chart-measure > div { position: absolute; background: rgba(var(--tone), 0.14); border: 1px solid rgb(var(--tone)); }
-.chart-measure > span { position: absolute; padding: 0 6px; font-size: 11px; line-height: 18px; white-space: nowrap; color: var(--text-strong); background: var(--surface-3); border-radius: 3px; transform: translateX(-50%); font-variant-numeric: tabular-nums; }
+.chart-measure > span { position: absolute; padding: 0 6px; font-size: 11px; line-height: 18px; white-space: nowrap; color: var(--text-strong); background: var(--surface-3); border-radius: 2px; transform: translateX(-50%); font-variant-numeric: tabular-nums; }
 
-.chart-latest { position: absolute; z-index: 5; padding: 0 0.55rem; font-size: 0.7rem; line-height: 22px; color: var(--text-strong); background: var(--surface-3); border: 1px solid var(--border-strong); border-radius: 999px; }
+.chart-latest { position: absolute; z-index: 5; padding: 0 0.55rem; font-size: 0.7rem; line-height: 22px; color: var(--text-strong); background: var(--surface-3); border: 1px solid var(--border-strong); border-radius: 2px; }
 .chart-latest:hover { border-color: var(--accent); }
 .chart-latest[hidden], .chart-linked-line[hidden] { display: none; }
+
+/* Names at the end of compared lines, over the numbers of the axis */
+.chart-line-name { position: absolute; z-index: 3; max-width: 62px; padding: 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.68rem; font-weight: 600; line-height: 16px; color: #0a0b0c; border-radius: 2px; pointer-events: none; }
+
+/* Offer to open a closed chart again, also above the fullscreen view */
+.chart-undo { position: fixed; z-index: 3200; left: 50%; bottom: 1.5rem; transform: translateX(-50%); display: flex; align-items: center; gap: 1rem; padding: 0.5rem 1rem; font-size: 0.82rem; color: var(--text-strong); background: var(--surface-3); border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4); }
+.chart-undo button { padding: 0; font-weight: 600; color: var(--accent); background: none; border: 0; }
+.chart-undo button:hover { text-decoration: underline; }
 
 /* Above the fullscreen view */
 .chart-help { z-index: 3100; max-width: 26rem; }

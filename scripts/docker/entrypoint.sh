@@ -28,11 +28,30 @@ PY
 
 mode="${1:-api}"
 
-case "$mode" in
-  api)
-    wait_for_db
+upgrade_database() {
     alembic upgrade head
     python scripts/db/init_database.py
+}
+
+case "$mode" in
+  db-init)
+    wait_for_db
+    upgrade_database
+    python -m scripts.db.configure_runtime_roles
+    if [ -n "${DASHBOARD_POSTGRES_USER:-}" ]; then
+      backtest_state=$(python -m scripts.db.prepare_backtest_database)
+      if [ "$backtest_state" = initialize ]; then
+        POSTGRES_USER="$DASHBOARD_POSTGRES_USER" POSTGRES_PASSWORD="$DASHBOARD_POSTGRES_PASSWORD" \
+          API_POSTGRES_PASSWORD= WORKER_POSTGRES_PASSWORD= DASHBOARD_POSTGRES_PASSWORD= \
+          python scripts/backtest.py --json init >/dev/null
+      fi
+    fi
+    ;;
+  api|api-server)
+    wait_for_db
+    if [ "$mode" = api ]; then
+      upgrade_database
+    fi
     exec uvicorn src.api.main:app --host 0.0.0.0 --port 8000
     ;;
   gui)

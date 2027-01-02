@@ -18,13 +18,18 @@ from plotly.utils import PlotlyJSONEncoder
 
 LIVE_TABS = (
     "dashboard", "news", "predictions", "simulations", "statistics", "control", "system",
-    "portfolio",
+    "portfolio", "graph",
 )
+
+# Tabs with callbacks that run when the tab is opened, but not on every tick
+_TABS_LOADED_ON_OPENING = ("predictions", "simulations", "charts", "system", "databases", "settings")
 
 # Seconds between refreshes for tabs that need it less often than every interval.
 # Statistics runs a dozen aggregations over days of data on each refresh, and the
-# quotes behind the portfolio are cached for a minute.
-_SLOW_TABS = {"statistics": 30, "portfolio": 60}
+# quotes behind the portfolio are cached for a minute. The simulation table is
+# built from 200 rows each time, and only a pipeline run adds to it; what the
+# user changes refreshes it at once.
+_SLOW_TABS = {"statistics": 30, "portfolio": 60, "simulations": 15, "graph": 120}
 
 # Opening a tab always refreshes it. Half an interval of tolerance keeps timer
 # jitter from delaying a slow refresh by a whole interval.
@@ -44,6 +49,22 @@ function(n_intervals, activeTab) {{
 """
 
 
+# The dashboard has cards that follow the pipeline, and others whose data is reused
+# for a minute. Asking for the latter every time made three requests per second.
+CALM_TICK = "tick-dashboard-calm"
+_CALM_SECONDS = 30
+
+_ADVANCE_CALM_TICK = f"""
+function(tick) {{
+    // The page load itself filled the cards
+    const last = window.tradeMeUpCalmTick || (window.tradeMeUpCalmTick = window.performance.timeOrigin);
+    if (!tick || tick - last < {_CALM_SECONDS * 1000 - 2500}) {{ return window.dash_clientside.no_update; }}
+    window.tradeMeUpCalmTick = tick;
+    return tick;
+}}
+"""
+
+
 # Tables with thousands of components. Dash notifies every mounted component on
 # every state change, visible or not, so these are only mounted while their tab
 # is open. Their callbacks must fill them on opening and skip hidden tabs.
@@ -52,15 +73,46 @@ LARGE_TABLES = {
     "predictions-table": "predictions",
     "simulation-table": "simulations",
     "logs-table-container": "system",
+    "top-positive-entities": "statistics",
+    "top-negative-entities": "statistics",
+    "entity-details-table": "statistics",
+    "db-news-table-container": "databases",
+    "db-pred-table-container": "databases",
+    "db-sim-table-container": "databases",
 }
 # Of these, the ones refreshed on every tick; resent only when they changed
-_TICKING_TABLES = ("news-feed", "simulation-table")
+_TICKING_TABLES = ("news-feed", "simulation-table", "top-positive-entities", "top-negative-entities",
+                   "entity-details-table")
 
+# Removing thousands of components takes a while, so the opened tab loads first.
+# Going back within that time finds the tables still in place.
+_UNMOUNT_DELAY_MS = 1500
+
+# Without its digest, a table counts as not shown and is sent again
 _UNMOUNT_HIDDEN_TABLES = f"""
 function(activeTab) {{
+    const tables = {json.dumps(LARGE_TABLES)};
+    const ticking = {json.dumps(_TICKING_TABLES)};
+    clearTimeout(window.tradeMeUpUnmount);
+    window.tradeMeUpUnmount = setTimeout(function() {{
+        Object.keys(tables).forEach(function(table) {{
+            const shown = document.getElementById(table);
+            if (tables[table] === activeTab || !shown || !shown.childElementCount) {{ return; }}
+            window.dash_clientside.set_props(table, {{children: null}});
+            if (ticking.includes(table)) {{
+                window.dash_clientside.set_props("digest-" + table, {{data: null}});
+            }}
+        }});
+    }}, {_UNMOUNT_DELAY_MS});
+}}
+"""
+
+_MARK_OPENED_TAB = f"""
+function(activeTab) {{
     const keep = window.dash_clientside.no_update;
-    const tabs = {list(LARGE_TABLES.values()) + [LARGE_TABLES[table] for table in _TICKING_TABLES]};
-    return tabs.map(function(tab) {{ return tab === activeTab ? keep : null; }});
+    return {list(_TABS_LOADED_ON_OPENING)}.map(function(tab) {{
+        return tab === activeTab ? Date.now() : keep;
+    }});
 }}
 """
 
@@ -78,6 +130,8 @@ def tick_stores() -> list:
     """Stores holding the ticks; part of the app layout."""
     return [
         *(dcc.Store(id=_tick_id(tab)) for tab in LIVE_TABS),
+        dcc.Store(id=CALM_TICK),
+        *(dcc.Store(id=_opened_id(tab)) for tab in _TABS_LOADED_ON_OPENING),
         *(dcc.Store(id=_digest_id(component)) for component in sorted(_live_components)),
     ]
 
@@ -85,6 +139,27 @@ def tick_stores() -> list:
 def tab_tick(tab_id: str) -> Input:
     """Callback input that fires every interval while ``tab_id`` is visible."""
     return Input(_tick_id(tab_id), "data")
+
+
+def calm_tick() -> Input:
+    """Like ``tab_tick("dashboard")``, for cards that seldom change: every 30 seconds."""
+    return Input(CALM_TICK, "data")
+
+
+def _opened_id(tab_id: str) -> str:
+    if tab_id not in _TABS_LOADED_ON_OPENING:
+        raise ValueError(f"Tab does not announce its opening: {tab_id!r}")
+    return f"opened-{tab_id}"
+
+
+def tab_opened(tab_id: str) -> Input:
+    """Callback input that fires when the user opens ``tab_id``.
+
+    Never listen to ``tabs.active_tab`` on the server: such a callback is sent for
+    every tab the user opens, and the browser sends the requests one after the
+    other, so the data of the opened tab waits for the answers of all others.
+    """
+    return Input(_opened_id(tab_id), "data")
 
 
 def active_tab_state() -> State:
@@ -111,22 +186,39 @@ def send_if_changed(content, shown_digest: str | None) -> tuple:
     return content, digest
 
 
-def live_callback(app, output, inputs, state=(), **kwargs):
+# Checklist of the dashboard with the ids of the cards the user does not want to see
+HIDDEN_CARDS = "overview-hidden"
+
+
+def live_callback(app, output, inputs, state=(), card=None, **kwargs):
     """``app.callback`` for content that refreshes on a tick.
 
     Content the browser already shows is not sent again. That saves the transfer
     and the redraw, and keeps what the user did to it, such as a zoomed chart.
     Nothing else may write these outputs, or the comparison goes wrong.
+
+    ``card`` is the id of the dashboard card around the content: while it is hidden,
+    the function does not run and the browser is sent nothing but an empty card.
     """
     outputs = list(output) if isinstance(output, (list, tuple)) else [output]
     inputs = list(inputs) if isinstance(inputs, (list, tuple)) else [inputs]
     component = outputs[0].component_id
     _live_components.add(component)
+    if card:
+        inputs.insert(0, Input(HIDDEN_CARDS, "value"))  # first, so that showing it again loads it
 
     def decorator(func):
         @functools.wraps(func)
         def wrapper(*args):
             *args, shown_digest = args
+            if card:
+                hidden, *args = args
+                if card in (hidden or ()):
+                    if any(o.component_property != "children" for o in outputs):
+                        raise dash.exceptions.PreventUpdate  # a chart without a figure turns white
+                    empty = None if len(outputs) == 1 else [None] * len(outputs)
+                    content, digest = send_if_changed(empty, shown_digest)
+                    return (*content, digest) if len(outputs) > 1 else (content, digest)
             content, digest = send_if_changed(func(*args), shown_digest)
             return (*content, digest) if len(outputs) > 1 else (content, digest)
 
@@ -149,9 +241,16 @@ def register_tick_callback(app) -> None:
         prevent_initial_call=True,
     )
     app.clientside_callback(
+        _ADVANCE_CALM_TICK, Output(CALM_TICK, "data"), tab_tick("dashboard"), prevent_initial_call=True,
+    )
+    app.clientside_callback(
+        _MARK_OPENED_TAB,
+        [Output(_opened_id(tab), "data") for tab in _TABS_LOADED_ON_OPENING],
+        Input("tabs", "active_tab"),
+        prevent_initial_call=True,
+    )
+    app.clientside_callback(
         _UNMOUNT_HIDDEN_TABLES,
-        [Output(table, "children", allow_duplicate=True) for table in LARGE_TABLES]
-        + [Output(_digest_id(table), "data", allow_duplicate=True) for table in _TICKING_TABLES],
         Input("tabs", "active_tab"),
         prevent_initial_call=True,
     )

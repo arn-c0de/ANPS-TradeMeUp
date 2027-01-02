@@ -143,9 +143,12 @@ def test_distribution_follows_the_volatility_of_the_ticker(agent):
     assert bond['expected_return']['sigma'] == pytest.approx(0.003 * 5 ** 0.5)
     assert bond['expected_return']['mean'] < unknown['expected_return']['mean'] \
         < chip['expected_return']['mean']
-    # A bond fund hardly ever leaves the 1% band that counts as flat
-    assert bond['direction_probabilities']['flat'] > 0.7
-    assert chip['direction_probabilities']['flat'] < 0.1
+    # "Flat" is measured in the ticker's own volatility: the same news gives
+    # both the same chances, inside bands of very different width
+    assert bond['direction_probabilities']['flat'] == pytest.approx(
+        chip['direction_probabilities']['flat'])
+    assert chip['expected_return']['flat_band'] == pytest.approx(
+        20 * bond['expected_return']['flat_band'])
 
 
 def test_price_features_ignore_bars_after_the_prediction(monkeypatch):
@@ -171,3 +174,26 @@ def test_price_features_ignore_bars_after_the_prediction(monkeypatch):
     first_open = list(index.strftime('%m-%d')).index('04-20')
     assert price_features(closes[:first_open] + [500.0] * (60 - first_open)) == before
     assert price_features([None] * 50 + closes[50:])['daily_volatility'] == 0.0
+
+
+def test_confidence_is_the_chance_of_the_call_being_right(agent):
+    clear = agent._predict_with_heuristics(features(impact=0.8, sentiment=0.8), '5d')
+    weak = agent._predict_with_heuristics(features(impact=0.3, sentiment=0.4), '5d')
+    none = agent._predict_with_heuristics(features(impact=0.9, sentiment=0.0), '5d')
+
+    # A clear signal has to be able to pass the 0.55 the simulator asks for
+    assert clear['confidence'] > 0.6
+    assert 0.5 < weak['confidence'] < 0.55
+    # Without a signal the call is "flat", which is right about one time in three
+    assert none['direction_probabilities']['flat'] == max(none['direction_probabilities'].values())
+    assert none['confidence'] < 0.5
+    # A longer horizon claims less, but an even call stays even
+    assert agent._predict_with_heuristics(features(impact=0.8, sentiment=0.8), '20d')['confidence'] \
+        < clear['confidence']
+    assert agent._horizon_adjusted_confidence(0.5, '20d') == 0.5
+
+
+def test_confidence_treats_both_directions_alike(agent):
+    up = agent._predict_with_heuristics(features(impact=0.7, sentiment=0.6), '5d')
+    down = agent._predict_with_heuristics(features(impact=0.7, sentiment=-0.6), '5d')
+    assert up['confidence'] == pytest.approx(down['confidence'])

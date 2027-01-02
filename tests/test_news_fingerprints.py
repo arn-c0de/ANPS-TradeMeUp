@@ -12,9 +12,9 @@ from src.agents.content_understanding_agent import ContentUnderstandingAgent
 from src.agents.data_quality_agent import DataQualityAgent
 from src.agents.ingestion_agent import MAX_ARTICLE_REVISIONS, IngestionAgent, NewsArticle
 from src.config.settings import settings
-from src.gui.tabs.databases import _delete_news_cascade, _get_news_page
+from src.gui.tabs.databases.records import _delete_news_cascade, _get_news_page
 from src.gui.tabs.news import EVENT_TYPES, get_news_feed
-from src.models.data_quality import DataQualityScore
+from src.models.data_quality import MIN_ANALYSIS_QUALITY, DataQualityScore
 from src.models.database import SessionLocal, engine
 from src.models.entities import Entity
 from src.models.news_fingerprint import NewsFingerprint
@@ -331,3 +331,17 @@ def test_results_for_a_changed_or_deleted_article_are_not_stored(run, monkeypatc
             ProcessedNews.news_id.in_(ids)))) == ids[:1]
         assert lock_unchanged(db, articles) == {str(ids[0])}
         db.rollback()
+
+
+@pytest.mark.requires_database
+def test_a_short_article_that_is_analysed_counts_as_valid(run):
+    agent = DataQualityAgent()
+    agent.process_batch(10_000)  # leftovers of other tests
+    with SessionLocal() as db:
+        IngestionAgent(db)._save_articles([_article(run, body="A short teaser of a feed.")])
+        news_id = _stored(db, run)[0].news_id
+    stats = agent.process_batch()
+    with SessionLocal() as db:
+        score = db.scalar(select(DataQualityScore.quality_score).where(DataQualityScore.news_id == news_id))
+    assert score >= MIN_ANALYSIS_QUALITY
+    assert (stats["valid"], stats["low_quality"]) == (1, 0)

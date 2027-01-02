@@ -1,4 +1,5 @@
 """Pausing the continuous pipeline from the GUI."""
+import time
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -125,4 +126,8 @@ def test_lock_state_is_visible_without_taking_the_lock():
         assert held is not None
         assert is_pipeline_locked(PipelineLock.CONTINUOUS)
         assert not is_pipeline_locked(PipelineLock.WORK)
+    # The server frees the lock only once it has noticed the closed connection
+    deadline = time.monotonic() + 5
+    while is_pipeline_locked(PipelineLock.CONTINUOUS) and time.monotonic() < deadline:
+        time.sleep(0.02)
     assert not is_pipeline_locked(PipelineLock.CONTINUOUS)

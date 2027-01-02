@@ -6,14 +6,16 @@ import hashlib
 import json
 import logging
 import threading
+import time
 from collections.abc import Callable
+from contextlib import contextmanager
 from functools import wraps
 from itertools import islice
 from typing import Any
 
 import redis
 
-from src.utils.redact import redact_url
+from src.utils.redact import redact_text, redact_url
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +23,7 @@ logger = logging.getLogger(__name__)
 # at first use rather than stalling every request behind it.
 REDIS_CONNECT_TIMEOUT = 5
 CACHE_DELETE_BATCH_SIZE = 200
+RETRY_SECONDS = 60  # until an unreachable Redis is tried again
 
 
 class DatabaseCache:
@@ -37,19 +40,23 @@ class DatabaseCache:
             enabled: Enable/disable caching (for testing)
         """
         self.enabled = enabled
+        self.failed_at: float | None = None  # monotonic time at which Redis was unreachable
 
         if not enabled:
             logger.info("Database caching is disabled")
             self.redis = None
             return
 
+        password = None
         if url is None:
             from src.config.settings import settings
             url = settings.redis_url
+            password = settings.redis_password.get_secret_value() or None
 
         try:
             self.redis = redis.Redis.from_url(
                 url,
+                password=password,
                 decode_responses=True,
                 socket_connect_timeout=REDIS_CONNECT_TIMEOUT,
                 socket_timeout=REDIS_CONNECT_TIMEOUT,
@@ -61,8 +68,9 @@ class DatabaseCache:
         except Exception as e:
             # Caching is an optimisation, never a requirement: fall back to
             # querying the database directly.
-            logger.warning(f"Redis unavailable, caching disabled: {e}")
+            logger.warning("Redis unavailable, caching disabled: %s", redact_text(str(e)))
             self.enabled = False
+            self.failed_at = time.monotonic()
             self.redis = None
 
     def get(self, key: str) -> Any | None:
@@ -85,7 +93,7 @@ class DatabaseCache:
                 return json.loads(value)
             logger.debug(f"Cache MISS: {key}")
         except Exception as e:
-            logger.error(f"Cache get error for {key}: {e}")
+            logger.error("Cache get error for %s: %s", key, redact_text(str(e)))
 
         return None
 
@@ -109,7 +117,7 @@ class DatabaseCache:
             )
             logger.debug(f"Cache SET: {key} (TTL: {ttl}s)")
         except Exception as e:
-            logger.error(f"Cache set error for {key}: {e}")
+            logger.error("Cache set error for %s: %s", key, redact_text(str(e)))
 
     def delete(self, pattern: str):
         """
@@ -129,7 +137,7 @@ class DatabaseCache:
             if deleted:
                 logger.info("Cache invalidated: %d keys matching %r", deleted, pattern)
         except Exception as e:
-            logger.error(f"Cache delete error for pattern {pattern}: {e}")
+            logger.error("Cache delete error for pattern %s: %s", pattern, redact_text(str(e)))
 
     def invalidate_all(self):
         """Flush entire cache database"""
@@ -140,7 +148,7 @@ class DatabaseCache:
             self.redis.flushdb()
             logger.warning("Entire cache database flushed!")
         except Exception as e:
-            logger.error(f"Cache flush error: {e}")
+            logger.error("Cache flush error: %s", redact_text(str(e)))
 
     def get_stats(self) -> dict:
         """Get cache statistics"""
@@ -157,8 +165,9 @@ class DatabaseCache:
                 'memory_used': self.redis.info('memory').get('used_memory_human', 'unknown')
             }
         except Exception as e:
-            logger.error(f"Error getting cache stats: {e}")
-            return {'enabled': True, 'error': str(e)}
+            message = redact_text(str(e))
+            logger.error("Error getting cache stats: %s", message)
+            return {'enabled': True, 'error': message}
 
 
 _db_cache: DatabaseCache | None = None
@@ -170,7 +179,8 @@ def get_db_cache() -> DatabaseCache:
 
     Deliberately lazy: connecting at import time stalled every process that
     merely imports this module for up to socket_connect_timeout seconds when
-    Redis is unreachable, including test collection.
+    Redis is unreachable, including test collection. If it was unreachable, it is
+    tried again after a while: it may only have started later than this process.
     """
     global _db_cache
 
@@ -178,6 +188,14 @@ def get_db_cache() -> DatabaseCache:
         with _db_cache_lock:
             if _db_cache is None:
                 _db_cache = DatabaseCache(enabled=True)
+    elif _db_cache.failed_at is not None and time.monotonic() - _db_cache.failed_at >= RETRY_SECONDS:
+        # One thread tries, the others go on without a cache
+        if _db_cache_lock.acquire(blocking=False):
+            try:
+                if _db_cache.failed_at is not None and time.monotonic() - _db_cache.failed_at >= RETRY_SECONDS:
+                    _db_cache = DatabaseCache(enabled=True)
+            finally:
+                _db_cache_lock.release()
 
     return _db_cache
 
@@ -221,7 +239,28 @@ def _key_fragment(value: Any) -> str | None:
     return "#" + hashlib.blake2b(blob.encode(), digest_size=8).hexdigest()
 
 
-def cached_query(key_prefix: str, ttl: int = 60):
+# Cache key -> [lock, number of threads that hold or wait for it]
+_flights: dict[str, list] = {}
+_flights_guard = threading.Lock()
+
+
+@contextmanager
+def _single_flight(key: str):
+    """Let one thread of this process compute ``key``; the others wait for its result."""
+    with _flights_guard:
+        flight = _flights.setdefault(key, [threading.Lock(), 0])
+        flight[1] += 1
+    try:
+        with flight[0]:
+            yield
+    finally:
+        with _flights_guard:
+            flight[1] -= 1
+            if not flight[1]:
+                _flights.pop(key, None)
+
+
+def cached_query(key_prefix: str, ttl: int = 60, skip_empty: bool = False):
     """
     Decorator for caching database queries.
 
@@ -238,6 +277,8 @@ def cached_query(key_prefix: str, ttl: int = 60):
     Args:
         key_prefix: Prefix for cache key
         ttl: Time to live in seconds
+        skip_empty: Do not keep an empty result, for functions that return
+            one when the query failed
 
     Returns:
         Decorated function
@@ -263,14 +304,22 @@ def cached_query(key_prefix: str, ttl: int = 60):
             cached = db_cache.get(cache_key)
             if cached is not None:
                 return cached
+            if not db_cache.enabled:
+                return func(*args, **kwargs)
 
-            result = func(*args, **kwargs)
+            # Callbacks of one refresh ask for the same data at the same moment
+            with _single_flight(cache_key):
+                cached = db_cache.get(cache_key)
+                if cached is not None:
+                    return cached
 
-            # Store in cache (only if result is not None)
-            if result is not None:
-                db_cache.set(cache_key, result, ttl)
+                result = func(*args, **kwargs)
 
-            return result
+                # Store in cache (only if result is not None)
+                if result is not None and (result or not skip_empty):
+                    db_cache.set(cache_key, result, ttl)
+
+                return result
 
         # Add cache control methods to function
         wrapper.cache_invalidate = lambda: db_cache.delete(f"{key_prefix}:*")

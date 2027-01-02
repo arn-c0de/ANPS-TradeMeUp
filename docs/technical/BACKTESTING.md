@@ -1,0 +1,98 @@
+# Backtesting and tuning
+
+`scripts/backtest.py` replays past news with the code of the live agents and compares the
+predictions with the prices that followed. It works in a database of its own,
+`<live database>_backtest`. The live database is only read, and only by `import`.
+
+Python runs it directly on the host; `./run.sh backtest ...` runs the same in the container.
+`analyze` needs the container, because only there the key of the language model is set. The
+container uses the code of the checkout, so no restart is needed after a change.
+
+The dashboard offers the same under **Simulations > Backtest**: choose periods, fetch, analyse,
+load prices, test, compare and check, with progress and the results of earlier tests. It starts
+this script in the background (`src/services/backtest_jobs.py`) and keeps the last 100 jobs in
+`logs/backtest/jobs`. A restart of the dashboard ends a running job; start it again to continue.
+
+Only one of `import`, `fetch`, `analyze` and `prices` runs at a time, whoever started it. They
+create and migrate the database when needed.
+
+## Workflow
+
+Compose installations with a dedicated dashboard database login prepare the
+backtest database at startup. The dashboard owns the backtest schema and can
+apply backtest migrations there. Live database migrations run in the separate
+database initialization service.
+
+```bash
+python scripts/backtest.py init
+python scripts/backtest.py import --from 2026-07-01 --to 2026-08-01   # from the live database
+python scripts/backtest.py fetch --from 2026-09-01 --to 2026-10-01    # or headlines of Reuters
+./run.sh backtest analyze --max-tokens 300000                         # costs tokens
+python scripts/backtest.py prices
+python scripts/backtest.py run                                        # live parameters
+python scripts/backtest.py tune --grid threshold=0.4,0.5 --grid exposure.indirect=0.6,0.8
+python scripts/backtest.py verify --set threshold=0.5
+```
+
+`params` lists what can be tuned and where the value lives, `status` what the database holds.
+`prices` only loads what is missing or older than four days. Use `--refresh` sparingly: Yahoo
+blocks an address after a few hundred requests, and the live pipeline shares it.
+After `prices`, the commands `run`, `tune` and `verify` need no network and repeat exactly.
+
+- `fetch` takes about 15 seconds per day of news. Google refuses faster requests. It delivers
+  headlines, rarely the text of an article.
+- `analyze` spreads the budget evenly over the days, because 20 days with 5 articles tell more
+  than one day with 100. An article costs about 2,400 tokens. It works in batches of 20 and stops
+  after the one that exceeds the budget. Call it again to continue; `--from` and `--to` limit it. Its answer names the tokens used and the
+  articles still open, which tells the cost of the rest.
+- `analyze --stored-only` maps the companies that finished analyses already name. Free, and also
+  runs on the host.
+- `analyze --themes-only` maps funds by the words of the headline and costs nothing. A later
+  full `analyze` replaces these mappings.
+
+## Rules for tuning, also for agents
+
+1. **Tune on old news, decide on new news.** `run` and `tune` never see the newest 30 days
+   (`--holdout-days`), nor trades that reach into them. Only `verify` does.
+2. **Use `verify` once per idea.** Every look at the holdout uses it up. Its answer contains
+   `earlier_holdout_checks`; do not try variants until one passes. It refuses while fewer than
+   20 days have outcomes, and then does not count.
+3. **Follow `recommended`.** `tune` names a combination only if it has enough trades and beats
+   the live parameters in each third of the period. `null` means: change nothing.
+4. **Change a live value only if `verify` says `better`** for the tuned horizon. `params` shows
+   the place. Name the numbers in the commit message and adjust the tests that state the value.
+5. **`too little data` is no result.** It needs 100 trades on 20 days at least. Get more news
+   instead of a finer grid.
+6. Every run is kept in `logs/backtest/experiments.jsonl`. Look there before you repeat one.
+
+Add `--json` for one JSON document on stdout. Exit codes: 0 done, 1 failed, 2 wrong usage or
+nothing to evaluate.
+
+## What the numbers mean
+
+| Field | Meaning |
+|---|---|
+| `net_bps` | Return per trade beyond the S&P 500 fund and after costs, in basis points (100 = 1%). Decides |
+| `net_bps_low`, `net_bps_high` | 95% interval. Draws whole days, because trades of one day move together, and as many neighbouring ones as the horizon has sessions, because their returns overlap |
+| `hit_rate`, `always_up` | Share of right directions, and that of a buyer of the same securities |
+| `rank_ic` | Rank correlation of expected and realised returns. 0 is none, 0.05 is good |
+| `brier` | Error of the confidence. 0.25 is a coin flip, lower is better |
+
+## Method and limits
+
+- `fetch` only learns the day of an article, not the time. Such an article counts from the end of
+  its day, so its trade starts up to a day later than that of the live pipeline. What happens in
+  the first hours after a report can only be tested with articles that were collected live.
+- A prediction is made 30 minutes after publication (`--delay`) and bought at the next close.
+  Volatility and market regime come from sessions that were over by then.
+- Several articles on one security that would be traded at the same close count as one trade, the first. News from
+  Friday evening to Monday is one trade.
+- A verdict needs 100 trades on 20 days, over 20 sessions on 80 days. Shorter periods, such as the
+  default holdout of 30 days, can only judge the horizons of 1 and 5 sessions.
+- Costs are 10 basis points per round trip (`--cost`).
+- Trained models are left out: they may have learned from the same articles.
+- **The language model may know the outcome of old news.** News from before the end of its
+  training looks better than it will be live. Such results are good for a comparison of
+  parameters and no proof of an edge.
+- Prices are those of today's listings. Companies that were taken over or went bankrupt are
+  missing, which flatters the result.

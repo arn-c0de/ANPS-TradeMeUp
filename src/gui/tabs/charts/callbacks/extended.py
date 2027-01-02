@@ -6,6 +6,7 @@ module only registers them in the required order.
 """
 
 from .chart_clicks import register_chart_click_callbacks
+from .company_news import register_company_news_callbacks
 from .export import register_export_callbacks
 from .overlay_lists import register_overlay_list_callbacks
 from .overlay_modal import register_overlay_modal_callbacks
@@ -32,3 +33,4 @@ def register_charts_extended(app):
     register_overlay_list_callbacks(app)
     register_chart_click_callbacks(app)
     register_export_callbacks(app)
+    register_company_news_callbacks(app)

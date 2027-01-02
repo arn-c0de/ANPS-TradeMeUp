@@ -6,8 +6,8 @@ value would let a caller append arbitrary variables (DATABASE_URL, API keys).
 
 import pytest
 
-from src.gui.tabs import settings
-from src.gui.tabs.settings import (
+from src.gui.tabs.settings import env_file as settings
+from src.gui.tabs.settings.env_file import (
     LLM_MODELS,
     _env_bool,
     _validate_model_name,
@@ -78,3 +78,18 @@ def test_settings_update_preserves_other_values(tmp_path, monkeypatch):
     assert path.read_text() == (
         "# Existing settings\nOPENAI_MODEL=gpt-4o-mini\nSECRET_KEY=fixture only\nLLM_PROVIDER=openai\n"
     )
+
+
+def test_saving_says_when_the_environment_wins(tmp_path, monkeypatch):
+    path = tmp_path / ".env.local"
+    monkeypatch.setattr(settings, "_env_local_path", lambda: path)
+
+    monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    shown = str(settings._save_settings({"LLM_PROVIDER": "openai", "OPENAI_MODEL": "gpt-4o"}, ""))
+    assert "Not saved" in shown and "LLM_PROVIDER=openai" in shown and "OPENAI_MODEL=gpt-4o" in shown
+    assert not path.exists()
+
+    for name in ("LLM_PROVIDER", "OPENAI_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    assert "Settings saved" in str(settings._save_settings({"LLM_PROVIDER": "openai", "OPENAI_MODEL": "gpt-4o"}, ""))
+    assert path.read_text() == "LLM_PROVIDER=openai\nOPENAI_MODEL=gpt-4o\n"
