@@ -6,6 +6,11 @@ All notable changes to this project will be documented in this file.
 
 ## [1.0.6] - 2027-01-01
 
+### Added (several computers)
+- `./run.sh sync`: several computers use the same database, one at a time, through a private Git repository. A start
+  loads the newest data, a stop saves it, and a start is refused while another computer is active. See
+  `docs/setup/TWO_COMPUTERS.md`
+
 ### Changed (HTTPS only)
 - Docker publishes the dashboard and the API over HTTPS only, and plain HTTP is redirected. `run.sh` creates a
   certificate authority for the installation; import `certs/ca/ca.crt` once in the browser. Filters and amounts that the

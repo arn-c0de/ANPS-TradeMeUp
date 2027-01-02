@@ -69,6 +69,8 @@ All companies, news, prices and holdings shown are made-up demo data. `scripts/d
 
 On a Linux desktop, `scripts/desktop/install.sh` adds an icon that opens, starts, restarts and stops the stack.
 
+To use the same data on a desktop and a laptop, see [docs/setup/TWO_COMPUTERS.md](docs/setup/TWO_COMPUTERS.md).
+
 `./run.sh help` lists all commands. To use Compose directly, create `.env` from `.env.example` first and set `POSTGRES_PASSWORD` and `SECRET_KEY`; Compose does not start without them. The HTTPS certificates have to exist, too:
 
 ```bash

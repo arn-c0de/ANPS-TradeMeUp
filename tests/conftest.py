@@ -7,12 +7,16 @@ left a clean checkout with a red suite. They are marked instead, and skipped
 when the database genuinely cannot be reached.
 """
 import logging
+import os
 import sys
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
+
+# Tests run run.sh, which must never touch the data shared with other computers
+os.environ["TRADEMEUP_SYNC_DIR"] = "/nonexistent/trademeup-sync"
 
 DATABASE_MARKER = "requires_database"
 

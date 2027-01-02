@@ -13,6 +13,8 @@
 #                       predictions now, in the foreground
 #   ./run.sh backup     save the database to backups/ and check the file;
 #                       changes nothing in the database
+#   ./run.sh sync       use the same data on several computers, one at a time:
+#                       status | push | takeover, see docs/setup/TWO_COMPUTERS.md
 #   ./run.sh backtest   test and tune the algorithms on past news, in a database
 #                       of its own: ./run.sh backtest --help
 #   ./run.sh resimulate back up the database, then calculate the simulations
@@ -252,6 +254,105 @@ include_running_worker() {
     if [ -n "$(docker compose --profile worker ps --status running --quiet worker 2>/dev/null)" ]; then
         export COMPOSE_PROFILES=worker
     fi
+    if sync_configured; then
+        export COMPOSE_PROFILES="${COMPOSE_PROFILES:+$COMPOSE_PROFILES,}sync"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# several computers with the same data, see scripts/sync.py
+# ---------------------------------------------------------------------------
+SYNC_DIR="${TRADEMEUP_SYNC_DIR:-$ROOT_DIR/data/sync}"
+# For the service "sync", which writes its files as the user of the host
+export TRADEMEUP_SYNC_DIR="$SYNC_DIR"
+export SYNC_UID="${SUDO_UID:-$(id -u)}" SYNC_GID="${SUDO_GID:-$(id -g)}"
+
+sync_configured() { [ -f "$SYNC_DIR/config.json" ]; }
+
+# As the user also under sudo: root has neither the SSH key nor should it own the files
+sync_tool() {
+    if [ "$(id -u)" = 0 ] && [ -n "${SUDO_UID:-}" ]; then
+        sudo -H -u "#$SUDO_UID" env TRADEMEUP_SYNC_DIR="$SYNC_DIR" python3 "$ROOT_DIR/scripts/sync.py" "$@"
+    else
+        python3 "$ROOT_DIR/scripts/sync.py" "$@"
+    fi
+}
+
+sync_dump() {
+    ( BACKUP_DIR="$SYNC_DIR/outbox" cmd_backup ) || return 1
+    local found
+    found="$(pg_query "select count(*) from pg_database where datname = current_database() || '_backtest'")" || return 1
+    [ "$found" != 1 ] || ( BACKUP_DIR="$SYNC_DIR/outbox" BACKUP_SUFFIX=_backtest cmd_backup )
+}
+
+# Before a start: become the active computer and load the newest data if it is not here
+sync_acquire() {
+    sync_configured || return 0
+    if [ "${SYNC:-}" = off ]; then
+        warn "starting without the sync"
+        sync_tool diverge
+        return
+    fi
+    info "checking which computer is active"
+    local action
+    action="$(sync_tool acquire "$@")" || die "not started"
+    if [ "$action" = current ]; then
+        ok "the newest data is already here"
+        return
+    fi
+    docker compose down
+    docker compose up -d --wait --wait-timeout "$COMPOSE_TIMEOUT" postgres || die "postgres did not start"
+    info "keeping the previous data of this computer in backups/"
+    ( cmd_backup ) || die "nothing was replaced, because the backup failed"
+    sync_restore "" "$SYNC_DIR/inbox/live.backup" || die "the data could not be loaded; the previous data is unchanged"
+    if [ -f "$SYNC_DIR/inbox/backtest.backup" ]; then
+        sync_restore _backtest "$SYNC_DIR/inbox/backtest.backup" || die "the backtest data could not be loaded"
+    fi
+    sync_tool restored
+    ok "data loaded"
+}
+
+sync_restore() {
+    docker compose exec -T postgres sh -c "$(cat "$ROOT_DIR/scripts/docker/restore-dump.sh")" sh "$1" <"$2"
+}
+
+# At a stop: save the last state and let another computer continue
+sync_release() {
+    sync_configured && sync_tool owns || return 0
+    [ -n "$(docker compose ps --status running --quiet postgres 2>/dev/null)" ] || {
+        warn "postgres is not running - this computer stays the active one"
+        return 0
+    }
+    # Nothing may be written after the dump
+    docker compose --profile worker stop proxy gui worker api sync
+    if ! sync_dump; then
+        warn "the data was not saved - this computer stays the active one"
+    elif ! sync_tool push --release; then
+        warn "not uploaded; the timer tries again while this computer is on and online"
+    fi
+}
+
+cmd_sync() {
+    case "${1:-status}" in
+        status) sync_tool status ;;
+        push)
+            require_docker
+            sync_configured || die "not set up: python3 scripts/sync.py setup NAME --remote URL"
+            stack_running || die "the stack is not running - start it first with ./run.sh start"
+            sync_dump || die "the data was not saved"
+            sync_tool push || die "the data was not uploaded"
+            docker compose --profile sync up -d --build --no-deps sync
+            ;;
+        takeover)
+            require_docker
+            sync_configured || die "not set up: python3 scripts/sync.py setup NAME --remote URL"
+            include_running_worker
+            sync_acquire --takeover
+            update_images
+            start_stack
+            ;;
+        *) die "usage: ./run.sh sync [status|push|takeover]" ;;
+    esac
 }
 
 # Code and migrations are part of the image, so an old image runs old code.
@@ -279,6 +380,7 @@ cmd_start() {
     require_docker
     keep_backtest_alive start
     include_running_worker
+    sync_acquire
     update_images
     start_stack
 }
@@ -306,7 +408,7 @@ start_stack() {
 # A pipeline started in the GUI ends with its container, the worker does not
 pipeline_hint() {
     head1 "Pipeline"
-    if [ "${COMPOSE_PROFILES:-}" = worker ]; then
+    if [[ ",${COMPOSE_PROFILES:-}," == *,worker,* ]]; then
         ok "the worker collects and analyses news"
         return
     fi
@@ -372,13 +474,13 @@ cmd_backup() (
     trap 'rm -f -- "$partial"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    file="$dir/trademeup-$(date +%Y%m%d-%H%M%S)-${partial##*.}.backup"
+    file="$dir/trademeup${BACKUP_SUFFIX:-}-$(date +%Y%m%d-%H%M%S)-${partial##*.}.backup"
 
     info "saving the database"
     # The variables are those of the container
     # shellcheck disable=SC2016
     if ! docker compose exec -T postgres \
-        sh -c 'exec pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' >"$partial"; then
+        sh -c 'exec pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB$1"' sh "${BACKUP_SUFFIX:-}" >"$partial"; then
         die "the backup failed"
     fi
     # Reads the whole file; listing its contents would not notice a missing end
@@ -399,8 +501,9 @@ cmd_backup() (
 
 cmd_stop() {
     require_docker
-    keep_backtest_alive stop
+    [ "${1:-}" = keep-active ] || keep_backtest_alive stop
     include_running_worker
+    [ "${1:-}" = keep-active ] || sync_release
     info "stopping stack"
     docker compose down
     ok "stopped (the postgres volume is kept - use 'docker compose down -v' to wipe it)"
@@ -410,8 +513,9 @@ cmd_restart() {
     require_docker
     keep_backtest_alive restart
     include_running_worker
+    sync_acquire
     update_images  # before stopping, to keep the downtime short
-    cmd_stop
+    cmd_stop keep-active
     start_stack
 }
 
@@ -419,6 +523,7 @@ cmd_rebuild() {
     require_docker
     keep_backtest_alive "$1"
     include_running_worker
+    sync_acquire
     info "rebuilding images without cache"
     docker compose down
     compose_build --no-cache
@@ -753,6 +858,7 @@ main() {
         full|rebuild) cmd_rebuild "$cmd" ;;
         maintain) cmd_maintain ;;
         backup)  cmd_backup ;;
+        sync)    cmd_sync "$@" ;;
         backtest) cmd_backtest "$@" ;;
         resimulate) cmd_resimulate "$@" ;;
         status)  cmd_status ;;

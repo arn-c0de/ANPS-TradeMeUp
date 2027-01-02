@@ -257,6 +257,34 @@ services:
     profiles:
       - worker
 
+  # Hourly dumps for other computers, see scripts/sync.py. run.sh starts it once the sync is set up.
+  sync:
+    build:
+      context: .
+      dockerfile: scripts/docker/Dockerfile.services
+      target: postgres
+    container_name: trademeup_sync
+    networks: [default]
+    user: "${SYNC_UID:-1000}:${SYNC_GID:-1000}"
+    environment: *db-env
+    entrypoint: ["/bin/sh", "/sync-dump.sh"]
+    volumes:
+      - ./scripts/docker/sync-dump.sh:/sync-dump.sh:ro
+      - ${TRADEMEUP_SYNC_DIR:-./data/sync}/outbox:/outbox
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=64m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    profiles:
+      - sync
+
 volumes:
   postgres_data:
     driver: local

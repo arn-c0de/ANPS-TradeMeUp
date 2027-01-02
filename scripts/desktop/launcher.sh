@@ -3,6 +3,7 @@
 #   launcher.sh            dialog with the state and the actions that fit it
 #   launcher.sh open       open the dashboard; starts the stack first if it is down
 #   launcher.sh start|restart|stop
+#   launcher.sh takeover   start here although another computer is active, see scripts/sync.py
 # The work is done by run.sh, in a terminal: it asks for the sudo password where
 # Docker needs one, and updating the images can take minutes.
 set -uo pipefail
@@ -28,7 +29,7 @@ in_terminal() {
 # Inside the terminal. "open" is a start that ends in the browser.
 run_action() {
     local action="$1" code=0 sudo=()
-    case "$action" in open|start|restart|stop) ;; *) echo "unknown action: $action" >&2; exit 2 ;; esac
+    case "$action" in open|start|restart|stop|takeover) ;; *) echo "unknown action: $action" >&2; exit 2 ;; esac
 
     exec 9<"$SELF"
     if ! flock -n 9; then
@@ -39,7 +40,9 @@ run_action() {
 
     # sudo and not pkexec: run.sh builds the images for the user in SUDO_UID
     [ -w /var/run/docker.sock ] || sudo=(sudo)
-    "${sudo[@]}" "$ROOT/run.sh" "${action/open/start}" || code=$?
+    local command=("${action/open/start}")
+    [ "$action" != takeover ] || command=(sync takeover)
+    "${sudo[@]}" "$ROOT/run.sh" "${command[@]}" || code=$?
     exec 9<&-
 
     if [ "$code" -ne 0 ]; then
@@ -59,6 +62,8 @@ choose() {
     else
         state="○ Not running"
         rows=(open "Start and open the dashboard" start "Start in the background only")
+        [ ! -f "$ROOT/data/sync/config.json" ] \
+            || rows+=(takeover "Take over from the other computer, if it cannot be stopped")
     fi
     zenity --list --title="TradeMeUp" --window-icon="$ICON" --text="<b>$state</b>" \
         --width=420 --height=280 --column=id --column=Action \
@@ -71,7 +76,7 @@ action="${1:-}"
 
 case "$action" in
     open)               if running; then open_browser; else in_terminal open; fi ;;
-    start|restart|stop) in_terminal "$action" ;;
+    start|restart|stop|takeover) in_terminal "$action" ;;
     "")                 ;;  # dialog closed without a choice
-    *)                  sed -n '2,7p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+    *)                  sed -n '2,8p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac
