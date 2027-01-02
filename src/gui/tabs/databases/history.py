@@ -8,6 +8,9 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Lock
 
+from src.utils.local_files import open_local_file
+from src.utils.redact import redact_log_details
+
 logger = logging.getLogger(__name__)
 
 
@@ -19,10 +22,11 @@ _HISTORY_LOCK = Lock()
 
 def _load_history() -> list:
     try:
-        events = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+        with open(HISTORY_FILE, encoding="utf-8", opener=open_local_file) as file:
+            events = json.load(file)
     except (OSError, ValueError):
         return []
-    return [event for event in events if isinstance(event, dict)] if isinstance(events, list) else []
+    return [redact_log_details(event) for event in events if isinstance(event, dict)] if isinstance(events, list) else []
 
 
 def _save_history(events: list) -> None:
@@ -30,7 +34,7 @@ def _save_history(events: list) -> None:
     with NamedTemporaryFile(dir=HISTORY_FILE.parent, mode="w", encoding="utf-8", delete=False) as file:
         temporary = Path(file.name)
         try:
-            json.dump(events, file, indent=2)
+            json.dump([redact_log_details(event) for event in events], file, indent=2)
             file.close()
             temporary.replace(HISTORY_FILE)
         finally:

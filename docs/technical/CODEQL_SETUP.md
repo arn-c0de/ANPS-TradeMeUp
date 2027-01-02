@@ -3,7 +3,9 @@
 **Last updated:** 2026-01-23
 
 ## GitHub Actions (Automated)
-The CodeQL workflow is configured in `.github/workflows/codeql-analysis.yml` and will run automatically on GitHub.
+The CodeQL workflow scans pushes to `main` and `1.0.6`, and pull requests
+targeting either branch. It can also be started manually from the Actions tab.
+The Python scan covers application code and tests.
 
 ## Local CLI Installation
 

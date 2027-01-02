@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy import create_engine, delete, select, text
 from sqlalchemy.engine import make_url
 
+from src.models.data_quality import DataQualityScore
 from src.models.database import SessionLocal, normalize_database_url
 from src.models.entities import Entity, NewsEntityMapping
 from src.models.predictions import MarketData
@@ -201,6 +202,8 @@ def test_stored_articles_meet_the_prices_that_followed(stored_article):
         assert found.outcomes["20d"].market == 0.0
         assert found.features["daily_volatility"] > 0
 
+        assert [s.as_of for s in samples] == sorted(s.as_of for s in samples)
+
         # Ten days later only the one and five day horizons had ended
         early, _ = backtest.load_samples(db, *window, now=START + timedelta(days=10))
         found = next(s for s in early if s.mapping.entity_id == stored_article.run)
@@ -237,6 +240,7 @@ def test_the_cli_fills_its_own_database_and_leaves_the_live_one_alone(stored_art
         # The one of the user, whose analyses were paid for: this test ends with a DROP DATABASE
         admin.dispose()
         pytest.skip(f"{target.database} exists already and must not be touched")
+    reprint, old, old_reprint = articles = [uuid.uuid4() for _ in range(3)]  # the second is from before the window
     try:
         assert run_cli("status", **env).returncode == 2  # nothing there yet
         created = run_cli("init", "--json", **env)
@@ -265,10 +269,41 @@ def test_the_cli_fills_its_own_database_and_leaves_the_live_one_alone(stored_art
         with engine.begin() as connection:
             assert connection.scalar(
                 text("select count(*) from raw_news where news_id = :n"), {"n": stored_article.news_id}) == 1
+            # The same article under another id, as after a fetch of its headline
+            other = uuid.uuid4()
+            for table in ("news_entity_mapping", "processed_news", "data_quality_scores"):
+                connection.execute(text(f"delete from {table} where news_id = :n"), {"n": stored_article.news_id})
+            connection.execute(text("update raw_news set news_id = :o where news_id = :n"),
+                               {"o": other, "n": stored_article.news_id})
+        with SessionLocal() as db:
+            for news_id, days in ((reprint, 0), (old, 9), (old_reprint, 0)):
+                db.add(RawNews(news_id=news_id, source="Reuters", title="reprint", full_text="x",
+                               url=f"http://test/{news_id}", content_hash=news_id.hex,
+                               published_at=stored_article.published - timedelta(days=days),
+                               fetched_at=datetime.now(UTC)))
+            db.flush()
+            for news_id, original in ((reprint, stored_article.news_id), (old_reprint, old)):
+                db.add(DataQualityScore(news_id=news_id, quality_score=0.9, validation_flags={},
+                                        duplicate_of=original))
+            db.commit()
+        third = run_cli(*window, **env)
+        assert third.returncode == 0, third.stderr
+        result = json.loads(third.stdout)
+        assert result["known_under_another_id"] == 1
+        assert result["copied"]["raw_news"] == result["copied"]["data_quality_scores"] == 2
+        assert result["copied"]["processed_news"] == result["copied"]["news_entity_mapping"] == 0
+        with engine.connect() as connection:
+            originals = dict(connection.execute(
+                text("select news_id, duplicate_of from data_quality_scores")).tuples().all())
+            assert (originals[reprint], originals[old_reprint]) == (other, None)
         engine.dispose()
         with SessionLocal() as db:
             assert list(db.scalars(entities)) == before
     finally:
+        with SessionLocal() as db:
+            db.execute(delete(DataQualityScore).where(DataQualityScore.news_id.in_(articles)))
+            db.execute(delete(RawNews).where(RawNews.news_id.in_(articles)))
+            db.commit()
         with admin.connect() as connection:
             connection.execute(text(f'DROP DATABASE IF EXISTS "{target.database}" WITH (FORCE)'))
         admin.dispose()

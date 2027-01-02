@@ -2,7 +2,7 @@
 Simulations tab: trading simulations, portfolio replay and backtest.
 """
 
-from src.gui.tabs import backtest, portfolio_simulation
+from src.gui.tabs import backtest, portfolio_simulation, strategy_comparison
 
 from .action_callbacks import (
     register_create_callbacks,
@@ -19,6 +19,7 @@ def register_callbacks(app) -> None:
     """Register all callbacks of the tab."""
     portfolio_simulation.register_callbacks(app)
     backtest.register_callbacks(app)
+    strategy_comparison.register_callbacks(app)
     register_table_callbacks(app)
     register_create_callbacks(app)
     register_delete_callbacks(app)

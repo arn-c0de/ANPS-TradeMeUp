@@ -4,7 +4,10 @@ Providers report exactly what they charged for; the service used to discard
 those numbers, leaving a characters/4 estimate as the only signal. These tests
 cover the counters that replaced it.
 """
+import json
 import types
+from contextlib import nullcontext
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -169,22 +172,34 @@ def test_ollama_usage_capture(monkeypatch, prompt_eval_count, eval_count, expect
     from threading import Lock
     service._usage_lock = Lock()
 
-    class _Response:
-        is_redirect = False
-
-        def raise_for_status(self):
-            return None
-
-        def json(self):
-            return {
-                "response": "text",
-                "prompt_eval_count": prompt_eval_count,
-                "eval_count": eval_count,
-            }
-
+    response = MagicMock()
+    response.iter_content.return_value = [json.dumps({
+        "response": "text",
+        "prompt_eval_count": prompt_eval_count,
+        "eval_count": eval_count,
+    }).encode()]
     monkeypatch.setattr(
-        "src.services.llm_service.requests.post", lambda *a, **k: _Response()
+        "src.services.llm_service.requests.request", lambda *a, **k: nullcontext(response)
     )
 
     assert service._generate_ollama("p", None, 0.1, 100) == "text"
     assert service.get_usage()['total_tokens'] == expected
+
+
+@pytest.mark.parametrize(("method", "path"), [("GET", "/api/tags"), ("POST", "/api/generate")])
+def test_oversized_ollama_replies_close_before_parsing(monkeypatch, method, path):
+    import requests
+
+    service = object.__new__(LLMService)
+    service.ollama_base_url = "http://localhost:11434"
+    response = MagicMock()
+    response.__enter__.return_value = response
+    response.iter_content.return_value = iter([b'{"text":', b'"too large"}', b' '])
+    monkeypatch.setattr("src.services.llm_service.MAX_OLLAMA_JSON_BYTES", 10)
+    monkeypatch.setattr(requests, "request", lambda *args, **kwargs: response)
+
+    with pytest.raises(requests.RequestException, match="oversized JSON"):
+        service._ollama_json(method, path, 1)
+
+    response.__exit__.assert_called_once()
+    assert next(response.iter_content.return_value) == b" "

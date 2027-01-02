@@ -2,7 +2,14 @@
 import json
 from time import monotonic
 
-from requests import Response
+from requests import Response, TooManyRedirects
+
+
+def reject_redirect(response: Response, **_kwargs) -> None:
+    """Close redirect responses before Requests reads their body for Response.next."""
+    if 300 <= response.status_code < 400:
+        response.close()
+        raise TooManyRedirects("HTTP redirect blocked. Use the final endpoint directly.", response=response)
 
 
 def read_json_object(response: Response, *, max_bytes: int, deadline: float) -> dict:

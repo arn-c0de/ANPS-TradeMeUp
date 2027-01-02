@@ -20,6 +20,12 @@ def _number(component_id: str, **props) -> dcc.Input:
                      className="form-control form-control-sm w-100", **props)
 
 
+def _trade_number(component_id: str) -> dcc.Input:
+    """Text, because a number field of an English browser makes 125 of 12,5."""
+    return dcc.Input(id=component_id, inputMode="decimal", autoComplete="off",
+                     className="form-control form-control-sm w-100")
+
+
 def _saved(**props) -> dict:
     """Properties of a control that keeps its value in this browser."""
     return {"persistence": True, "persistence_type": "local", **props}
@@ -54,13 +60,13 @@ def _trade_modal() -> dbc.Modal:
                 ), width=6),
                 dbc.Col(html.Small(_KIND_HELP["buy"], id="portfolio-kind-help", className="text-muted"),
                         width=12),
-                _field("Quantity", _number("portfolio-quantity"), width=4),
-                _field("Price per share", _number("portfolio-price"), width=4),
-                _field("Amount before fee", _number("portfolio-amount"), width=4),
+                _field("Quantity", _trade_number("portfolio-quantity"), width=4),
+                _field("Price per share", _trade_number("portfolio-price"), width=4),
+                _field("Amount before fee", _trade_number("portfolio-amount"), width=4),
                 _field("Currency", dcc.Dropdown(
                     id="portfolio-trade-currency", options=list(CURRENCIES), value="EUR", clearable=False,
                 ), width=4),
-                _field("Fee", _number("portfolio-fee"), width=4),
+                _field("Fee", _trade_number("portfolio-fee"), width=4),
                 _field("News ticker (optional)", dcc.Input(
                     id="portfolio-prediction-ticker", placeholder="SAP for SAP.DE",
                     className="form-control form-control-sm w-100",
@@ -69,6 +75,7 @@ def _trade_modal() -> dbc.Modal:
                     id="portfolio-note", maxLength=300, className="form-control form-control-sm w-100",
                 ), width=12),
             ], className="g-2"),
+            html.Div(id="portfolio-total", className="small mt-2", **{"aria-live": "polite"}),
             html.Datalist(id="portfolio-broker-names"),
             html.Div(id="portfolio-form-error", className="mt-3"),
         ]),
@@ -258,7 +265,7 @@ def create_layout():
                                 id="portfolio-cash-broker", list="portfolio-broker-names",
                                 className="form-control form-control-sm w-100",
                             ), width=12, md=4),
-                            _field("Balance", _number("portfolio-cash-amount"), width=5, md=3),
+                            _field("Balance", _trade_number("portfolio-cash-amount"), width=5, md=3),
                             _field("Currency", dcc.Dropdown(
                                 id="portfolio-cash-currency", options=list(CURRENCIES), value="EUR", clearable=False,
                             ), width=4, md=2),

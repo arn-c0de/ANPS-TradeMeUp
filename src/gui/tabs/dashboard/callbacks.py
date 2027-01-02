@@ -1,6 +1,7 @@
 """Dashboard tab: callbacks."""
 
 import logging
+from datetime import timedelta
 
 import dash
 from dash import Input, Output, State, html
@@ -15,10 +16,12 @@ from src.gui.utils.callbacks import safe_callback
 from src.gui.utils.icons import icon_text
 from src.gui.utils.plot_theme import message_figure
 from src.gui.utils.ticks import calm_tick, live_callback, tab_tick
+from src.gui.utils.time_format import local_time
 from src.gui.utils.triggers import parse_component_id
-from src.models.database import engine
+from src.models.database import engine, utc_now
 
 from .accuracy import (
+    ACCURACY_DAYS,
     build_accuracy_figure,
     create_horizon_accuracy,
     get_daily_accuracy,
@@ -159,9 +162,10 @@ def register_performance_callbacks(app) -> None:
         daily = get_daily_accuracy(engine)
         if daily is None:
             return message_figure("Could not be loaded<br>Details are in the server log")
-        if not daily:
-            return message_figure("No finished predictions in the last 30 days")
-        return build_accuracy_figure(daily)
+        since = local_time(utc_now()).date() - timedelta(days=ACCURACY_DAYS - 1)
+        if not daily or daily[-1][0] < since:
+            return message_figure(f"No finished predictions in the last {ACCURACY_DAYS} days")
+        return build_accuracy_figure(daily, since)
 
     @live_callback(
         app,

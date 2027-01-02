@@ -1,0 +1,930 @@
+{
+  "category": "Day trading",
+  "researched": "2027-01-02",
+  "strategies": [
+    {
+      "id": "opening_range_breakout",
+      "name": "5-Minute Opening Range Breakout",
+      "aliases": [
+        "ORB",
+        "Stocks-in-play ORB"
+      ],
+      "style": "day",
+      "direction": "both",
+      "summary": "Trade a break of the first five minutes’ high or low in the direction of that opening bar. The published stocks-in-play version selects the stocks with the most unusual opening volume.",
+      "entry": "Use U.S. regular-session times in ET. At 09:35, keep stocks with an opening price above $5, a prior 14-session average daily volume of at least 1 million shares, and a 14-session average true range (ATR) above $0.50. Divide today's first-five-minute volume by its average over the prior 14 sessions. Rank stocks with a ratio of at least 1.0 and keep the top 20. Place a buy stop at the range high if the opening bar closed above its open, or a sell stop at the range low if it closed below. Skip unchanged bars.",
+      "exit": "Set a protective stop 0.10 × daily ATR from the fill. Close any surviving position at the regular-session close. Take at most one trade per stock per day.",
+      "steps": [
+        "Calculate ATR and average daily volume from completed sessions.",
+        "Record the high, low, direction, and volume of the 09:30–09:35 bar.",
+        "Rank eligible stocks by opening relative volume and place the directional stop orders.",
+        "Attach the ATR stop on fill and cancel unused orders at the close."
+      ],
+      "risks": [
+        "Opening spreads and fast fills can make realized losses larger than the ATR stop distance.",
+        "False breaks are common in choppy markets.",
+        "Halts, short availability, and simultaneous signals can distort a bar-based backtest."
+      ],
+      "holding": "Minutes to most of the session, depending on when the stop or closing exit is reached.",
+      "data_needed": "intraday",
+      "difficulty": "intermediate",
+      "evidence": "mixed",
+      "evidence_note": "Zarattini and coauthors report stronger 2016–2023 results for the relative-volume-filtered version after modeled commissions, with independent post-publication performance under realistic fills still uncertain.",
+      "sources": [
+        {
+          "title": "Swiss Finance Institute working paper — A Profitable Day Trading Strategy for the U.S. Equity Market",
+          "url": "https://alexandria.unisg.ch/server/api/core/bitstreams/3c2989c4-688d-4d78-8a71-f02690990d51/content#page=15"
+        },
+        {
+          "title": "Warrior Trading — Opening Range Breakout Trading Strategy",
+          "url": "https://www.warriortrading.com/opening-range-breakout/"
+        }
+      ]
+    },
+    {
+      "id": "vwap_band_reversion",
+      "name": "VWAP Band Reversion",
+      "aliases": [
+        "VWAP fade",
+        "VWAP deviation-band reversion"
+      ],
+      "style": "day",
+      "direction": "both",
+      "summary": "Fade a large move away from the session’s volume-weighted average price once price moves back inside an outer band. The trade targets a return toward the session average.",
+      "entry": "Use one-minute regular-session bars. Reset at 09:30 ET and calculate VWAP and volume-weighted standard deviation from each bar’s typical price, (high + low + close) / 3. In this test variant, from 10:00 to 15:00, buy at the next bar open after a close below the lower 2.5-standard-deviation band is followed by a close back inside both bands below VWAP. Short the mirror setup above VWAP. Skip an entry if the next open has already reached VWAP or crossed the stop.",
+      "exit": "Stop one tick beyond the extreme of the outside and reentry bars. Target the VWAP calculated at the signal close. Exit after 30 minutes if neither order fills.",
+      "steps": [
+        "Build session VWAP and the two deviation bands from completed bars.",
+        "Flag closes outside an outer band.",
+        "Wait for the next bar to close back inside and record VWAP and the two-bar extreme.",
+        "Enter at the next open and place the stop, target, and time exit."
+      ],
+      "risks": [
+        "A strong trend can carry price farther away from VWAP.",
+        "A bar-based VWAP and its bands can differ from trade-by-trade calculations.",
+        "A small remaining distance to VWAP can be consumed by spread and slippage."
+      ],
+      "holding": "A few minutes to 30 minutes under this rule.",
+      "data_needed": "intraday",
+      "difficulty": "intermediate",
+      "evidence": "weak",
+      "evidence_note": "CMC Markets and Barchart describe deviation-band fades, but the cited material offers no independent after-cost validation of this stock rule.",
+      "sources": [
+        {
+          "title": "CMC Markets — What is VWAP in trading?",
+          "url": "https://www.cmcmarkets.com/en-gb/technical-analysis/what-is-vwap-in-trading"
+        },
+        {
+          "title": "Barchart — Day Trader’s Guide to VWAP",
+          "url": "https://www.barchart.com/media/education/pdf/Day%20Trader%E2%80%99s%20Guide%20to%20VWAP.pdf#page=7"
+        }
+      ]
+    },
+    {
+      "id": "gap_and_go",
+      "name": "Gap and Go",
+      "aliases": [
+        "Premarket-high breakout",
+        "Gap continuation"
+      ],
+      "style": "scalping",
+      "direction": "long",
+      "summary": "Buy an early break above the premarket high in a stock already trading well above its prior close. The setup looks for demand to continue into the regular session.",
+      "entry": "On U.S. stocks with a premarket trade, require the last trade before 09:30 ET to be more than 4% above the corporate-action-adjusted prior close. Freeze the 04:00–09:30 premarket high. In this price-and-volume variant, after the first regular-session one-minute bar closes, place a buy stop one tick above the premarket high only if that first bar stayed below the trigger. Cancel at 10:00.",
+      "exit": "Place a stop one tick below the first regular-session bar’s low. Take profit at 1.5 times the initial entry-to-stop distance and close any remaining position at 10:00 ET.",
+      "steps": [
+        "Scan the premarket gap against the adjusted prior close.",
+        "Mark the premarket high before the bell.",
+        "Wait for the opening minute to finish and place the breakout order if the level is still intact.",
+        "Attach the stop and target and flatten at 10:00."
+      ],
+      "risks": [
+        "Thin premarket trading can leave a high based on one print.",
+        "Small-float stocks can reverse or halt near the trigger.",
+        "Opening spreads and slippage can materially change the reward-to-risk ratio."
+      ],
+      "holding": "Seconds to roughly 30 minutes under this rule.",
+      "data_needed": "intraday",
+      "difficulty": "intermediate",
+      "evidence": "weak",
+      "evidence_note": "Plastun and coauthors find same-day continuation in U.S. index gaps, while Warrior Trading supplies examples of the individual-stock setup whose after-cost performance remains unverified.",
+      "sources": [
+        {
+          "title": "Warrior Trading — Day Trading Course, Gap and Go",
+          "url": "https://media.warriortrading.com/2014/09/WarriorTrading-DayTradingCourse-Class12.pdf#page=9"
+        },
+        {
+          "title": "Plastun et al. — Price Gap Anomaly in the US Stock Market",
+          "url": "https://repository.up.ac.za/bitstream/2263/78336/1/Plastun_Price_2020.pdf#page=1"
+        }
+      ]
+    },
+    {
+      "id": "opening_gap_fade",
+      "name": "Opening Gap Fade",
+      "aliases": [
+        "Gap fill trade",
+        "Fade the opening gap"
+      ],
+      "style": "day",
+      "direction": "both",
+      "summary": "Trade against an opening gap after price breaks the first hour’s range toward the prior close. The prior close is the gap-fill target.",
+      "entry": "Use partial gaps. For a gap up, the open must be above the adjusted prior close and at or below the prior high. For a gap down, the open must be below the adjusted prior close and at or above the prior low. At 10:30 ET, short two ticks below the first-hour low after a gap up, or buy two ticks above the first-hour high after a gap down. Skip if the prior close has already traded or lies at or beyond the trigger on the wrong side of the trade. Cancel unused orders at noon.",
+      "exit": "In this gap-fill variant, target the adjusted prior close. Put the stop one tick beyond the opposite side of the first-hour range. Close any remaining position at the regular-session close.",
+      "steps": [
+        "Mark the adjusted prior close, high, and low and classify the opening gap.",
+        "Record the 09:30–10:30 high and low.",
+        "Verify that the gap remains open and that the target is ahead of the proposed entry.",
+        "Place the reversal entry, then manage the stop and prior-close target."
+      ],
+      "risks": [
+        "Catalyst-driven gaps can keep trending throughout the day.",
+        "The first-hour range can leave a large stop and little room to the target.",
+        "Borrow costs and short-sale constraints can make upside gaps difficult to fade."
+      ],
+      "holding": "Several minutes to several hours.",
+      "data_needed": "intraday",
+      "difficulty": "intermediate",
+      "evidence": "mixed",
+      "evidence_note": "Berkman and coauthors find opening reversals concentrated in high-attention stocks, while Plastun and coauthors find continuation in U.S. indices and the after-cost edge of this partial-gap rule remains unverified.",
+      "sources": [
+        {
+          "title": "StockCharts ChartSchool — Gap Trading Strategies",
+          "url": "https://chartschool.stockcharts.com/table-of-contents/trading-strategies-and-models/trading-strategies/gap-trading-strategies"
+        },
+        {
+          "title": "Berkman et al. — Paying Attention: Overnight Returns and the Hidden Cost of Buying at the Open",
+          "url": "https://www.cambridge.org/core/journals/journal-of-financial-and-quantitative-analysis/article/abs/paying-attention-overnight-returns-and-the-hidden-cost-of-buying-at-the-open/F9AAD159B512C651F09D5D52011D88E0"
+        },
+        {
+          "title": "Plastun et al. — Price Gap Anomaly in the US Stock Market",
+          "url": "https://repository.up.ac.za/bitstream/2263/78336/1/Plastun_Price_2020.pdf#page=1"
+        }
+      ]
+    },
+    {
+      "id": "relative_volume_momentum_breakout",
+      "name": "Relative-Volume Flat-Top Breakout",
+      "aliases": [
+        "RVOL breakout",
+        "Flat-top momentum breakout"
+      ],
+      "style": "day",
+      "direction": "long",
+      "summary": "Look for a rising stock trading at an unusually fast pace that repeatedly stalls at the same ceiling. Buy when it closes above that ceiling.",
+      "entry": "On one-minute bars from 09:45 to 11:30 ET, require the stock to be up at least 2% from the prior close and cumulative volume to be at least twice the mean cumulative volume through the same minute over the prior 10 full sessions. In this test variant, use the highest high of the five completed bars before the signal as resistance. At least two of those highs must be within 0.1% of resistance. Buy at the next open after the first close above resistance. Skip if that open is at or below the stop.",
+      "exit": "Stop one tick below the five-bar consolidation low. Target twice the initial entry-to-stop distance. Flatten after 30 minutes if neither order fills.",
+      "steps": [
+        "Compare cumulative volume with the same time of day on the previous 10 full sessions.",
+        "Screen for stocks meeting the price-change and relative-volume thresholds.",
+        "Identify repeated highs in the five-bar window and wait for a close through resistance.",
+        "Enter on the next bar and manage the stop, target, and time exit."
+      ],
+      "risks": [
+        "Unusually high volume can reflect selling pressure or a blow-off move.",
+        "A thin historical volume baseline can inflate the ratio.",
+        "Crowded breakouts can reverse before an order fills."
+      ],
+      "holding": "A few minutes to 30 minutes under this rule.",
+      "data_needed": "intraday",
+      "difficulty": "intermediate",
+      "evidence": "weak",
+      "evidence_note": "Zarattini and coauthors link higher opening relative volume to better commission-adjusted ORB results in one sample, while after-cost evidence for this separate flat-top trigger remains limited to practitioner examples.",
+      "sources": [
+        {
+          "title": "TradingView — Relative Volume at Time",
+          "url": "https://www.tradingview.com/support/solutions/43000705489-relative-volume-at-time/"
+        },
+        {
+          "title": "Swiss Finance Institute working paper — A Profitable Day Trading Strategy for the U.S. Equity Market",
+          "url": "https://alexandria.unisg.ch/server/api/core/bitstreams/3c2989c4-688d-4d78-8a71-f02690990d51/content#page=15"
+        }
+      ]
+    },
+    {
+      "id": "red_to_green",
+      "name": "Red-to-Green Reclaim",
+      "aliases": [
+        "R2G",
+        "Prior-close reclaim"
+      ],
+      "style": "day",
+      "direction": "long",
+      "summary": "Buy after a stock that opened below the prior close reclaims that price. The trade starts after the stock turns positive for the day.",
+      "entry": "Require a regular-session open below the corporate-action-adjusted prior close. Take the first one-minute close above that level only if its volume is at least the previous bar’s volume. Buy at the next bar open if it is still above the prior close and the prior day’s adjusted high is at least twice the initial stop distance above the fill.",
+      "exit": "Place a stop at the signal bar’s low and a target at the prior day’s adjusted high. Exit at the next available price after a one-minute close back below the prior close, or at the regular-session close if still open.",
+      "steps": [
+        "Mark the adjusted prior close and prior high.",
+        "Watch stocks that open below the prior close.",
+        "Check volume on the first one-minute close above the line and verify room to the target.",
+        "Enter at the next open and exit if the reclaim fails."
+      ],
+      "risks": [
+        "Price can cross the prior close repeatedly in a narrow range.",
+        "An overnight catalyst can keep the stock under pressure after a brief reclaim.",
+        "A tight signal-bar stop is sensitive to spread and slippage."
+      ],
+      "holding": "Several minutes to an hour or more, with a same-session exit.",
+      "data_needed": "intraday",
+      "difficulty": "beginner",
+      "evidence": "none",
+      "evidence_note": "Aziz and The Right Trader describe the prior-close setup, with no published after-cost performance test for this reclaim rule in the cited material.",
+      "sources": [
+        {
+          "title": "Andrew Aziz — How to Day Trade for a Living, Red-to-Green Trading",
+          "url": "https://ukglobalinvestors.org/wp-content/uploads/2023/10/How-To-Day-Trade-For-A-Living-Andrew-Aziz.pdf#page=152"
+        },
+        {
+          "title": "The Right Trader — Red to Green Move: Intraday Rules, Stops, and Exits",
+          "url": "https://therighttrader.com/learn/trading-strategies/red-to-green-move"
+        }
+      ]
+    },
+    {
+      "id": "ema_first_pullback",
+      "name": "9/20 EMA First Pullback",
+      "aliases": [
+        "Moving-average pullback",
+        "First trend pullback"
+      ],
+      "style": "day",
+      "direction": "both",
+      "summary": "Trade the first retracement into the zone between two fast moving averages after an intraday trend gets underway. A reversal bar in the zone supplies a trigger and a nearby stop.",
+      "entry": "On regular-session five-minute bars, carry 9- and 20-period exponential moving averages (EMAs) across sessions. In this test variant, between 09:45 and noon ET, require the 9 EMA above the 20 EMA and both above their previous-bar values. After a bar trades entirely above the 9 EMA while those conditions hold, wait for the first bar with its low in the EMA zone and a close above its open and the 9 EMA. Buy one tick above that bar’s high if triggered within two bars. Mirror the setup for shorts.",
+      "exit": "Stop one tick beyond the signal bar’s opposite extreme. Target twice the initial entry-to-stop distance. Close after six five-minute bars from entry or at the regular-session close, whichever comes first.",
+      "steps": [
+        "Plot the 9 and 20 EMAs using completed five-minute bars.",
+        "Confirm that both averages slope in the trade direction and price has moved clear of the zone.",
+        "Wait for the first pullback into the zone and check its closing price.",
+        "Place the trigger order, cancel it after two bars if unused, and attach the exits on fill."
+      ],
+      "risks": [
+        "Moving averages can lag a trend reversal.",
+        "A sideways market can produce repeated failed signals.",
+        "Stops based on one bar can be hit by ordinary volatility."
+      ],
+      "holding": "Five to 30 minutes under this rule, with earlier exits possible.",
+      "data_needed": "intraday",
+      "difficulty": "intermediate",
+      "evidence": "weak",
+      "evidence_note": "Bulls on Wall Street provides practitioner examples, while Marshall and coauthors find no robust profitability across their separate set of intraday technical rules after correcting for data snooping, leaving this pullback’s after-cost edge unverified.",
+      "sources": [
+        {
+          "title": "Bulls on Wall Street — How to Trade Moving Average Pullbacks",
+          "url": "https://www.bullsonwallstreet.com/post/trade-moving-average-pullbacks"
+        },
+        {
+          "title": "Marshall et al. — Does Intraday Technical Analysis in the U.S. Equity Market Have Value?",
+          "url": "https://www.sciencedirect.com/science/article/abs/pii/S0927539807000588"
+        }
+      ]
+    },
+    {
+      "id": "power_hour_breakout",
+      "name": "Power Hour High/Low Breakout",
+      "aliases": [
+        "Last-hour range expansion",
+        "Closing-hour breakout"
+      ],
+      "style": "day",
+      "direction": "both",
+      "summary": "Trade an individual stock’s break beyond its pre-15:00 session range during the final hour. This setup uses the stock’s price and volume at the breakout.",
+      "entry": "On full U.S. sessions, freeze the 09:30–15:00 ET high and low. In this test variant, from 15:00 through 15:45, buy at the next bar open after the first five-minute close above the frozen high if that bar’s volume is at least 1.5 times the mean of the prior 20 five-minute bars. Short the mirror below the frozen low. Skip the trade if the next open is back inside the range.",
+      "exit": "Stop one tick beyond the opposite extreme of the breakout bar. Target twice the initial entry-to-stop distance. Close any remaining position at 15:59 ET.",
+      "steps": [
+        "Record the session high and low at 15:00.",
+        "Track five-minute breakout closes and their volume against the preceding 20 bars.",
+        "Enter on the next bar only if the range break is still intact.",
+        "Manage the bracket and flatten before the closing auction."
+      ],
+      "risks": [
+        "Closing order imbalances and rebalances can reverse a breakout abruptly.",
+        "There is little time for a trade to develop before the closing exit.",
+        "Late-session volatility can cause slippage on stop orders."
+      ],
+      "holding": "A few minutes to just under an hour.",
+      "data_needed": "intraday",
+      "difficulty": "intermediate",
+      "evidence": "weak",
+      "evidence_note": "Edgeful describes how often fresh extremes occur and Schwab documents the closing-hour trading environment, but neither establishes after-cost returns for this entry and exit.",
+      "sources": [
+        {
+          "title": "Edgeful — How to Read and Trade the Power Hour Reports",
+          "url": "https://help.edgeful.com/en/articles/16100944-how-to-read-and-trade-the-power-hour-reports-breakout-continuation"
+        },
+        {
+          "title": "Charles Schwab — Trading Near the Bells",
+          "url": "https://www.schwab.com/learn/story/trading-near-bells"
+        },
+        {
+          "title": "Nasdaq — The Nasdaq Opening and Closing Crosses",
+          "url": "https://www.nasdaqtrader.com/Trader.aspx?id=OpenClose"
+        }
+      ]
+    },
+    {
+      "id": "last_half_hour_momentum",
+      "name": "Last Half-Hour Market Momentum",
+      "aliases": [
+        "First-to-last half-hour momentum",
+        "Intraday time-series momentum"
+      ],
+      "style": "day",
+      "direction": "both",
+      "summary": "Trade a broad equity ETF during the last half-hour in the direction it moved from the prior close through the first half-hour. The morning signal includes the overnight gap.",
+      "entry": "On a full U.S. session, calculate SPY’s 10:00 ET price divided by its corporate-action-adjusted prior regular-session close, minus 1. At 15:30 ET, go long if the result is positive or short if negative. Stay flat if zero.",
+      "exit": "Close the position at the 16:00 ET regular-session close using an eligible closing order. This sign-based rule uses a time exit with no intraday stop or profit target.",
+      "steps": [
+        "Record SPY’s adjusted prior close and the price at the end of the opening half-hour.",
+        "Store the sign of the return once the 10:00 price is known.",
+        "Enter the indicated position at the start of the final half-hour.",
+        "Exit at the close and account for spreads, fees, and auction execution in the test."
+      ],
+      "risks": [
+        "The signal explains a small share of final-half-hour returns.",
+        "Late news and closing flows can overwhelm the morning signal.",
+        "Costs and short-side execution can erode the historical result."
+      ],
+      "holding": "30 minutes.",
+      "data_needed": "intraday",
+      "difficulty": "intermediate",
+      "evidence": "supported",
+      "evidence_note": "Gao and coauthors find out-of-sample predictability and report results after modeled costs, and independent developed-market and APAC studies replicate the signal with substantial variation across markets.",
+      "sources": [
+        {
+          "title": "Gao et al. — Market Intraday Momentum",
+          "url": "https://www.sciencedirect.com/science/article/abs/pii/S0304405X18301351"
+        },
+        {
+          "title": "Intraday Time Series Momentum: Global Evidence and Links to Market Characteristics",
+          "url": "https://nottingham-repository.worktribe.com/previewfile/5273196/interday.pdf#page=7"
+        },
+        {
+          "title": "Market Intraday Momentum: APAC Evidence",
+          "url": "https://researchmgt.monash.edu/ws/portalfiles/portal/519509174/494419119_oa.pdf#page=5"
+        }
+      ]
+    },
+    {
+      "id": "bollinger_band_reentry_scalp",
+      "name": "Bollinger Band Reentry Scalp",
+      "aliases": [
+        "Bollinger Band fade",
+        "20,2 band reentry"
+      ],
+      "style": "scalping",
+      "direction": "both",
+      "summary": "Fade a brief excursion outside a rolling price band after price closes back inside. The target is the center of the recent price range as measured by the rolling average.",
+      "entry": "On one-minute regular-session closes, calculate a 20-bar simple moving average and bands two population standard deviations from it. In this test variant, between 10:00 and 15:30 ET, buy at the next open if the previous close was below its lower band and the signal closes inside both bands below the centerline. Short the mirror setup above the centerline. Skip if the next open is at or past the stop or target.",
+      "exit": "Stop one tick beyond the extreme of the outside and reentry bars. Target the 20-bar average as of the signal close. Close after 10 minutes if neither order fills.",
+      "steps": [
+        "Build the 20-bar average and bands from completed one-minute bars.",
+        "Mark a close outside a band and look for immediate reentry on the following bar.",
+        "Record the centerline target and the two-bar extreme.",
+        "Enter at the next open and apply the 10-minute time stop."
+      ],
+      "risks": [
+        "Price can keep moving along an outer band in a strong trend.",
+        "A small target can be overwhelmed by spread and slippage.",
+        "One-minute bars can conceal whether the stop or target traded first."
+      ],
+      "holding": "One to 10 minutes under this rule.",
+      "data_needed": "intraday",
+      "difficulty": "intermediate",
+      "evidence": "weak",
+      "evidence_note": "Lento and coauthors found that daily Bollinger rules failed to beat buy-and-hold consistently after costs despite improvements in some variants, leaving this one-minute scalp unvalidated.",
+      "sources": [
+        {
+          "title": "Fidelity — How to Use Bollinger Bands",
+          "url": "https://www.fidelity.com/viewpoints/active-investor/bollinger-bands"
+        },
+        {
+          "title": "Fidelity — Technical Indicators, Bollinger Bands",
+          "url": "https://www.fidelity.com/bin-public/060_www_fidelity_com/documents/learning-center/tech-indicator-2023-slides.pdf#page=11"
+        },
+        {
+          "title": "Lento et al. — Investment Information Content in Bollinger Bands?",
+          "url": "https://ideas.repec.org/a/taf/raflxx/v3y2007i4p263-267.html"
+        }
+      ]
+    },
+    {
+      "id": "intraday_relative_strength",
+      "name": "Intraday Relative Strength and Weakness",
+      "aliases": [
+        "Market-relative strength",
+        "Relative weakness breakdown"
+      ],
+      "style": "day",
+      "direction": "both",
+      "summary": "Look for a stock holding up while the market falls, or lagging while the market rallies. Trade the stock if it subsequently breaks its recent range in the direction of that relative move.",
+      "entry": "Use synchronized five-minute bars for the stock and SPY. In this test variant, from 10:00 to 15:00 ET, require a 15-minute SPY return of −0.25% or lower and a nonnegative stock return for a long. Then require the stock’s signal close to exceed the highs of its previous three bars. Buy at the next open. Short when SPY is up at least 0.25%, the stock return is nonpositive, and the stock closes below the prior three lows. Skip if the next open has crossed the stop.",
+      "exit": "For a long, stop one tick below the lowest low of the three pre-signal bars. For a short, stop one tick above their highest high. Target twice the initial entry-to-stop distance and exit after 30 minutes if neither order fills.",
+      "steps": [
+        "Synchronize stock and SPY bars and calculate rolling 15-minute returns.",
+        "Flag names moving independently of the benchmark in the required direction.",
+        "Wait for a closing break of the stock’s three-bar range.",
+        "Enter the stock on the next bar and apply the stop, target, and time exit."
+      ],
+      "risks": [
+        "A broad-market reversal can erase the divergence quickly.",
+        "Sector moves or stock-specific news can dominate the SPY comparison.",
+        "Short availability and spread can alter executable results."
+      ],
+      "holding": "A few minutes to 30 minutes under this rule.",
+      "data_needed": "intraday",
+      "difficulty": "intermediate",
+      "evidence": "weak",
+      "evidence_note": "SMB Training illustrates the stock-versus-market setup with a trade example, leaving the specified benchmark thresholds and after-cost returns unverified.",
+      "sources": [
+        {
+          "title": "SMB Training — Relative Weakness: HOG",
+          "url": "https://www.smbtraining.com/blog/relative-weakness-hog"
+        }
+      ]
+    },
+    {
+      "id": "initial_balance_failed_extension",
+      "name": "Initial Balance Failed Extension",
+      "aliases": [
+        "Initial Balance Failure",
+        "First-Hour Failed Auction"
+      ],
+      "style": "day",
+      "direction": "both",
+      "summary": "Fade a failed move outside the first hour’s range. The trade starts when price returns inside the range and targets a move toward the opposite edge.",
+      "entry": "On 5-minute bars, freeze the 9:30–10:30 a.m. ET high and low. After the first close above the high, short at the next bar’s open following a close strictly back inside within 30 minutes. Go long after the mirrored failure below the low. Use the first qualifying failure and require entry before noon ET and inside the range.",
+      "exit": "Stop one tick beyond the extreme of the move from the first outside close’s bar through the reentry bar. Target the opposite edge of the first-hour range or exit at 3:55 p.m. ET, whichever comes first. The stop and time cutoff are stock backtest defaults.",
+      "steps": [
+        "Mark the first-hour high and low once the hour ends.",
+        "Start a 30-minute clock at the first 5-minute close outside the range.",
+        "Wait for a completed close back inside, then enter toward the opposite edge.",
+        "Set the stop beyond the failed move and the target at the opposite edge."
+      ],
+      "risks": [
+        "A second attempt can turn into a sustained breakout.",
+        "A wide first-hour range can put the target out of reach.",
+        "The published examples use futures, where liquidity and execution differ from individual stocks."
+      ],
+      "holding": "Roughly 15 minutes to several hours, within the session.",
+      "data_needed": "intraday",
+      "difficulty": "intermediate",
+      "evidence": "weak",
+      "evidence_note": "The published futures replays illustrate several outcomes, with after-cost performance and post-publication persistence unmeasured for this stock adaptation.",
+      "sources": [
+        {
+          "title": "Failed Auction in Market Profile",
+          "url": "https://trade-reign.com/failed-auction-market-profile"
+        }
+      ]
+    },
+    {
+      "id": "market_profile_value_area_rotation",
+      "name": "Market Profile Value-Area Rotation",
+      "aliases": [
+        "Market Profile 80% Rule",
+        "Value-Area Reentry"
+      ],
+      "style": "day",
+      "direction": "both",
+      "summary": "When a stock opens outside the previous session’s value area and spends time back inside it, trade toward the far edge. The reference is where price spent time in the previous session.",
+      "entry": "Build the prior regular session’s 70% time-price opportunity value area using 30-minute periods. If today opens below the lower edge, buy at the next bar’s open after two consecutive 30-minute closes inside the area. If today opens above the upper edge, short on the mirrored signal. As backtest defaults, take one trade, require entry before 2:30 p.m. ET, and skip if the entry opens outside the area.",
+      "exit": "Take half off at the prior point of control if it lies ahead of the fill and exit the remainder at the far value-area edge. If the point of control is already behind the fill, target the far edge with the full position. Stop one tick outside the edge crossed on reentry and flatten by 3:55 p.m. ET.",
+      "steps": [
+        "Build the prior session’s time-at-price profile with a fixed price-bin size and tie-breaking rule.",
+        "Mark the value-area high, value-area low and point of control.",
+        "After an opening print outside the area, count two consecutive completed 30-minute periods that close inside.",
+        "Enter toward the far edge and apply the point-of-control and stop rules."
+      ],
+      "risks": [
+        "Apparent acceptance can fail and the opening move can resume.",
+        "Price can stall at the point of control.",
+        "Profile binning can change the levels and backtest results."
+      ],
+      "holding": "About 30 minutes to several hours, within the session.",
+      "data_needed": "intraday",
+      "difficulty": "intermediate",
+      "evidence": "weak",
+      "evidence_note": "FTMO presents the 80% figure as a practitioner rule of thumb, with no replicated stock test establishing that rate or net returns after costs.",
+      "sources": [
+        {
+          "title": "Market Profile: Master the 80% Trading Strategy",
+          "url": "https://ftmo.com/en/blog/market-profile-master-the-80-trading-strategy-hidden-magnets-2/"
+        }
+      ]
+    },
+    {
+      "id": "session_vwap_first_pullback",
+      "name": "Session VWAP First Pullback",
+      "aliases": [
+        "VWAP Trend Pullback",
+        "VWAP Continuation"
+      ],
+      "style": "day",
+      "direction": "both",
+      "summary": "Join an established intraday trend after the first pullback to session VWAP. A close beyond the pullback bar confirms that price has started moving with the trend again.",
+      "entry": "On 5-minute bars, require three consecutive closes above a VWAP that rises on each bar. The first subsequent bar whose range includes VWAP must close above it. The next bar must close above both the pullback high and VWAP. Buy at the following open. Reverse all conditions for shorts. Allow fills from 10:00 a.m. to before 11:30 a.m. ET.",
+      "exit": "Stop one tick beyond the pullback extreme. Take profit at twice the initial entry-to-stop distance (2R) or exit at 3:55 p.m. ET, whichever comes first.",
+      "steps": [
+        "Reset VWAP at the regular-session open and weight each bar’s typical price by volume.",
+        "Identify three closes on the trend side of a consistently sloping VWAP.",
+        "Check the first touch and the immediately following confirmation bar.",
+        "Enter at the next open and apply the stop, target and time exit."
+      ],
+      "risks": [
+        "A sideways market can repeatedly cross VWAP.",
+        "A next-bar gap can increase risk or make the fill impractical.",
+        "Spread and slippage reduce returns on shallow pullbacks."
+      ],
+      "holding": "About 10 minutes to several hours, within the session.",
+      "data_needed": "intraday",
+      "difficulty": "beginner",
+      "evidence": "mixed",
+      "evidence_note": "Traders MBA summarizes small tests of related rules with conflicting results, including a negative cost-adjusted sample, and its exact example remains historically unvalidated.",
+      "sources": [
+        {
+          "title": "VWAP Pullback Trading Strategy",
+          "url": "https://traders.mba/education/vwap-pullback-trading-strategy/"
+        },
+        {
+          "title": "Day Trader’s Guide to VWAP",
+          "url": "https://www.barchart.com/media/education/pdf/Day%20Trader%E2%80%99s%20Guide%20to%20VWAP.pdf#page=7"
+        }
+      ]
+    },
+    {
+      "id": "anchored_vwap_confluence_reclaim",
+      "name": "Anchored VWAP Confluence Reclaim",
+      "aliases": [
+        "Multi-Anchor VWAP Reclaim",
+        "Earnings Anchored VWAP Reclaim"
+      ],
+      "style": "day",
+      "direction": "long",
+      "summary": "Track two volume-weighted prices tied to an earnings reaction. When the lines converge, look for a failed move below both and a close back above them.",
+      "entry": "For a reproducible 5-minute version, define the earnings reaction session as the first full regular session after an earnings release published outside regular hours. Anchor one VWAP to that session’s opening bar and the other to the first bar that made its session low. On any of the next five sessions, look between 9:45 a.m. and 3:00 p.m. ET for the first bar that trades below both lines and closes above both while the lines are within 0.25% of each other at the close. Buy at the next open if it is still above both lines.",
+      "exit": "Stop one tick below the reclaim bar’s low. Exit at 2R, at the next bar’s open after a 5-minute close below both anchors, or at 3:55 p.m. ET, whichever comes first. The numerical filters and exits are backtest defaults.",
+      "steps": [
+        "Record the release timestamp and identify the first full reaction session.",
+        "After that session ends, lock both anchor bars so the session low is known before any trade.",
+        "Carry the two regular-hours VWAPs forward and check for the first qualifying reclaim each session.",
+        "Set the stop below the reclaim low and track both anchors until exit."
+      ],
+      "risks": [
+        "Selecting anchors with hindsight can manufacture a signal.",
+        "An old anchor can lose relevance after fresh information.",
+        "A gap through the stop can exceed planned risk."
+      ],
+      "holding": "About 15 minutes to several hours, within the session.",
+      "data_needed": "events",
+      "difficulty": "intermediate",
+      "evidence": "weak",
+      "evidence_note": "StockCharts and Brian Shannon describe confluence and show chart examples, with after-cost performance and post-publication decay unmeasured for the mechanical reclaim rule.",
+      "sources": [
+        {
+          "title": "Anchored VWAP",
+          "url": "https://chartschool.stockcharts.com/table-of-contents/technical-indicators-and-overlays/technical-overlays/anchored-vwap"
+        },
+        {
+          "title": "Anchored VWAP with Brian Shannon",
+          "url": "https://cmtassociation.org/podcast/fill-the-gap-episode-sixty-one-anchored-vwap-legend-brian-shannon-cmt/"
+        }
+      ]
+    },
+    {
+      "id": "harmonic_ab_cd_reversal",
+      "name": "Harmonic AB=CD Reversal",
+      "aliases": [
+        "ABCD Completion Reversal",
+        "Equal-Leg Harmonic Pattern"
+      ],
+      "style": "day",
+      "direction": "both",
+      "summary": "Project a second price leg equal to the first and look for a reversal where the second leg completes. The intermediate retracement defines the pattern and the first target.",
+      "entry": "On 5-minute bars, use three alternating swing extremes A, B and C, each confirmed by two bars on either side with strictly lower highs or higher lows. For the bullish pattern, A is a high, B is a low, and C retraces 61.8%–78.6% of A to B. Project D = C + (B − A). After C is confirmed, buy at the next open after the first bar with a low within 5% of the AB leg length of D and a close above D. Mirror for a short. The swing and tolerance rules are backtest defaults.",
+      "exit": "Stop one tick beyond the reversal bar’s extreme. Target C or exit at 3:55 p.m. ET, whichever comes first. Skip an entry if C is already at or behind the fill.",
+      "steps": [
+        "Label only alternating pivots confirmed by two subsequent bars.",
+        "Measure the BC retracement as a fraction of AB.",
+        "Project the equal-length second leg from C and wait for a reversal close at D.",
+        "Set the stop beyond the trigger bar and the target at C."
+      ],
+      "risks": [
+        "Changing pivot or tolerance settings can overfit the chart.",
+        "A strong trend can continue through the projected reversal zone.",
+        "Pivot confirmation introduces a delay and can miss the first turn."
+      ],
+      "holding": "About 10–90 minutes, within the session.",
+      "data_needed": "intraday",
+      "difficulty": "intermediate",
+      "evidence": "none",
+      "evidence_note": "Carney publishes the pattern geometry, with no controlled evidence in the cited material for intraday stock returns after spreads and slippage.",
+      "sources": [
+        {
+          "title": "AB=CD Pattern",
+          "url": "https://harmonictrader.com/harmonic-patterns/abcd-pattern/"
+        }
+      ]
+    },
+    {
+      "id": "parabolic_lower_high_short",
+      "name": "Parabolic Lower-High Short",
+      "aliases": [
+        "Parabolic Short",
+        "Parabolic Exhaustion Short"
+      ],
+      "style": "day",
+      "direction": "short",
+      "summary": "Wait for a stock that has risen severalfold to break down and fail on its first bounce. The failed bounce gives the short a defined place to exit if the rally resumes.",
+      "entry": "Use 5-minute bars. As a mechanical runner filter, require a $1–$20 stock trading at least three times its lowest close of the prior 20 sessions, with three consecutive daily gains through the prior session. Between 10:00 a.m. and 3:00 p.m. ET, wait for a close below session VWAP after a bar has set the current session high. Short the first later bar that reaches VWAP, closes below it and stays below that session high. Use a short limit at the signal close for the next bar only. Skip if borrow is unavailable, the stock halted within 15 minutes, or the stop is more than 15% above entry.",
+      "exit": "Stop $0.01 above the highest price from the initial break bar through the failed bounce bar. Cover half at 1R and move the stop on the rest to the entry price. Cover any remaining position on the first 5-minute close back above VWAP or at 3:55 p.m. ET.",
+      "steps": [
+        "Screen for multi-day runners and verify a timestamped locate and borrow cost.",
+        "Record the high in place when the first qualifying break below VWAP occurs.",
+        "Wait for a failed bounce and submit the one-bar limit order.",
+        "Cover half at 1R and manage the remainder against VWAP and the time exit."
+      ],
+      "risks": [
+        "A renewed squeeze can produce very large short losses.",
+        "Borrow can be expensive or unavailable.",
+        "Reopening gaps can bypass the stop and historical bars can overstate short fills."
+      ],
+      "holding": "About 15 minutes to several hours, within the session.",
+      "data_needed": "intraday",
+      "difficulty": "advanced",
+      "evidence": "weak",
+      "evidence_note": "Scanz reports positive gross results on seven trades after narrowing its price filter in sample and negative results for the broader draft, leaving out-of-sample results after borrow and execution costs uncertain.",
+      "sources": [
+        {
+          "title": "Parabolic Stocks: How to Trade the Run and the Turn",
+          "url": "https://scanz.com/parabolic-stocks-trading-strategy/"
+        }
+      ]
+    },
+    {
+      "id": "intraday_news_catalyst_momentum",
+      "name": "Intraday News Catalyst Momentum",
+      "aliases": [
+        "Breaking-News Momentum",
+        "Headline Reaction Continuation"
+      ],
+      "style": "day",
+      "direction": "both",
+      "summary": "Trade in the direction of the first strong move after fresh company news. The entry requires the move to continue beyond the initial reaction.",
+      "entry": "Backtest default. Use original receipt times for novel, clearly positive or negative issuer-specific headlines from 9:40 a.m. through 3:15 p.m. ET. Build the first full 1-minute bar after receipt. Require a move of at least 1% from the last pre-news trade to that bar’s close in the headline direction and volume at least three times the median 1-minute volume for that time over the previous 20 sessions. Enter one tick beyond the bar’s high for positive news or low for negative news if triggered within five minutes.",
+      "exit": "Stop one tick beyond the opposite end of the reaction bar. Exit at 2R, 20 minutes after the fill, or 3:55 p.m. ET, whichever comes first. Cancel unfilled orders if the stock halts or a contradictory headline arrives.",
+      "steps": [
+        "Record receipt times and deduplicate issuer-specific headlines.",
+        "Classify direction using information available when the headline arrives.",
+        "Measure the first full minute’s price response and compare its volume with the same time of day.",
+        "Enter only on timely continuation and apply the stop and time limit."
+      ],
+      "risks": [
+        "Fast traders can capture much of the move before the entry.",
+        "Wider spreads and thin quotes can make fills much worse than bar prices.",
+        "Conflicting headlines, corrections and halts can reverse the move abruptly."
+      ],
+      "holding": "Up to 20 minutes after entry.",
+      "data_needed": "events",
+      "difficulty": "advanced",
+      "evidence": "mixed",
+      "evidence_note": "Research finds directional information around news arrivals, while wider spreads reduce potential returns and a Concordia thesis reports negative simulated holding-period returns.",
+      "sources": [
+        {
+          "title": "When Machines Read the News",
+          "url": "https://www.sciencedirect.com/science/article/abs/pii/S0927539810000873"
+        },
+        {
+          "title": "News and Intraday Jumps",
+          "url": "https://ideas.repec.org/a/eee/ecofin/v62y2022ics1062940822000900.html"
+        },
+        {
+          "title": "The Impact of News Analytics on High-Frequency Stock Market Dynamics",
+          "url": "https://spectrum.library.concordia.ca/id/eprint/988061/"
+        }
+      ]
+    },
+    {
+      "id": "closing_auction_imbalance_follow",
+      "name": "Closing Auction Imbalance Follow",
+      "aliases": [
+        "Closing Imbalance Momentum",
+        "NYSE Closing Imbalance Trade"
+      ],
+      "style": "scalping",
+      "direction": "both",
+      "summary": "Use a surge in the exchange’s closing-auction buy or sell imbalance to trade the remaining price drift in continuous trading. The auction feed supplies the signal.",
+      "entry": "NYSE full-session backtest defaults. From 3:55 to 3:58 p.m. ET, use the first imbalance update where signed unpaired shares grow in the same direction as the current imbalance by at least 1% of the previous 20 sessions’ average daily volume. Buy at the next executable ask for a buy imbalance or short at the next executable bid for a sell imbalance, with measured feed and order latency.",
+      "exit": "Exit on the first imbalance update that flips sign, on an adverse move of two entry-time bid-ask spreads measured at the executable exit quote, or at 3:59:50 p.m. ET, whichever comes first.",
+      "steps": [
+        "Subscribe to timestamped NYSE closing imbalance messages and synchronized trades and quotes.",
+        "Calculate prior 20-session average daily volume and normalize consecutive changes in signed unpaired shares.",
+        "Enter on the first qualifying increase using the next executable quote after latency.",
+        "Monitor the imbalance sign and flatten before continuous trading ends."
+      ],
+      "risks": [
+        "Offsetting orders can erase the imbalance after entry.",
+        "Much of the price response can occur before a delayed feed can be traded.",
+        "Drift on the scale of the spread can disappear after round-trip costs."
+      ],
+      "holding": "Seconds to just under five minutes.",
+      "data_needed": "order_book",
+      "difficulty": "advanced",
+      "evidence": "mixed",
+      "evidence_note": "NYSE research finds drift toward the close for large imbalance changes, with measured moves often on the scale of the spread and net performance of this delayed-entry rule uncertain.",
+      "sources": [
+        {
+          "title": "Closing Auction: Immediate Market Impact, Price Drift and Transaction Cost of Trading",
+          "url": "https://www.nyse.com/data-insights/closing-auction-immediate-market-impact-price-drift-and-transaction-cost-of-trading"
+        }
+      ]
+    },
+    {
+      "id": "classic_pivot_point_bounce",
+      "name": "Classic Pivot Point Bounce",
+      "aliases": [
+        "Floor Trader Pivot Bounce",
+        "S1 and R1 Rejection"
+      ],
+      "style": "day",
+      "direction": "both",
+      "summary": "Use the previous session’s prices to calculate fixed intraday support and resistance. Trade a rejection at the first support or resistance level back toward the central pivot.",
+      "entry": "Calculate P = (prior high + prior low + prior close) / 3, S1 = 2P − prior high and R1 = 2P − prior low. Backtest defaults on 5-minute bars from 9:45 a.m. to 2:30 p.m. ET. Buy after the first bar that comes from a prior close above S1, trades at or below S1 and closes back above it. Short after the mirrored test at R1. Enter at the next open and skip if the fill is at or beyond P.",
+      "exit": "Place a stop one tick beyond the rejection bar’s extreme. Exit at P or 3:55 p.m. ET, whichever comes first.",
+      "steps": [
+        "Calculate P, S1 and R1 from the previous regular session.",
+        "Wait for a first rejection of S1 from above or R1 from below.",
+        "Enter at the next open if the pivot still lies ahead.",
+        "Set the rejection-bar stop and central-pivot target."
+      ],
+      "risks": [
+        "Strong trends can trade through several pivot levels.",
+        "A next-bar gap can remove most of the distance to the target.",
+        "Corporate actions can distort levels calculated from unadjusted prior prices."
+      ],
+      "holding": "About 10 minutes to several hours, within the session.",
+      "data_needed": "intraday",
+      "difficulty": "beginner",
+      "evidence": "none",
+      "evidence_note": "ChartSchool documents the formulas and trading interpretation, with no cost-adjusted out-of-sample stock evidence for the specific S1 and R1 bounce rule.",
+      "sources": [
+        {
+          "title": "Pivot Points",
+          "url": "https://chartschool.stockcharts.com/table-of-contents/technical-indicators-and-overlays/technical-overlays/pivot-points"
+        }
+      ]
+    },
+    {
+      "id": "order_book_queue_imbalance_scalp",
+      "name": "Order-Book Queue Imbalance Scalp",
+      "aliases": [
+        "Bid-Ask Depth Imbalance",
+        "One-Tick Order-Flow Scalp"
+      ],
+      "style": "scalping",
+      "direction": "both",
+      "summary": "Watch displayed share size on the best bid and ask to estimate the direction of the next price move. This rules-based version tests a common order-book reading signal with executable quotes.",
+      "entry": "On one venue’s sequenced stock feed, calculate I = (best-bid size − best-ask size) / (best-bid size + best-ask size). Backtest defaults. With a one-tick spread, buy after I stays at or above 0.60 for 250 milliseconds. Short after I stays at or below −0.60 for 250 milliseconds. Cross the spread after modeled latency only if the spread and imbalance still qualify.",
+      "exit": "After entry, exit at the executable bid for a long or ask for a short when the venue midpoint moves at least one tick in either direction from its level at entry, the imbalance changes sign, or five seconds pass.",
+      "steps": [
+        "Reconstruct best prices and displayed size from the venue’s timestamped updates.",
+        "Track the imbalance continuously and require it to persist.",
+        "Recheck the signal after modeled latency, then cap fills at displayed accessible size.",
+        "Exit on the price, imbalance or time trigger and charge spread and fees on both legs."
+      ],
+      "risks": [
+        "Displayed size can cancel or conceal hidden liquidity.",
+        "A single venue may show only part of the market.",
+        "Accurate midpoint forecasts can still lose money when both orders cross the spread."
+      ],
+      "holding": "Milliseconds to five seconds.",
+      "data_needed": "order_book",
+      "difficulty": "advanced",
+      "evidence": "mixed",
+      "evidence_note": "Gould and Bonart find next-midpoint-move predictability, especially in large-tick stocks, while the cited study leaves profitability after crossing spreads and paying fees unresolved.",
+      "sources": [
+        {
+          "title": "Queue Imbalance as a One-Tick-Ahead Price Predictor in a Limit Order Book",
+          "url": "https://arxiv.org/abs/1512.03492"
+        }
+      ]
+    },
+    {
+      "id": "lunch_time_spike_fade",
+      "name": "Lunch-Time Spike Fade",
+      "aliases": [
+        "Lunch Fade",
+        "Midday Overextension Short"
+      ],
+      "style": "scalping",
+      "direction": "short",
+      "summary": "Short a stock that makes a fresh session high after a rapid price jump during the midday window. The published version uses a fixed holding limit to capture a quick pullback.",
+      "entry": "From 11:00 a.m. to before 1:00 p.m. ET, flag a new regular-session high in a $5–$25 stock up at least $0.65 over the prior five minutes with a $0.10–$1.00 quoted spread. For a reproducible adaptation of the scanner, require a prior 20-session average daily volume of 50,000–2 million shares and a new-high print at least 0.01% above the current bid. With a locate, post a short limit at the prevailing ask and cancel after 30 seconds if unfilled.",
+      "exit": "Buy to cover if the executable ask reaches $1.50 above the fill or once 15 minutes have elapsed, whichever comes first.",
+      "steps": [
+        "Build the midday watchlist using historical volume, price and available borrow.",
+        "Track fresh session highs and the rolling five-minute price change.",
+        "Check the quote filters and post a short limit on a qualifying spike.",
+        "Model queue-dependent fills and cover at the stop or after 15 minutes."
+      ],
+      "risks": [
+        "A midday spike can be the start of a lasting news move.",
+        "Wide spreads make paper fills especially unreliable.",
+        "Borrow fees and short-sale restrictions can prevent otherwise qualifying fills."
+      ],
+      "holding": "Up to 15 minutes.",
+      "data_needed": "intraday",
+      "difficulty": "advanced",
+      "evidence": "weak",
+      "evidence_note": "Trade Ideas reports favorable results over three weeks in 2008, while academic work links short-horizon reversal partly to bid-ask bounce and neither source establishes durable after-cost results for this scan.",
+      "sources": [
+        {
+          "title": "Lunch Time Fade Strategy",
+          "url": "https://www.trade-ideas.com/2009/02/03/try-the-markets-lunch-special-short-lunch-time-fade-strategy/"
+        },
+        {
+          "title": "Intraday Patterns in the Cross-Section of Stock Returns",
+          "url": "https://onlinelibrary.wiley.com/doi/10.1111/j.1540-6261.2010.01573.x"
+        }
+      ]
+    },
+    {
+      "id": "luld_halt_resumption_continuation",
+      "name": "LULD Halt Resumption Continuation",
+      "aliases": [
+        "Post-Halt Resumption Hold",
+        "Volatility Halt Reopen Retest"
+      ],
+      "style": "scalping",
+      "direction": "long",
+      "summary": "After an upside volatility pause, wait for continuous trading to resume and form a new price range. Buy the first successful retest after price breaks above that range.",
+      "entry": "After a verified upside Limit Up–Limit Down pause, mark the reopening auction print and the high of the first 30 seconds of continuous trading with two-sided quotes. After a trade above that high, require a retest at or within one tick above it within 60 seconds. Buy at the current ask on the first subsequent uptick in the bid, provided the bid is above the reopening print and the spread is no more than one-quarter of the ask-to-stop distance. Use a marketable limit capped at that ask.",
+      "exit": "Stop one tick below the retest low, target 1.5R, or exit after three minutes, whichever comes first. If another halt interrupts an exit, model the first executable price when trading resumes.",
+      "steps": [
+        "Verify the pause type, direction, reopening time and auction print.",
+        "Wait for 30 seconds of continuous trading and freeze its high.",
+        "Track the first upside break and timely retest, then check the bid and spread.",
+        "Place the capped order and apply the stop, target and three-minute limit."
+      ],
+      "risks": [
+        "A second halt can prevent an exit and reopen through the stop.",
+        "Wide or unstable quotes can make the displayed offer inaccessible.",
+        "An isolated trade through the range high can give a false continuation signal."
+      ],
+      "holding": "Seconds to three minutes in continuous trading, potentially longer during a second halt.",
+      "data_needed": "events",
+      "difficulty": "advanced",
+      "evidence": "none",
+      "evidence_note": "The published playbook uses hypothetical fills and the SEC pilot study examines pause mechanics, leaving returns after reopening slippage unmeasured for this setup.",
+      "sources": [
+        {
+          "title": "Post-Halt Resumption Hold",
+          "url": "https://www.wontrades.com/strategy-vault/scalping/s18-post-halt-resumption-hold/"
+        },
+        {
+          "title": "SEC Study of the Limit Up–Limit Down Pilot Plan",
+          "url": "https://www.sec.gov/files/dera-luld-white-paper.pdf"
+        }
+      ]
+    },
+    {
+      "id": "short_squeeze_momentum_long",
+      "name": "Short Squeeze Momentum Long",
+      "aliases": [
+        "Crowded-Short Squeeze Trade",
+        "Short-Covering Momentum"
+      ],
+      "style": "day",
+      "direction": "long",
+      "summary": "Look for a rapid upside move in a thinly traded stock with a crowded short position. The short-interest screen identifies stocks where buybacks by short sellers could amplify the move.",
+      "entry": "Backtest defaults. Use the latest already-published short interest and float data to require short interest of at least 20% of float and at least three days to cover, using prior 20-session average daily volume. Between 10:00 a.m. and 2:30 p.m. ET, mark the first 5-minute bar that closes at least 5% above the previous bar’s close with at least three times the median volume for that time over the past 20 sessions. Buy one tick above the impulse high if triggered within the next three bars.",
+      "exit": "Stop one tick below the impulse bar’s low. Exit at 2R, 30 minutes after entry, or 3:55 p.m. ET, whichever comes first.",
+      "steps": [
+        "Build a watchlist from point-in-time float, published short interest and trailing daily volume.",
+        "Watch for an unusually large upside move on exceptional volume.",
+        "Give the entry order three bars to trigger and cancel it if the impulse low breaks first.",
+        "Manage the fill against the impulse low, target and 30-minute limit."
+      ],
+      "risks": [
+        "Short-interest releases lag and covering may already be over.",
+        "Price and volume alone cannot identify who is buying.",
+        "Liquidity can vanish on the reversal or a volatility halt."
+      ],
+      "holding": "Up to 30 minutes after entry in continuous trading.",
+      "data_needed": "short_interest",
+      "difficulty": "advanced",
+      "evidence": "weak",
+      "evidence_note": "The CFA Institute study describes conditions associated with squeezes and SEC staff found that covering accounted for a small fraction of GameStop’s total buy volume, leaving the entry rule’s after-cost edge unverified.",
+      "sources": [
+        {
+          "title": "Short Squeezes: A Four-Factor Model",
+          "url": "https://rpc.cfainstitute.org/blogs/enterprising-investor/2023/short-squeezes-a-four-factor-model"
+        },
+        {
+          "title": "SEC Staff Report on Equity and Options Market Structure Conditions in Early 2021",
+          "url": "https://www.sec.gov/files/staff-report-equity-options-market-struction-conditions-early-2021.pdf"
+        }
+      ]
+    }
+  ]
+}

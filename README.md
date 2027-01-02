@@ -55,6 +55,8 @@ All companies, news and prices shown are made-up demo data.
 ./run.sh smoke     # verify connectivity and run the test suite
 ```
 
+On a Linux desktop, `scripts/desktop/install.sh` adds an icon that opens, starts, restarts and stops the stack.
+
 `./run.sh help` lists all commands. To use Compose directly, create `.env` from `.env.example` first and set `POSTGRES_PASSWORD` and `SECRET_KEY`; Compose does not start without them:
 
 ```bash

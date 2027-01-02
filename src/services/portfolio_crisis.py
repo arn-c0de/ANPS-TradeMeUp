@@ -108,7 +108,9 @@ def plan_sales(
             break
         before = amounts.get(holding.symbol, 0.0)
         fee = 0.0 if before else rules.fee
-        amount = tradable(min(before + max(missing + fee, rules.smallest), holding.value), holding)
+        # An order that exists already is worth its fee, however little is added to it
+        wanted = before + missing if before else max(missing + fee, rules.smallest)
+        amount = tradable(min(wanted, holding.value), holding)
         if amount - before > fee:
             amounts[holding.symbol] = amount
             reasons[holding.symbol].append("money you need soon")

@@ -1,4 +1,7 @@
+import re
+from base64 import b64encode
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from unittest.mock import Mock
 from urllib.parse import quote
 from uuid import uuid4
@@ -84,6 +87,34 @@ def test_api_documentation_checks_cdn_asset_integrity(path, assets):
     assert "/trade/openapi.json" in response.text
     assert response.text.count('integrity="sha384-') == assets
     assert response.text.count('crossorigin="anonymous"') == assets
+
+
+@pytest.mark.parametrize(("path", "inline_count"), [("/docs", 1), ("/redoc", 0), ("/docs/oauth2-redirect", 1)])
+def test_api_documentation_restricts_script_sources(path, inline_count):
+    response = TestClient(app, base_url="http://localhost", root_path="/trade").get(path)
+    assert response.status_code == 200
+    csp = response.headers["Content-Security-Policy"]
+    sources = re.search(r"script-src-elem ([^;]+)", csp)[1].split()
+    inline = re.findall(r"<script>(.*?)</script>", response.text, re.DOTALL)
+    assert len(inline) == inline_count
+    hashes = [f"'sha256-{b64encode(sha256(script.encode()).digest()).decode()}'" for script in inline]
+    external = re.findall(r'<script src="([^"]+)" integrity="sha384-[^"]+"', response.text)
+    assert len(external) == (0 if path.endswith("oauth2-redirect") else 1)
+    assert set(sources) == {*external, *hashes}
+    assert "script-src-attr 'none'" in csp
+    assert "base-uri 'none'" in csp
+
+
+@pytest.mark.parametrize("path", ["/docs", "/redoc"])
+def test_api_documentation_encodes_mount_path_in_local_urls(path):
+    root_path = """//trade's "view"<EU>/already%20encoded/"""
+    response = TestClient(app, base_url="http://localhost", root_path=root_path).get(path)
+    assert response.status_code == 200
+    prefix = "/trade%27s%20%22view%22%3CEU%3E/already%20encoded"
+    assert f"{prefix}/openapi.json" in response.text
+    if path == "/docs":
+        assert f"{prefix}/docs/oauth2-redirect" in response.text
+    assert root_path not in response.text
 
 
 @pytest.mark.requires_database

@@ -443,7 +443,7 @@ def test_placeholder_charts_keep_the_page_small():
 
 
 def test_preloading_runs_once_and_hides_private_errors(caplog):
-    from flask import Flask
+    from flask import Flask, Response
 
     from src.gui.utils.page_load import cache_versioned_assets, preload_on_page_load
 
@@ -456,7 +456,7 @@ def test_preloading_runs_once_and_hides_private_errors(caplog):
         raise ValueError("7 shares of ACME")
 
     server.add_url_rule("/_dash-layout", "layout", lambda: "{}")
-    server.add_url_rule("/assets/<name>", "assets", lambda name: name)
+    server.add_url_rule("/assets/a.js", "asset", lambda: Response("// Test asset\n", mimetype="application/javascript"))
     preload_on_page_load(server, load)
     cache_versioned_assets(server)
     client = server.test_client()
@@ -471,9 +471,13 @@ def test_preloading_runs_once_and_hides_private_errors(caplog):
     assert len(calls) == 1
     assert "ACME" not in caplog.text
 
-    assert "immutable" in client.get("/assets/a.js?m=1").headers["Cache-Control"]
+    asset = client.get("/assets/a.js?m=1")
+    assert asset.status_code == 200 and asset.mimetype == "application/javascript"
+    assert "immutable" in asset.headers["Cache-Control"]
     assert "immutable" not in client.get("/assets/a.js").headers.get("Cache-Control", "")
-    assert "immutable" not in client.get("/assets/missing/a.js?m=1").headers.get("Cache-Control", "")
+    missing = client.get("/assets/missing/a.js?m=1")
+    assert missing.status_code == 404
+    assert "immutable" not in missing.headers.get("Cache-Control", "")
 
 
 def test_outdated_market_data_is_shown_while_it_is_renewed(monkeypatch):

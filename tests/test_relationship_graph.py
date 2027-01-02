@@ -93,6 +93,13 @@ def test_bridge_is_the_node_between_the_others():
     assert bridge_scores([]) == {}
 
 
+def test_bridges_share_paths_of_equal_length():
+    # a - b - (c or d) - e: two shortest ways from b to e
+    scores = bridge_scores([_link("a", "b"), _link("b", "c"), _link("b", "d"), _link("c", "e"), _link("d", "e")])
+    # Pairs that lead through b: a-c, a-d, a-e, half of c-d; through c and d: half of a-e and b-e each
+    assert scores == pytest.approx({"a": 0, "b": 1, "c": 1 / 3.5, "d": 1 / 3.5, "e": 0.5 / 3.5})
+
+
 def test_shock_follows_direction_and_sign():
     links = [
         _relation("maker", "buyer", "acquires"), _relation("buyer", "rival", "competes_with"),

@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session, joinedload
 from src.models.database import engine, get_scoped_session
 from src.models.predictions import Prediction
 from src.models.trading_simulation import TradingSimulation
+from src.services.outcome_queries import still_running
 from src.simulations.trading_simulator import TradingSimulationEngine
 from src.utils.activity_logger import activity_logger
 from src.utils.script_logging import configure_script_logging
@@ -139,7 +140,20 @@ def _resimulate_single(sim_data: tuple) -> dict:
     return stats
 
 
-def resimulate_all(db: Session, limit: int | None = None, workers: int = 4) -> dict:
+def select_simulations(open_only: bool = False):
+    """Simulations with their predictions, newest first; with ``open_only`` those whose horizon still runs."""
+    stmt = select(TradingSimulation).join(
+        Prediction,
+        TradingSimulation.prediction_id == Prediction.prediction_id
+    ).options(
+        joinedload(TradingSimulation.prediction).joinedload(Prediction.entity)
+    ).order_by(TradingSimulation.created_at.desc())
+    if open_only:
+        stmt = stmt.where(still_running())
+    return stmt
+
+
+def resimulate_all(db: Session, limit: int | None = None, workers: int = 4, open_only: bool = False) -> dict:
     """
     Recalculate all existing trading simulations using parallel processing.
 
@@ -150,6 +164,7 @@ def resimulate_all(db: Session, limit: int | None = None, workers: int = 4) -> d
         db: Database session (used only to fetch simulation list)
         limit: Optional limit on number of simulations to process
         workers: Number of parallel worker threads (default: 4 to avoid yfinance rate limits)
+        open_only: Leave out simulations whose horizon has ended
 
     Returns:
         dict: Statistics about the resimulation operation
@@ -157,12 +172,7 @@ def resimulate_all(db: Session, limit: int | None = None, workers: int = 4) -> d
     logger.info("🔍 Finding all existing trading simulations...")
 
     # Find all simulations with their predictions and entities
-    stmt = select(TradingSimulation).join(
-        Prediction,
-        TradingSimulation.prediction_id == Prediction.prediction_id
-    ).options(
-        joinedload(TradingSimulation.prediction).joinedload(Prediction.entity)
-    ).order_by(TradingSimulation.created_at.desc())
+    stmt = select_simulations(open_only)
 
     if limit:
         stmt = stmt.limit(limit)
@@ -261,6 +271,12 @@ def main():
         help='Limit number of simulations to process (useful for testing)'
     )
 
+    parser.add_argument(
+        '--open',
+        action='store_true',
+        help='Only simulations whose horizon still runs; finished ones are history'
+    )
+
     args = parser.parse_args()
 
     # Validate workers
@@ -302,7 +318,7 @@ def main():
             logger.info("=" * 80)
 
             start_time = datetime.now()
-            stats = resimulate_all(db, limit=args.limit, workers=args.workers)
+            stats = resimulate_all(db, limit=args.limit, workers=args.workers, open_only=args.open)
             duration = (datetime.now() - start_time).total_seconds()
 
             logger.info("")

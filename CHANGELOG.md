@@ -6,6 +6,65 @@ All notable changes to this project will be documented in this file.
 
 ## [1.0.6] - 2027-01-01
 
+### Added (desktop icon)
+- `scripts/desktop/install.sh` puts an icon on the Linux desktop and in the start menu that opens the dashboard
+  and starts, restarts or stops the stack
+
+### Added (calendar)
+- New tab Calendar with rate decisions of the Fed and the ECB, US inflation and jobs data, quarterly reports,
+  exchange holidays, options expiries, ending predictions and the most important news of each day, as a month or a
+  list. Filters by kind, company, region, text and own holdings. The dates of central banks and US data for 2027
+  are in `config/economic_calendar.json`
+- Ended predictions show how many were right, the filters how many events of each kind the month has, and a row
+  above the month the next event of each kind. Own holdings are marked and come first. The filters can be reset,
+  and the next 12 months exported as a file for other calendars
+
+### Added (strategies)
+- New tab Strategies with 112 known trading strategies, from opening range breakout to triple witching: what to do,
+  entry, exit, risks, what studies say and the sources. Filters by style, category, evidence, difficulty and text
+- Check signals shows which large US stocks each testable rule would trade at the next open; calendar effects name
+  their next days, which are also in the Calendar. Strategies can be sorted by signals or by the result of our test
+- Simulations > Strategies and news compares 54 of them with the trades from past news: news alone, strategy alone,
+  and both together. Also as `scripts/backtest.py strategies`. Strategies that need minute prices, prices of options
+  or dates of events are listed, but not tested. In the first test on their own, none beat the average after costs
+
+### Changed (phones)
+- The quick choices in Statistics have a row of their own, number fields no longer cut off their contents, and small
+  links and the X of a date react to a tap next to them. The button to reset filters appears only when one is set
+
+### Fixed (pipeline lock)
+- A job that started right after another one could be told that the other one was still running
+
+### Fixed (numbers in the portfolio)
+- The dialog for trades and the cash balance read 12,5 as 12.5; an English browser dropped the comma and 125 was
+  saved. A number with two meanings such as 1.000 and a negative fee are refused; the fee was saved as 0
+- The dialog shows what the numbers add up to before they are saved, and a double click no longer saves twice
+- A comma typed or pasted into any other number field is the decimal point, too
+
+### Changed (filters)
+- Predictions remembers its filters except for the companies, which can be the own holdings, and shows the chosen minimum confidence. Both tabs have
+  a button that resets all filters; it is active only while one is set
+- A limit outside of 1 to 500 is rejected when simulations are created; it was replaced by 50 without a word.
+  Numbers outside of their limits get a red border
+- The hours entered in Statistics disappear with another choice and can be entered again. Its quick choices no
+  longer cover the next field on narrow screens
+
+### Changed (speed)
+- The database driver runs as compiled code (`psycopg[binary]`) instead of plain Python, which made reading rows
+  the slowest part of several pages. The image has to be rebuilt once
+- The relationship graph, the ended and ending predictions of the calendar, and the comparison of strategies
+  need a fraction of the time. Their results are the same
+
+### Changed (date fields)
+- All date ranges work the same: the week starts on Monday, a single day can be picked, days after today are
+  locked, and an empty field shows the last and the current month. Except in the settings, an X empties the field
+- Dates can be typed as 2026-12-24, 24.12.2026, 24.12.26 or 24.12.; 05.11.2026 was read as the 11th of May.
+  Anything else brings back the date from before. A typed date also counts when the field is left with the
+  mouse; it was shown, but the old one still applied
+- The calendars in Predictions and Simulations offer today, 7, 30 and 90 days, 1 year and everything at one click.
+  The choice is remembered and moves along with the days
+- A click anywhere in a date of the portfolio opens its calendar, which ends today
+
 ### Changed (look of the dashboard)
 - The dashboard takes its look from the ANPS logo: black and gunmetal with its cyan, the wide typeface
   Archivo (served locally), square edges and a slanted edge on the open page in the navigation.
@@ -66,6 +125,36 @@ All notable changes to this project will be documented in this file.
 - News Mood counts articles without a score as unknown, not as neutral
 - No sale is suggested that brings in less than its fee
 - The portfolio points out trades whose price looks like pence stored as pounds, as older CSV imports did
+- The suggestions of the portfolio are stopped when the predictions do no better than buying the same securities
+  without any news, not only when they are no better than a coin toss. A lead that can be luck is named as such.
+  Hit rates in the Predictions tab turn green by the same measure
+- `backtest import` no longer fails with an IntegrityError if an article is already stored under another id, such as
+  after a fetch. Such articles are kept and counted as `known_under_another_id`. It reads one snapshot, so a running
+  pipeline cannot disturb it, and copies any number of articles
+- Hong Kong and Shanghai are closed on the lunar holidays of 2027, such as New Year from 5 February. The clock and the
+  calendar showed them as open. The yearly lists are in `config/exchange_holidays.json`
+- Simulating a running trade again keeps its entry price and date. It took those of today, while its result counts
+  from the prediction
+- Portfolio: after a split such as 1:3 all shares can be sold, and importing the same file twice no longer applies
+  the split twice. Dividends are not mistaken for a missing split. If only whole shares can be bought, the strongest
+  signal gets one before a weaker one, and a sale in a crisis grows only by the money that is missing
+- Statistics rate a company by what an article means for it, not by the mood of the whole article: a loser among
+  winners was listed as positive
+- Hit rate and average result of the Predictions tab and the graph leave out ensembles, which repeat other predictions
+- The prediction dialog shows the costs of the suggested investment, like the table of simulations
+- Top Performers counts trading sessions: predictions of one day were gone at the weekend. The accuracy line of 7 days
+  knows the days before the first one it shows
+- The graph of the last 24 hours knows the news of the day before when it says that a company has none, and several
+  links with the same company count once for a hidden candidate
+- The backtest measures the market over the same days as the position, also around holidays of only one exchange, and
+  takes articles in the order they became known. Run a backtest again before comparing it with older results
+- Training leaves out articles from before the first known price; they got the return of a later time
+- `./run.sh resimulate` backs up the database and calculates the simulations again whose horizon still runs
+- The button in Simulations calculates only those again whose horizon still runs, and leaves finished ones alone
+- A sell is green when the price fell, in the simulations, the prediction dialog and the best results
+- The 7-day average of the news volume ends yesterday: the unfinished day pulled it down
+- The prediction dialog shows the volatility used, and says when it was assumed for lack of prices. The log warns too
+- Backtest results from an earlier version of the calculation are marked as outdated, and one click repeats one or all
 
 ### Fixed (missing simulations, cache)
 - The worker makes up for simulations that failed, for example while no prices were available. It only

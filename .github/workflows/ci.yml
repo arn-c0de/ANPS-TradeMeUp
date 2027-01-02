@@ -77,4 +77,5 @@ jobs:
             tests/test_chart_overlay_persistence.py tests/test_openai_base_url.py \
             tests/test_portfolio.py tests/test_portfolio_simulation.py \
             tests/test_price_signals.py tests/test_fundamental_signals.py tests/test_script_regressions.py \
-            tests/test_backtest_jobs.py tests/test_control_runs.py tests/test_performance_paths.py
+            tests/test_backtest_jobs.py tests/test_control_runs.py tests/test_performance_paths.py \
+            tests/test_record_browser.py

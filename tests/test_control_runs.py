@@ -1,6 +1,7 @@
 """Runs started from the Agent Control tab, with harmless scripts in place of the pipeline."""
 
 import time
+from itertools import count
 from stat import S_IMODE
 
 import pytest
@@ -19,11 +20,15 @@ def launch(tmp_path, monkeypatch):
     monkeypatch.setattr(runs, "_RUN_LOG", tmp_path / "logs" / "run.log")
     runs._RUNS.clear()
 
+    names = (f"demo{number}" for number in count())
+
     def start(body, *args, title="Demo"):
-        script = tmp_path / "scripts" / "demo.sh"
+        # A file per run: the shell reads its script only after Popen has returned
+        name = next(names)
+        script = tmp_path / "scripts" / f"{name}.sh"
         script.write_text(f"#!/bin/sh\n{body}\n")
         script.chmod(0o700)
-        return runs._launch_wrapper("demo", list(args), title=title, details="test")
+        return runs._launch_wrapper(name, list(args), title=title, details="test")
 
     yield start
     for run in runs._RUNS:
@@ -54,7 +59,7 @@ def test_a_failed_run_is_not_called_completed(launch):
 
 
 def test_a_second_run_waits_for_the_first(launch):
-    assert launch("sleep 20", title="First")[1] == "RUNNING"
+    assert launch("exec sleep 20", title="First")[1] == "RUNNING"
     _, label, _, status = launch("echo second", title="Second")
     assert label == "RUNNING" and "Not started" in str(status) and "First" in str(status)
     assert len(runs._RUNS) == 1

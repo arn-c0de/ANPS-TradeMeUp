@@ -1,0 +1,44 @@
+{
+  "about": "Closed weekdays that follow the lunar calendar or a yearly decision. All others follow from rules in src/services/market_hours.py. Add the next year when the exchanges have published it, usually by December.",
+  "checked": "2027-01-02",
+  "exchanges": {
+    "HKG": {
+      "source": "https://www.hkex.com.hk/-/media/HKEX-Market/Services/Circulars-and-Notices/Participant-and-Members-Circulars/SEHK/2026/ce_SEHK_CT_077_2026.pdf",
+      "years": {
+        "2027": {
+          "closed": {
+            "2027-02-08": "Lunar New Year",
+            "2027-02-09": "Lunar New Year",
+            "2027-04-05": "Ching Ming Festival",
+            "2027-05-13": "Birthday of the Buddha",
+            "2027-06-09": "Dragon Boat Festival",
+            "2027-09-16": "Day after the Mid-Autumn Festival",
+            "2027-10-08": "Chung Yeung Festival"
+          },
+          "early": {"2027-02-05": "12:00"}
+        }
+      }
+    },
+    "SHA": {
+      "source": "https://www.sse.com.cn/disclosure/announcement/general/c/c_20261223_10841920.shtml",
+      "years": {
+        "2027": {
+          "closed": {
+            "2027-02-05": "Spring Festival",
+            "2027-02-08": "Spring Festival",
+            "2027-02-09": "Spring Festival",
+            "2027-02-10": "Spring Festival",
+            "2027-02-11": "Spring Festival",
+            "2027-02-12": "Spring Festival",
+            "2027-04-05": "Ching Ming Festival",
+            "2027-05-03": "Labour Day",
+            "2027-05-04": "Labour Day",
+            "2027-05-05": "Labour Day",
+            "2027-06-09": "Dragon Boat Festival",
+            "2027-09-15": "Mid-Autumn Festival"
+          }
+        }
+      }
+    }
+  }
+}

@@ -6,15 +6,17 @@ Times are milliseconds since 1970, as in JavaScript. Portfolio data never enters
 A shared article or a correlation only says that two companies are connected. Only
 the relations an article states (``NewsRelation``) have a direction.
 """
-from collections import Counter, defaultdict, deque
+from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
 from heapq import heappop, heappush
 from itertools import combinations
 from math import log, sqrt
 
+import numpy as np
 from sqlalchemy import Integer, case, cast, func, or_, select
 from sqlalchemy.orm import Session
 
+from src.agents.meta_strategy_agent import ENSEMBLE_MODEL_VERSION
 from src.models.analysis import (
     FactVerification,
     ImpactScore,
@@ -157,7 +159,9 @@ def _hit_rates(db: Session, ids, since: datetime) -> dict[str, dict]:
                func.sum(cast(PredictionOutcome.horizon_correct, Integer)).label("hits"))
         .join(PredictionOutcome, PredictionOutcome.prediction_id == Prediction.prediction_id)
         .where(Prediction.entity_id.in_(ids), PredictionOutcome.horizon_resolved_at >= since,
-               PredictionOutcome.horizon_correct.is_not(None))
+               PredictionOutcome.horizon_correct.is_not(None),
+               # Ensembles repeat the predictions they are made of
+               Prediction.model_version.is_distinct_from(ENSEMBLE_MODEL_VERSION))
         .group_by(Prediction.entity_id).having(func.count() >= MIN_SCORED_PREDICTIONS)
     )
     return {row.entity_id: {"hits": int(row.hits), "scored": row.scored} for row in rows}
@@ -306,32 +310,37 @@ def find_communities(links) -> dict[str, int]:
 
 
 def bridge_scores(links) -> dict[str, float]:
-    """How many shortest paths between others lead through each node (Brandes), 0 to 1."""
-    near = {node: sorted(others) for node, others in _neighbours(links).items()}
-    score = dict.fromkeys(near, 0.0)
-    for start in near:
-        order, queue = [], deque([start])
-        before = defaultdict(list)
-        paths, distance = {start: 1}, {start: 0}
-        while queue:
-            node = queue.popleft()
-            order.append(node)
-            for other in near[node]:
-                if other not in distance:
-                    distance[other] = distance[node] + 1
-                    paths[other] = 0
-                    queue.append(other)
-                if distance[other] == distance[node] + 1:
-                    paths[other] += paths[node]
-                    before[other].append(node)
-        share = dict.fromkeys(order, 0.0)
-        for node in reversed(order):
-            for previous in before[node]:
-                share[previous] += paths[previous] / paths[node] * (1 + share[node])
-            if node != start:
-                score[node] += share[node]
-    top = max(score.values(), default=0.0)
-    return {node: value / top for node, value in score.items()} if top else {}
+    """How many shortest paths between others lead through each node (Brandes), 0 to 1.
+
+    Goes from all nodes at once: row i of every matrix belongs to the paths that start at node i.
+    """
+    near = _neighbours(links)
+    if not near:
+        return {}
+    place = {node: number for number, node in enumerate(near)}
+    joined = np.zeros((len(near), len(near)))
+    for node, others in near.items():
+        joined[place[node], [place[other] for other in others]] = 1.0
+
+    # Number of shortest paths to the nodes at each distance
+    steps = [np.eye(len(near))]
+    reached = steps[0] > 0
+    while True:
+        paths = np.where(reached, 0.0, steps[-1] @ joined)
+        if not paths.any():
+            break
+        steps.append(paths)
+        reached |= paths > 0
+
+    # Back from the farthest ones: each node passes its share on to those before it
+    share = np.zeros_like(joined)
+    for before, paths in zip(steps[-2::-1], steps[:0:-1], strict=True):
+        passed = np.divide(1 + share, paths, out=np.zeros_like(share), where=paths > 0)
+        share += before * (passed @ joined)
+    np.fill_diagonal(share, 0.0)
+    score = share.sum(axis=0)
+    top = score.max()
+    return dict(zip(near, (score / top).tolist(), strict=True)) if top else {}
 
 
 def _influences(links) -> dict[str, list[tuple[str, float, dict]]]:
@@ -408,18 +417,21 @@ def find_path(links, start: str, end: str) -> list[dict]:
 
 def _find_candidates(links, affected: dict[str, float], quiet: set[str]) -> list[dict]:
     """Companies without news of their own whose closest connections have some."""
-    reasons = defaultdict(list)
+    # Several links with one company, such as a relation stated from both sides, are one reason
+    reasons: dict[str, dict[str, float]] = defaultdict(dict)
     for source, targets in _influences(links).items():
         if source not in affected:
             continue
         for target, weight, link in targets:
             strong = link["kind"] == "relation" or link["strength"] >= CANDIDATE_CORRELATION
             if target in quiet and strong:
-                reasons[target].append((affected[source] * weight, source))
+                effect = affected[source] * weight
+                if abs(effect) >= abs(reasons[target].get(source, 0.0)):
+                    reasons[target][source] = effect
     candidates = []
     for node, effects in reasons.items():
-        score = sum(effect for effect, _ in effects) / sqrt(len(effects))
-        because = max(effects, key=lambda item: abs(item[0]))[1]
+        score = sum(effects.values()) / sqrt(len(effects))
+        because = max(effects, key=lambda source: abs(effects[source]))
         candidates.append({"id": node, "score": _round(score), "via": because, "count": len(effects)})
     return sorted((c for c in candidates if abs(c["score"]) >= 0.1),
                   key=lambda c: (-abs(c["score"]), c["id"]))[:LIST_LENGTH]
@@ -476,11 +488,12 @@ def build_graph(db: Session, days: int = 7, events: list[str] | None = None) -> 
     news_nodes, news_links = _news(db, shown, nodes, now)
 
     quiet_since = now - timedelta(days=QUIET_DAYS)
-    affected = {
-        node: sum(row.sentiment * _freshness(row, now) for row in fresh) / len(fresh)
-        for node, found in mentions.items()
-        if (fresh := [row for row in found if row.published_at >= quiet_since])
-    }
+    recent = defaultdict(list)
+    for row in rows:  # not only those shown, which can be the news of a single day
+        if row.published_at >= quiet_since:
+            recent[row.entity_id].append(row)
+    affected = {node: sum(row.sentiment * _freshness(row, now) for row in fresh) / len(fresh)
+                for node, fresh in recent.items()}
     quiet = {node for node in priced if node not in affected and entities[node].entity_type == "company"}
     companies = [node for node in nodes.values() if node["kind"] == "company"]
     return {

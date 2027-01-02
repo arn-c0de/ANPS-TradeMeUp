@@ -1,0 +1,79 @@
+{
+  "category": "Factors and portfolios",
+  "researched": "2027-01-02",
+  "strategies": [
+    {
+      "id": "sp500_equal_weight",
+      "name": "S&P 500 Equal Weight",
+      "style": "position",
+      "direction": "long",
+      "summary": "Hold the S&P 500 companies at equal weights at each quarterly rebalance.",
+      "entry": "Use S&P 500 members as of the rebalance and allocate the same amount to each company.",
+      "exit": "Reflect index membership changes as they take effect and reset weights on the quarterly index rebalance dates.",
+      "steps": [
+        "Collect historical membership and effective dates.",
+        "Apply the published rebalance schedule and include trading costs and distributions.",
+        "Compare with the capitalization-weighted S&P 500 over the same period."
+      ],
+      "risks": ["The portfolio has greater exposure to smaller index members and rebalances more actively."],
+      "holding": "Continuous, with quarterly weight resets.",
+      "data_needed": "index_history",
+      "difficulty": "beginner",
+      "evidence": "mixed",
+      "evidence_note": "The equal-weight index gained 11.4% in 2026 versus 6.1% for the capitalization-weighted index, both in USD excluding dividends. Relative performance varies across market cycles.",
+      "sources": [
+        {"title": "S&P Dow Jones Indices — Equal Weight Index FAQ", "url": "https://www.spglobal.com/spdji/en/education/article/sp-500-equal-weight-index-faq/"},
+        {"title": "Advisor Perspectives — 2026 year-end index comparison", "url": "https://api.advisorperspectives.com/dshort/updates/2026/12/31/s-p-500-snapshot-index-posts-6-1-annual-gain"}
+      ]
+    },
+    {
+      "id": "free_cash_flow_yield_growth",
+      "name": "Free Cash Flow Yield With Growth Filter",
+      "style": "position",
+      "direction": "long",
+      "summary": "Select US large-cap stocks with high free cash flow relative to enterprise value and favorable growth estimates.",
+      "entry": "At each review, use financial statements and analyst estimates available at the time. Rank eligible value stocks by free cash flow yield and apply the growth screen.",
+      "exit": "Rebalance on the methodology schedule and sell stocks that no longer qualify.",
+      "steps": [
+        "Combine trailing and forecast free cash flow, then divide by positive enterprise value.",
+        "Apply the growth screen to the high-yield candidates.",
+        "Compare net total returns with a US large-cap value benchmark."
+      ],
+      "risks": ["Analyst estimates can be revised sharply, and sector exposure can drive much of the return."],
+      "holding": "One quarter between reviews.",
+      "data_needed": "historical_estimates",
+      "difficulty": "advanced",
+      "evidence": "mixed",
+      "evidence_note": "VFLO returned 26.0% in 2026 versus 21.8% for the VONV large-cap value comparison, with distributions reinvested. The comparison reflects the whole fund methodology.",
+      "sources": [
+        {"title": "Victory Capital — VFLO methodology", "url": "https://www.vcm.com/products/victoryshares-etfs/victoryshares-etfs-list/victoryshares-free-cash-flow-etf"},
+        {"title": "ETFIQ — VFLO total returns", "url": "https://etfiq.com/funds/vflo"},
+        {"title": "ETFIQ — VONV total returns", "url": "https://etfiq.com/funds/vonv/fact-sheet/"}
+      ]
+    },
+    {
+      "id": "profitable_small_cap_value",
+      "name": "Profitable Small-Cap Value",
+      "style": "position",
+      "direction": "long",
+      "summary": "Favor US small-cap companies with low valuations and higher profitability.",
+      "entry": "Use a point-in-time US small-cap universe and rank valuations and profitability using financial statements available on each review date.",
+      "exit": "Rebalance as size, valuation or profitability ranks change, taking trading costs into account.",
+      "steps": [
+        "Establish a historical small-cap universe including companies that later delisted.",
+        "Rank value and profitability jointly with reporting lags.",
+        "Compare against a small-cap value index to measure the incremental effect of the screen."
+      ],
+      "risks": ["Small-cap liquidity and turnover can erode paper returns."],
+      "holding": "Multiple quarters, subject to periodic review.",
+      "data_needed": "fundamentals",
+      "difficulty": "advanced",
+      "evidence": "mixed",
+      "evidence_note": "By December 30, 2026, AVUV returned 10.9% in USD with distributions reinvested versus 9.9% for IWN. The funds apply different selection and implementation rules.",
+      "sources": [
+        {"title": "Avantis — US Small Cap Value ETF methodology", "url": "https://www.avantisinvestors.com/avantis-investments/en-us/avantis-us-small-cap-value-etf/AVUV/overview/"},
+        {"title": "ETFIQ — AVUV and IWN returns", "url": "https://etfiq.com/funds/avuv"}
+      ]
+    }
+  ]
+}

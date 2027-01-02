@@ -10,6 +10,7 @@ from dash.exceptions import PreventUpdate
 from sqlalchemy import delete, func, select
 
 from src.gui.components import action_toast
+from src.gui.utils.date_filter import keep_preset
 from src.gui.utils.icons import icon_text
 from src.gui.utils.ticks import live_callback, tab_tick
 from src.gui.utils.time_format import day_end, day_start
@@ -19,6 +20,7 @@ from src.models.database import get_scoped_session
 from src.models.entities import Entity
 from src.models.predictions import Prediction
 from src.models.trading_simulation import TradingSimulation
+from src.services.outcome_queries import still_running
 from src.utils.activity_logger import activity_logger
 
 from .options import get_prediction_entity_options
@@ -41,6 +43,8 @@ def _action_result(message: str, failed: bool = False) -> dict:
 
 
 def register_create_callbacks(app) -> None:
+    keep_preset(app, "create-sim-date-range")
+
     # Also runs when the page loads, because the browser remembers the mode
     app.clientside_callback(
         'function(mode) { return {display: mode === "date_range" ? "block" : "none"}; }',
@@ -75,6 +79,8 @@ def register_create_callbacks(app) -> None:
     def create_simulations_from_predictions(n_clicks, entities, mode, start_date, end_date, horizon, limit):
         if not n_clicks:
             return "", dash.no_update
+        if limit is None:  # empty or outside of the limits of the field
+            return dbc.Alert("Enter a limit from 1 to 500.", color="warning", dismissable=True), dash.no_update
         try:
             from src.simulations.trading_simulator import TradingSimulationEngine
             engine_sim = TradingSimulationEngine()
@@ -117,7 +123,7 @@ def register_create_callbacks(app) -> None:
                 entity_filter=entities if entities and len(entities) > 0 else None,
                 horizon_filter=horizon if horizon != "all" else None,
                 date_range=date_range,
-                limit=limit or 50
+                limit=limit
             )
             filter_sync_data = {
                 "entities": entities if entities and len(entities) > 0 else None,
@@ -239,15 +245,17 @@ def register_resimulate_callbacks(app) -> None:
             from src.simulations.trading_simulator import TradingSimulationEngine
 
             with get_scoped_session() as db:
-                # Only the keys: every simulation is computed anew
+                # Only the keys: every simulation is computed anew. Finished ones are history
                 simulations = db.execute(select(
                     TradingSimulation.simulation_id, TradingSimulation.prediction_id, TradingSimulation.entity_id,
-                )).all()
+                ).join(
+                    Prediction, Prediction.prediction_id == TradingSimulation.prediction_id
+                ).where(still_running())).all()
                 total = len(simulations)
 
                 if total == 0:
                     return dbc.Alert(
-                        "No simulations found to resimulate.",
+                        "No simulation is still running, so there is nothing to calculate again.",
                         color="info",
                         dismissable=True,
                         duration=4000

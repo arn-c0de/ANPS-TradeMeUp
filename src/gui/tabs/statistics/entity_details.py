@@ -12,11 +12,11 @@ from src.gui.utils.icons import icon_text
 from src.gui.utils.time_format import local_time
 from src.models.analysis import ImpactScore
 from src.models.entities import Entity, NewsEntityMapping
-from src.models.processed_news import SENTIMENT_THRESHOLD, ProcessedNews
+from src.models.processed_news import SENTIMENT_THRESHOLD, ProcessedNews, sentiment_overall_sql
 from src.models.raw_news import RawNews
 from src.utils.urls import public_web_link
 
-from .sentiment import _classify_sentiment, _parse_sentiment_overall
+from .sentiment import _classify_sentiment
 from .utils import LOAD_FAILED_TEXT
 
 logger = logging.getLogger(__name__)
@@ -32,7 +32,7 @@ def _query_entity_news(db: Session, entity: Entity):
         RawNews.source,
         RawNews.url,
         RawNews.fetched_at,
-        ProcessedNews.sentiment,
+        func.coalesce(NewsEntityMapping.sentiment, sentiment_overall_sql()).label("sentiment"),
         ProcessedNews.event_type,
         ProcessedNews.summary_short,
         ImpactScore.impact_score,
@@ -63,7 +63,7 @@ def _summarize_entity_news(news_mappings) -> tuple:
     event_types = {}
 
     for mapping in news_mappings:
-        score = _parse_sentiment_overall(mapping.sentiment)
+        score = mapping.sentiment
         if score is not None:
             sentiment_stats['avg'] += score
             sentiment_stats['total'] += 1
@@ -149,18 +149,17 @@ def _metadata_section(metadata_items: list, raw_metadata):
     return html.Div([html.H5(icon_text("info", "Metadata")), content], className="mb-4")
 
 
-def _news_sentiment_badge(sentiment_value):
-    """Badge with the article's overall sentiment score (None when absent)."""
-    overall = _parse_sentiment_overall(sentiment_value)
-    if overall is None:
+def _news_sentiment_badge(score: float | None):
+    """Badge with the sentiment of an article for the entity (None when absent)."""
+    if score is None:
         return None
-    if overall > SENTIMENT_THRESHOLD:
+    if score > SENTIMENT_THRESHOLD:
         color = "success"
-    elif overall < -SENTIMENT_THRESHOLD:
+    elif score < -SENTIMENT_THRESHOLD:
         color = "danger"
     else:
         color = "secondary"
-    return dbc.Badge(f"Sent: {overall:.2f}", color=color, className="me-2")
+    return dbc.Badge(f"Sent: {score:.2f}", color=color, className="me-2")
 
 
 def _news_impact_badge(impact_score):

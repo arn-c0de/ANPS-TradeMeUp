@@ -11,16 +11,18 @@ from dash import ALL, Input, Output, State, ctx, html
 from dash.exceptions import PreventUpdate
 from sqlalchemy import select
 
-from src.gui.utils.callbacks import safe_callback
+from src.gui.utils.callbacks import handle_private_callback_error, safe_callback
 from src.models.database import get_scoped_session
 from src.models.portfolio import PortfolioAsset, PortfolioTransaction
 from src.services.market_data import market_data
 from src.services.portfolio_csv import (
     MAX_CSV_BYTES,
     export_trades,
+    form_number,
     import_rows,
     parse_number,
     read_rows,
+    trade_numbers,
 )
 from src.services.portfolio_ledger import (
     PortfolioInputError,
@@ -34,7 +36,7 @@ from src.services.portfolio_paste import read_positions
 from src.services.portfolio_valuation import quote_price, unusual_price
 
 from .common import _KIND_HELP
-from .forms import _dates_rows, _find_symbol, _paste_preview
+from .forms import _dates_rows, _find_symbol, _paste_preview, _trade_total
 
 # Fields of the trade dialog, in the order of its callbacks
 _FORM = ["kind", "date", "symbol", "broker", "quantity", "price", "amount", "trade-currency",
@@ -56,7 +58,7 @@ def register_trade_callbacks(app) -> None:
         State("portfolio-base", "value"),
         prevent_initial_call=True,
     )
-    @safe_callback()
+    @safe_callback(log_traceback=False)
     def open_form(_add, _trade, _order, _edit, base):
         # Buttons that were just drawn trigger the callback without a click
         if not ctx.triggered or not ctx.triggered[0]["value"]:
@@ -73,10 +75,10 @@ def register_trade_callbacks(app) -> None:
                 values |= {
                     "kind": item.kind, "date": item.traded_on.isoformat(), "symbol": item.symbol,
                     "broker": item.broker,
-                    "quantity": float(item.quantity) if item.kind != "dividend" else None,
-                    "price": float(item.price) if item.kind in ("buy", "sell") else None,
-                    "amount": float(item.price) if item.kind == "dividend" else None,
-                    "fee": float(item.fee) or None, "trade-currency": item.currency, "note": item.note,
+                    "quantity": form_number(item.quantity) if item.kind != "dividend" else None,
+                    "price": form_number(item.price) if item.kind in ("buy", "sell") else None,
+                    "amount": form_number(item.price) if item.kind == "dividend" else None,
+                    "fee": form_number(item.fee or None), "trade-currency": item.currency, "note": item.note,
                 }
             elif isinstance(source, dict):
                 latest = db.scalar(
@@ -85,7 +87,7 @@ def register_trade_callbacks(app) -> None:
                 values |= {"kind": source["action"], "symbol": source["symbol"],
                            "broker": source["broker"] or None}
                 if source["type"] == "portfolio-order":
-                    values |= {"quantity": float(source["quantity"]), "price": float(source["price"]),
+                    values |= {"quantity": form_number(source["quantity"]), "price": form_number(source["price"]),
                                "trade-currency": source["currency"]}
                 elif latest:
                     values["trade-currency"] = latest.currency
@@ -102,7 +104,8 @@ def register_trade_callbacks(app) -> None:
          Input("portfolio-cancel", "n_clicks")],
         [State("portfolio-edit-id", "data"), State("portfolio-changed", "data"),
          *(State(f"portfolio-{name}", "value") for name in _FORM)],
-        prevent_initial_call=True,
+        prevent_initial_call=True, on_error=handle_private_callback_error,
+        running=[(Output("portfolio-save", "disabled"), True, False)],  # a double click would save twice
     )
     def submit_form(save, delete, cancel, edit_id, changed, *values):
         keep = dash.no_update
@@ -117,6 +120,7 @@ def register_trade_callbacks(app) -> None:
                 status = dbc.Alert("Trade deleted.", color="success", duration=4000)
             else:
                 data = dict(zip(_FORM, values, strict=True))
+                data |= trade_numbers(**{name: data[name] for name in ("quantity", "price", "amount", "fee")})
                 symbol, quote = _find_symbol(data["symbol"])
                 with get_scoped_session() as db:
                     item = save_transaction(
@@ -143,6 +147,15 @@ def register_trade_callbacks(app) -> None:
         return False, None, status, (changed or 0) + 1
 
     @app.callback(
+        Output("portfolio-total", "children"),
+        [Input("portfolio-kind", "value"), Input("portfolio-quantity", "value"), Input("portfolio-price", "value"),
+         Input("portfolio-amount", "value"), Input("portfolio-trade-currency", "value")],
+        prevent_initial_call=True, on_error=handle_private_callback_error,
+    )
+    def show_total(kind, quantity, price, amount, currency):
+        return _trade_total(kind, quantity, price, amount, currency)
+
+    @app.callback(
         [Output("portfolio-kind-help", "children"), Output("portfolio-quantity", "disabled"),
          Output("portfolio-price", "disabled"), Output("portfolio-amount", "disabled"),
          Output("portfolio-fee", "disabled")],
@@ -158,14 +171,15 @@ def register_trade_callbacks(app) -> None:
         Input("portfolio-cash-save", "n_clicks"),
         [State("portfolio-cash-broker", "value"), State("portfolio-cash-amount", "value"),
          State("portfolio-cash-currency", "value"), State("portfolio-changed", "data")],
-        prevent_initial_call=True,
+        prevent_initial_call=True, on_error=handle_private_callback_error,
+        running=[(Output("portfolio-cash-save", "disabled"), True, False)],  # a double click would save twice
     )
     def save_cash(clicks, broker, amount, currency, changed):
         if not clicks:
             raise PreventUpdate
         try:
             with get_scoped_session() as db:
-                set_cash(db, broker=broker, currency=currency, amount=amount)
+                set_cash(db, broker=broker, currency=currency, **trade_numbers(amount=amount))
         except PortfolioInputError as error:
             return dbc.Alert(str(error), color="danger", className="mb-0"), dash.no_update, dash.no_update
         return None, None, (changed or 0) + 1
@@ -177,7 +191,7 @@ def register_transfer_callbacks(app) -> None:
          Output("portfolio-changed", "data", allow_duplicate=True),
          Output("portfolio-import", "contents")],
         Input("portfolio-import", "contents"), State("portfolio-changed", "data"),
-        prevent_initial_call=True,
+        prevent_initial_call=True, on_error=handle_private_callback_error,
     )
     def import_csv(contents, changed):
         if not contents:
@@ -221,7 +235,7 @@ def register_transfer_callbacks(app) -> None:
 
     @app.callback(
         Output("portfolio-download", "data"), Input("portfolio-export", "n_clicks"),
-        prevent_initial_call=True,
+        prevent_initial_call=True, on_error=handle_private_callback_error,
     )
     def export_csv(clicks):
         if not clicks:
@@ -249,7 +263,7 @@ def register_transfer_callbacks(app) -> None:
         Input("portfolio-paste-check", "n_clicks"),
         [State("portfolio-paste-text", "value"), State("portfolio-paste-format", "value"),
          State("portfolio-paste-currency", "value"), State("portfolio-paste-date", "value")],
-        prevent_initial_call=True,
+        prevent_initial_call=True, on_error=handle_private_callback_error,
     )
     def check_paste(clicks, text, form, currency, traded_on):
         if not clicks:
@@ -278,7 +292,8 @@ def register_transfer_callbacks(app) -> None:
          State("portfolio-paste-format", "value"), State("portfolio-paste-broker", "value"),
          State("portfolio-paste-currency", "value"), State("portfolio-paste-date", "value"),
          State("portfolio-changed", "data")],
-        prevent_initial_call=True,
+        prevent_initial_call=True, on_error=handle_private_callback_error,
+        running=[(Output("portfolio-paste-save", "disabled"), True, False)],  # a double click would save twice
     )
     def save_paste(clicks, symbols, quantities, prices, form, broker, currency, traded_on, changed):
         if not clicks or not symbols:
@@ -311,7 +326,7 @@ def register_date_callbacks(app) -> None:
         [Output("portfolio-dates-modal", "is_open"), Output("portfolio-dates-rows", "children"),
          Output("portfolio-dates-error", "children")],
         [Input("portfolio-dates-open", "n_clicks"), Input("portfolio-dates-cancel", "n_clicks")],
-        prevent_initial_call=True,
+        prevent_initial_call=True, on_error=handle_private_callback_error,
     )
     def open_dates(opened, _cancel):
         if ctx.triggered_id != "portfolio-dates-open":
@@ -331,7 +346,8 @@ def register_date_callbacks(app) -> None:
         Input("portfolio-dates-save", "n_clicks"),
         [State({"type": "portfolio-trade-date", "index": ALL}, "value"),
          State({"type": "portfolio-trade-date", "index": ALL}, "id"), State("portfolio-changed", "data")],
-        prevent_initial_call=True,
+        prevent_initial_call=True, on_error=handle_private_callback_error,
+        running=[(Output("portfolio-dates-save", "disabled"), True, False)],  # a double click would save twice
     )
     def save_dates(clicks, days, ids, changed):
         if not clicks:

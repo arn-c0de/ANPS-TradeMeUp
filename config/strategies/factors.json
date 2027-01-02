@@ -1,0 +1,599 @@
+{
+  "category": "Factors and portfolios",
+  "researched": "2027-01-02",
+  "strategies": [
+    {
+      "id": "low_volatility_portfolio",
+      "name": "Low-Volatility Stock Portfolio",
+      "aliases": [
+        "Low-Volatility Factor",
+        "Inverse-Volatility Equity Basket"
+      ],
+      "style": "position",
+      "direction": "long",
+      "summary": "Hold a basket of stocks whose prices have fluctuated least over the past year. Give the least volatile stocks the largest weights.",
+      "entry": "In a predefined large-cap universe, rank stocks at each calendar quarter-end by the standard deviation of their last 252 daily price returns. Buy the 100 lowest-volatility stocks at the next open and weight each by its inverse volatility divided by the sum of inverse volatilities.",
+      "exit": "At the next quarterly rebalance, sell stocks that leave the lowest-volatility 100 and reset weights for retained and new constituents. The calendar-quarter schedule is a simplified implementation of the index approach.",
+      "steps": [
+        "Define the eligible stock universe before testing and use historical membership if replicating an index.",
+        "Compute one-year realized volatility from split-adjusted daily price returns.",
+        "Select the 100 lowest-volatility stocks and normalize their inverse-volatility weights.",
+        "Rebalance quarterly and compare net total return, volatility and concentration with the parent universe."
+      ],
+      "risks": [
+        "The screen can concentrate the portfolio in defensive sectors and interest-rate-sensitive stocks.",
+        "Low-volatility stocks can lag in sharp market rallies.",
+        "Past volatility can miss emerging company risks."
+      ],
+      "holding": "One quarter between reviews, often longer for retained stocks.",
+      "data_needed": "daily",
+      "difficulty": "intermediate",
+      "evidence": "supported",
+      "evidence_note": "U.S. and international studies document historically favorable risk-adjusted results for low-volatility stocks, while net results for a particular portfolio depend on turnover, fees and sector exposures.",
+      "sources": [
+        {
+          "title": "S&P Dow Jones Indices — S&P Low Volatility Indices Methodology",
+          "url": "https://www.spglobal.com/spdji/en/documents/methodologies/methodology-sp-low-volatility-indices.pdf"
+        },
+        {
+          "title": "Baker, Bradley and Wurgler — Benchmarks as Limits to Arbitrage",
+          "url": "https://www.efalken.com/LowVolClassics/BakerBradleyWurgler2011.pdf"
+        },
+        {
+          "title": "Blitz and van Vliet — The Volatility Effect: Lower Risk Without Lower Return",
+          "url": "https://papers.ssrn.com/sol3/Papers.cfm?abstract_id=980865"
+        }
+      ]
+    },
+    {
+      "id": "sector_momentum_rotation",
+      "name": "Sector Momentum Rotation",
+      "aliases": [
+        "Relative-Strength Sector Rotation",
+        "Sector ETF Momentum"
+      ],
+      "style": "position",
+      "direction": "long",
+      "summary": "Rotate into sectors with the strongest recent returns. The test uses a long-only ETF adaptation of published industry-momentum rules.",
+      "entry": "At each month-end, rank a fixed universe of broad U.S. equity sector ETFs by trailing six-month total return. Beginning at the next open, allocate one-sixth of the portfolio to a new cohort holding the three highest-ranked ETFs in equal weights.",
+      "exit": "Close each cohort at the first open after its sixth month-end review following entry and replace it with a new cohort. Let weights drift between entry and exit, and allow the same ETF to appear in more than one cohort.",
+      "steps": [
+        "Choose a sector ETF family and apply a consistent six-month history requirement.",
+        "Calculate dividend-adjusted returns and rank eligible ETFs monthly.",
+        "Open an equal-weight basket of the top three for each new cohort.",
+        "Retire cohorts on schedule and compare net performance with an equal-weight sector benchmark."
+      ],
+      "risks": [
+        "Sudden leadership reversals can cause losses.",
+        "The same sector can dominate several overlapping cohorts.",
+        "ETF sectors differ from the finer industry groups examined in the original research."
+      ],
+      "holding": "Six months per cohort, with a new cohort formed monthly.",
+      "data_needed": "daily",
+      "difficulty": "intermediate",
+      "evidence": "mixed",
+      "evidence_note": "U.S. industry studies documented continuation and international follow-ups studied related effects, but they do not establish persistent after-cost outperformance for the long-only top-three sector ETF variant.",
+      "sources": [
+        {
+          "title": "Moskowitz and Grinblatt — Do Industries Explain Momentum?",
+          "url": "https://paseman.com/Posts/JOF/199908%20-%20JOF%20-%20Moskowitz%20-%20Do%20Industies%20Explain%20Momentum.pdf"
+        },
+        {
+          "title": "Nijman, Swinkels and Verbeek — Do Countries or Industries Explain Momentum in Europe?",
+          "url": "https://ideas.repec.org/p/ems/eureri/246.html"
+        },
+        {
+          "title": "MSCI — Understanding the Industry-Momentum Factor",
+          "url": "https://www.msci.com/research-and-insights/blog-post/understanding-the-industry-momentum-factor"
+        }
+      ]
+    },
+    {
+      "id": "book_to_market_value",
+      "name": "Book-to-Market Value",
+      "aliases": [
+        "Fama–French HML",
+        "High Minus Low"
+      ],
+      "style": "position",
+      "direction": "both",
+      "summary": "Buy stocks with high book equity relative to their market value and short stocks with low book-to-market ratios. The strategy gives equal weight to the small-cap and large-cap portions of each side.",
+      "entry": "At the end of June, split eligible U.S. stocks at the NYSE median June market cap. Within both size groups, use the same NYSE-wide 30th and 70th percentile book-to-market breakpoints. Long the two high book-to-market portfolios and short the two low portfolios. Weight each size portfolio equally within its side and weight stocks by market cap within each portfolio.",
+      "exit": "At the next June formation, close positions that leave their assigned portfolios and reset the remaining positions to the new weights.",
+      "steps": [
+        "Use positive book equity from the fiscal year ending in the prior calendar year and market cap from December of that year to calculate book-to-market.",
+        "Calculate the June size breakpoint and book-to-market breakpoints from NYSE stocks.",
+        "Apply the breakpoints to eligible NYSE, AMEX and Nasdaq stocks to form six portfolios.",
+        "Hold the high-minus-low spread from July through June and record dividends, delistings and shorting costs."
+      ],
+      "risks": [
+        "Value traps and financial distress",
+        "Multi-year underperformance",
+        "Short borrow and dividend costs"
+      ],
+      "holding": "12 months between reconstitutions",
+      "data_needed": "fundamentals",
+      "difficulty": "advanced",
+      "evidence": "supported",
+      "evidence_note": "Fama and French documented value premiums internationally and found that realized U.S. premiums were lower in 1991–2019 than in 1963–1991, with too much noise to establish a change in expected premiums from the raw returns.",
+      "sources": [
+        {
+          "title": "Kenneth French Data Library — Fama/French Factors",
+          "url": "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/Data_Library/f-f_factors.html"
+        },
+        {
+          "title": "Fama and French — Value versus Growth: The International Evidence",
+          "url": "https://onlinelibrary.wiley.com/doi/10.1111/0022-1082.00080"
+        },
+        {
+          "title": "Fama and French — The Value Premium",
+          "url": "https://www.chicagobooth.edu/research/fama-miller/finance-research/working-papers/2020/the-value-premium"
+        }
+      ]
+    },
+    {
+      "id": "gross_profitability_quality",
+      "name": "Gross Profitability",
+      "aliases": [
+        "Novy-Marx Gross Profitability Premium",
+        "Gross Profits-to-Assets"
+      ],
+      "style": "position",
+      "direction": "both",
+      "summary": "Buy companies that generate high gross profit per dollar of assets and short companies with low gross profitability. The signal measures how much of sales remains after direct production costs, relative to the assets on the balance sheet.",
+      "entry": "At June-end, rank eligible nonfinancial U.S. stocks on prior-calendar-year gross profits divided by fiscal-year-end total assets. Use NYSE quintile breakpoints and go long the highest quintile and short the lowest, with market-cap weights within each side.",
+      "exit": "Re-sort at the next June-end, close names that leave the extreme quintiles and set new weights for the following July.",
+      "steps": [
+        "Collect point-in-time annual revenue, cost of goods sold, total assets and industry codes.",
+        "Exclude financials and stocks missing any required input or reporting nonpositive assets.",
+        "Calculate gross profitability as revenue minus cost of goods sold, divided by total assets.",
+        "Apply the NYSE quintile cutoffs across the eligible universe and track both legs net of costs."
+      ],
+      "risks": [
+        "Industry and growth exposure",
+        "Differences in cost and asset accounting across companies",
+        "Borrow fees and short squeezes"
+      ],
+      "holding": "12 months between reconstitutions",
+      "data_needed": "fundamentals",
+      "difficulty": "intermediate",
+      "evidence": "mixed",
+      "evidence_note": "Novy-Marx found a positive U.S. gross-profitability spread, while Hou, Xue and Zhang found that profitability results can depend on the precise accounting measure and portfolio construction.",
+      "sources": [
+        {
+          "title": "Novy-Marx — The Other Side of Value: The Gross Profitability Premium",
+          "url": "https://oldschoolvalue-files.s3.amazonaws.com/pdf/Novy-Marx_Gross-Profitability-Anomaly_JFE_2013.pdf"
+        },
+        {
+          "title": "Hou, Xue and Zhang — Replicating Anomalies",
+          "url": "https://ideas.repec.org/a/oup/rfinst/v33y2020i5p2019-2133..html"
+        }
+      ]
+    },
+    {
+      "id": "small_minus_big_size",
+      "name": "Small Minus Big",
+      "aliases": [
+        "Fama–French SMB",
+        "Size Factor"
+      ],
+      "style": "position",
+      "direction": "both",
+      "summary": "Buy smaller companies and short larger companies throughout the year. Giving equal weight to value, middle and growth portfolios on each side reduces the effect of differences in valuation between small and large stocks.",
+      "entry": "Each June-end, split eligible U.S. stocks at the NYSE median June market cap and independently sort book-to-market at the NYSE 30th and 70th percentiles. Buy the three small-cap portfolios in equal dollar amounts and short the three large-cap portfolios in equal dollar amounts. Use market-cap weights within each portfolio.",
+      "exit": "At the following June-end, close positions that no longer belong to their side and reset both sides from the new June classifications.",
+      "steps": [
+        "Collect point-in-time shares outstanding, equity prices and positive book equity.",
+        "Use prior-year book equity and prior December market cap for book-to-market, and June market cap for size.",
+        "Form the six size and valuation portfolios using NYSE breakpoints.",
+        "Track the small-minus-large return throughout the year and deduct trading and borrowing costs."
+      ],
+      "risks": [
+        "Microcap illiquidity and higher transaction costs",
+        "Exposure to financially weak small companies",
+        "Long periods of weak or negative size spreads"
+      ],
+      "holding": "12 months between reconstitutions",
+      "data_needed": "fundamentals",
+      "difficulty": "advanced",
+      "evidence": "mixed",
+      "evidence_note": "Asness and coauthors report that the unadjusted size premium weakened after discovery and is inconsistent across markets, while controlling for firm quality gives a more stable result.",
+      "sources": [
+        {
+          "title": "Kenneth French Data Library — Fama/French Factors",
+          "url": "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/Data_Library/f-f_factors.html"
+        },
+        {
+          "title": "Asness et al. — Size Matters, if You Control Your Junk",
+          "url": "https://ideas.repec.org/p/cpr/ceprdp/12684.html"
+        }
+      ]
+    },
+    {
+      "id": "greenblatt_magic_formula",
+      "name": "Greenblatt Magic Formula",
+      "aliases": [
+        "Magic Formula Investing"
+      ],
+      "style": "position",
+      "direction": "long",
+      "summary": "Buy companies that rank well on both earnings yield and return on tangible operating capital. A company can make the portfolio by scoring well across both measures even when it leads neither ranking.",
+      "entry": "For this annual implementation, use U.S.-listed common stocks with market cap above $1 billion and exclude financials and utilities. Rank trailing 12-month EBIT divided by enterprise value and EBIT divided by net working capital plus net fixed assets, highest first on each measure. Exclude missing or nonpositive denominators, add the two ranks and buy the 30 lowest rank sums at equal weights.",
+      "exit": "After about one year, rerun the screen, sell any stock outside the new top 30 and restore equal weights across the selected names.",
+      "steps": [
+        "Choose a fixed annual formation date and use financial statements available on that date.",
+        "Calculate enterprise value and tangible operating capital consistently across eligible firms.",
+        "Rank both ratios and break ties in the combined rank by earnings yield, then by ticker.",
+        "Buy the selected stocks at equal weights and include dividend income, trading costs and applicable taxes in the test."
+      ],
+      "risks": [
+        "Cyclical EBIT can make peak earnings look cheap",
+        "Small capital denominators can produce extreme ranks",
+        "Sector concentration and annual turnover"
+      ],
+      "holding": "About one year",
+      "data_needed": "fundamentals",
+      "difficulty": "intermediate",
+      "evidence": "mixed",
+      "evidence_note": "Davydov, Tikkanen and Äijö found that the formula beat the Finnish market in their 1991–2013 test with estimated costs accounted for, while EBIT-to-enterprise-value alone produced stronger risk-adjusted results.",
+      "sources": [
+        {
+          "title": "Magic Formula Investing — Official FAQ",
+          "url": "https://www.magicformulainvesting.com/Home/Faqs"
+        },
+        {
+          "title": "Davydov, Tikkanen and Äijö — Magic Formula vs. Traditional Value Investment Strategies",
+          "url": "https://njb.fi/wp-content/uploads/2017/01/Davydov_et_al.pdf"
+        }
+      ]
+    },
+    {
+      "id": "piotroski_f_score_value",
+      "name": "Piotroski F-Score Value",
+      "aliases": [
+        "Piotroski FSCORE",
+        "High F-Score Value"
+      ],
+      "style": "position",
+      "direction": "both",
+      "summary": "Use nine accounting checks to separate cheap companies with improving finances from cheap companies with deteriorating finances. The original spread buys stocks scoring 8 or 9 and shorts stocks scoring 0 or 1.",
+      "entry": "Calculate fiscal-year-end book-to-market and keep stocks above the prior fiscal year's 80th percentile cutoff. Starting in the fifth month after each company's fiscal year-end, invest only when its annual report is public. Buy scores of 8 or 9 and short scores of 0 or 1, equal-weighting each side at formation.",
+      "exit": "Close each position 12 months after entry or at its terminal corporate action. A stock can enter a new annual cohort if its latest data qualify.",
+      "steps": [
+        "Award one point each for positive return on assets, positive operating cash flow, rising return on assets and operating cash flow exceeding earnings, with both flow measures scaled by beginning assets.",
+        "Award one point each for falling long-term debt relative to average assets, a rising current ratio and no common equity issuance over the fiscal year.",
+        "Award one point each for rising gross margin and rising sales relative to beginning assets.",
+        "Sum the nine points, form the two extreme-score portfolios within high book-to-market stocks and track 12-month returns including delistings."
+      ],
+      "risks": [
+        "Distressed companies and delisting losses",
+        "Restatements or late filings can introduce look-ahead bias",
+        "Low-score stocks can be difficult to borrow"
+      ],
+      "holding": "12 months per annual signal",
+      "data_needed": "fundamentals",
+      "difficulty": "advanced",
+      "evidence": "supported",
+      "evidence_note": "Walkshäusl found that the high-minus-low score spread persisted after 2000 across developed and emerging markets, with results measured before the costs of trading and shorting the portfolios.",
+      "sources": [
+        {
+          "title": "Piotroski — Value Investing: The Use of Historical Financial Statement Information to Separate Winners from Losers",
+          "url": "https://www.ivey.uwo.ca/media/3775523/value_investing_the_use_of_historical_financial_statement_information.pdf"
+        },
+        {
+          "title": "Walkshäusl — Piotroski’s FSCORE: International Evidence",
+          "url": "https://link.springer.com/article/10.1057/s41260-020-00157-2"
+        }
+      ]
+    },
+    {
+      "id": "dividend_aristocrats_growth",
+      "name": "Dividend Aristocrats Growth Screen",
+      "aliases": [
+        "Dividend Growth Investing",
+        "25-Year Dividend Growth Screen"
+      ],
+      "style": "position",
+      "direction": "long",
+      "summary": "Buy established companies that have raised their regular dividend per share every year for at least 25 years. This strict-screen implementation uses the core S&P Dividend Aristocrats eligibility rules and keeps the 25-year requirement fixed.",
+      "entry": "Each January, use historical S&P 500 membership and buy all stocks with at least 25 consecutive calendar-year increases in regular cash dividends per share, at least $3 billion in float-adjusted market cap and at least $5 million in average daily value traded over the prior three months. Equal-weight at January-end.",
+      "exit": "Sell holdings that fail the next January screen or leave the S&P 500 between reviews. Equal-weight the remaining holdings at the ends of April, July and October.",
+      "steps": [
+        "Reconstruct point-in-time S&P 500 membership, float-adjusted market cap and dollar trading volume.",
+        "Sum regular cash dividends per share by calendar year on a split-adjusted basis and verify every annual increase in the streak.",
+        "Apply the January screen and invest equal amounts in all qualifying stocks.",
+        "Reinvest distributions and compare total return with the broad S&P 500 after turnover costs."
+      ],
+      "risks": [
+        "Sector concentration under equal weighting",
+        "Dividend cuts and deteriorating businesses",
+        "Trading costs and taxes on cash distributions"
+      ],
+      "holding": "One year between eligibility reviews, often several years for repeat qualifiers",
+      "data_needed": "fundamentals",
+      "difficulty": "intermediate",
+      "evidence": "mixed",
+      "evidence_note": "S&P DJI reports favorable long-run risk-adjusted results for its published index, whose historical results include a backtested period and reflect the combined effects of the dividend screen and equal weighting.",
+      "sources": [
+        {
+          "title": "S&P DJI — S&P Dividend Aristocrats Indices Methodology",
+          "url": "https://www.spglobal.com/spdji/en/documents/methodologies/methodology-sp-dividend-aristocrats-indices.pdf"
+        },
+        {
+          "title": "S&P DJI — The Importance of Stable Dividend Income",
+          "url": "https://www.spglobal.com/spdji/en/research/article/a-fundamental-look-at-sp-500-dividend-aristocrats/"
+        }
+      ]
+    },
+    {
+      "id": "dogs_of_the_dow",
+      "name": "Dogs of the Dow",
+      "aliases": [
+        "Dow Dogs",
+        "Dow 10"
+      ],
+      "style": "position",
+      "direction": "long",
+      "summary": "Buy the ten highest-yielding Dow Jones Industrial Average stocks in equal amounts. A high yield can reflect a generous dividend, a falling share price or both.",
+      "entry": "At the last market close of the year, rank then-current Dow components by regular cash dividends per share paid over the preceding 12 months divided by that closing price. Buy the ten highest yields in equal dollar amounts on the first trading day of the new year.",
+      "exit": "At the next annual rebalance, sell names that fall out of the top ten and reset the new top ten to equal weights.",
+      "steps": [
+        "Retrieve the Dow's actual constituents at each year-end.",
+        "Calculate trailing dividend yields using split-consistent prices and excluding special dividends.",
+        "Rank from highest to lowest, break any tie alphabetically by ticker and buy the top ten.",
+        "Compare dividend-inclusive results with the DJIA total-return benchmark after rebalancing costs and applicable taxes."
+      ],
+      "risks": [
+        "Dividend cuts and yield traps",
+        "Concentration in ten names and a narrow index",
+        "Tax and trading drag from annual turnover"
+      ],
+      "holding": "One calendar year",
+      "data_needed": "fundamentals",
+      "difficulty": "beginner",
+      "evidence": "weak",
+      "evidence_note": "Hirschey found that the Dow Dogs performed roughly in line with the DJIA over 1961–1998 after taxes and rebalancing costs, undermining the case for an abnormal return.",
+      "sources": [
+        {
+          "title": "Corporate Finance Institute — Dogs of the Dow",
+          "url": "https://corporatefinanceinstitute.com/resources/equities/dogs-of-the-dow/"
+        },
+        {
+          "title": "Hirschey — The Dogs of the Dow Myth",
+          "url": "https://onlinelibrary.wiley.com/doi/abs/10.1111/j.1540-6288.2000.tb01411.x"
+        }
+      ]
+    },
+    {
+      "id": "betting_against_beta",
+      "name": "Betting Against Beta",
+      "aliases": [
+        "BAB",
+        "Frazzini–Pedersen BAB"
+      ],
+      "style": "swing",
+      "direction": "neutral",
+      "summary": "Buy low-beta stocks and short high-beta stocks. Scale each side so their estimated market exposures offset, which typically requires more capital exposure on the long side.",
+      "entry": "At each month-end, estimate each stock's beta as 0.6 times its market correlation multiplied by its volatility relative to the market, plus 0.4. Use one year of daily log returns for volatility and five years of overlapping three-day log returns for correlation, requiring 120 and 750 valid observations respectively. Long below-average beta ranks and short above-average ranks. Weight each side by distance from the average rank and divide each side's normalized weights by that side's weighted beta.",
+      "exit": "At the next month-end, rerank, close names with zero target weights, reverse names that switch sides and resize both portfolios.",
+      "steps": [
+        "Align point-in-time stock returns with broad-market returns and a cash-rate series for financing.",
+        "Estimate and shrink each stock's beta, then rank from lowest to highest.",
+        "Set each side's pre-scaling weights to sum to one, with more weight on the extreme beta ranks.",
+        "Scale each side to one unit of estimated beta exposure and record financing, margin and stock-borrow costs."
+      ],
+      "risks": [
+        "Leverage and funding pressure",
+        "Beta estimation error and exposure drift",
+        "Microcap execution costs, borrow recalls and squeezes"
+      ],
+      "holding": "One month between rebalances",
+      "data_needed": "daily",
+      "difficulty": "advanced",
+      "evidence": "mixed",
+      "evidence_note": "Frazzini and Pedersen found positive spreads across markets, while Novy-Marx and Velikov found that the net U.S. spread depended heavily on portfolio construction and exposure to profitability and investment factors.",
+      "sources": [
+        {
+          "title": "Frazzini and Pedersen — Betting Against Beta",
+          "url": "https://pages.stern.nyu.edu/~afrazzin/pdf/Betting%20Against%20Beta%20-%20Frazzini%20and%20Pedersen.pdf"
+        },
+        {
+          "title": "Novy-Marx and Velikov — Betting Against Betting Against Beta",
+          "url": "https://ideas.repec.org/a/eee/jfinec/v143y2022i1p80-106.html"
+        }
+      ]
+    },
+    {
+      "id": "sloan_accruals",
+      "name": "Sloan Accruals",
+      "aliases": [
+        "Accruals Anomaly",
+        "Low Minus High Accruals"
+      ],
+      "style": "position",
+      "direction": "both",
+      "summary": "Buy companies whose earnings rely less on accrual accounting and short companies with the highest accruals. The premise is that the cash component of earnings tends to persist longer than the accrual component.",
+      "entry": "Four months after fiscal year-end, using only public annual statements, buy the lowest decile and short the highest decile of operating accruals divided by average total assets. Use equal dollar weights within each side at formation.",
+      "exit": "Close after 12 months or at a terminal corporate action. Count a later annual signal as a new position only if it clears the updated decile cutoff.",
+      "steps": [
+        "Calculate the year-over-year change in current assets excluding cash and cash equivalents.",
+        "Subtract the change in current liabilities after excluding short-term debt and income taxes payable, then subtract depreciation and amortization.",
+        "Divide by the mean of current and prior fiscal-year-end assets, and rank contemporaneously eligible NYSE and AMEX stocks.",
+        "Buy the bottom decile, short the top decile and charge borrowing and execution costs."
+      ],
+      "risks": [
+        "Substantial post-publication decay",
+        "Borrow fees and illiquidity in extreme portfolios",
+        "Corporate actions and reporting changes can distort accruals"
+      ],
+      "holding": "12 months",
+      "data_needed": "fundamentals",
+      "difficulty": "advanced",
+      "evidence": "mixed",
+      "evidence_note": "Sloan documented a historical low-minus-high accrual spread, but Green, Hand and Soliman found that subsequent U.S. hedge returns decayed until their average was no longer reliably positive.",
+      "sources": [
+        {
+          "title": "Sloan — Do Stock Prices Fully Reflect Information in Accruals and Cash Flows About Future Earnings?",
+          "url": "https://www.cuhk.edu.hk/acy2/workshop/June2009Wasley/1996TAR%29.pdf"
+        },
+        {
+          "title": "Green, Hand and Soliman — Going, Going, Gone? The Apparent Demise of the Accruals Anomaly",
+          "url": "https://ideas.repec.org/a/inm/ormnsc/v57y2011i5p797-816.html"
+        }
+      ]
+    },
+    {
+      "id": "dollar_cost_averaging",
+      "name": "Dollar-Cost Averaging",
+      "aliases": [
+        "DCA",
+        "Cost Averaging"
+      ],
+      "style": "position",
+      "direction": "long",
+      "summary": "Invest a fixed amount on scheduled dates regardless of price. In this three-installment version, the investor gradually commits a cash balance already available to invest.",
+      "entry": "Split the starting cash into three equal dollar amounts. Buy a broad equity index fund with one installment on the first trading day of each of three consecutive months, starting immediately if the test begins on that date. Model idle cash at zero interest for the base comparison.",
+      "exit": "Stop buying once the third installment has been invested. Hold all shares through the chosen investment horizon, using 12 months from the first purchase for comparison with lump-sum investing.",
+      "steps": [
+        "Set the starting amount, index fund and three purchase dates before viewing returns.",
+        "Buy the same dollar amount each time and allow fractional shares in the backtest.",
+        "Reinvest distributions and include any per-trade fees.",
+        "Compare ending wealth and early drawdown with investing the full amount on the first date."
+      ],
+      "risks": [
+        "Cash drag in rising markets",
+        "Repeated trade fees where applicable",
+        "Equity drawdowns after deployment"
+      ],
+      "holding": "Three monthly purchases, then typically several years",
+      "data_needed": "portfolio",
+      "difficulty": "beginner",
+      "evidence": "mixed",
+      "evidence_note": "Vanguard found that lump-sum investing beat three-month averaging in about 68% of rolling global equity comparisons over a one-year horizon, while staging reduced the impact of some adverse early entry paths.",
+      "sources": [
+        {
+          "title": "Vanguard — Cost Averaging: Invest Now or Temporarily Hold Your Cash?",
+          "url": "https://corporate.vanguard.com/content/dam/corp/research/pdf/cost_averaging_invest_now_or_temporarily_hold_your_cash.pdf"
+        }
+      ]
+    },
+    {
+      "id": "threshold_portfolio_rebalancing",
+      "name": "Threshold Portfolio Rebalancing",
+      "aliases": [
+        "Tolerance-Band Rebalancing",
+        "Five-Percentage-Point Rebalancing"
+      ],
+      "style": "position",
+      "direction": "long",
+      "summary": "Trade a stock and bond portfolio back to its target mix when market moves push the allocation outside a preset band. The rule keeps equity exposure closer to the level chosen at the start.",
+      "entry": "Start with 60% in a broad equity fund and 40% in a broad investment-grade bond fund. At each month-end close, check the stock weight. If it is at or below 55%, or at or above 65%, trade on the next trading day to restore 60/40.",
+      "exit": "At a trigger, sell only enough of the overweight fund to restore the target and use the proceeds to buy the underweight fund. Hold both funds until the specified portfolio liquidation date.",
+      "steps": [
+        "Select the two funds, target weights and a monthly observation schedule.",
+        "Mark both positions to market at each observation and calculate their portfolio weights.",
+        "Use available distributions or contributions toward the underweight fund before selling the other fund.",
+        "Measure allocation drift, turnover and total return with spreads and any applicable taxes."
+      ],
+      "risks": [
+        "Taxes and trading costs from repeated resets",
+        "Selling assets that continue to trend upward",
+        "Stock and bond losses can occur together"
+      ],
+      "holding": "Multi-year or indefinite, with trades only when a band is reached",
+      "data_needed": "portfolio",
+      "difficulty": "beginner",
+      "evidence": "mixed",
+      "evidence_note": "Vanguard's historical comparisons show that threshold rebalancing can limit allocation drift, with tighter or more frequent resets raising turnover and without a consistent return advantage across rules.",
+      "sources": [
+        {
+          "title": "Vanguard — Rebalancing Your Portfolio",
+          "url": "https://investor.vanguard.com/investor-resources-education/portfolio-management/rebalancing-your-portfolio"
+        },
+        {
+          "title": "Vanguard Research — Best Practices for Portfolio Rebalancing",
+          "url": "https://dreas.com/wp-content/uploads/2021/08/wp-1629614709705.pdf"
+        }
+      ]
+    },
+    {
+      "id": "max_daily_return_lottery",
+      "name": "Maximum Daily Return Effect",
+      "aliases": [
+        "MAX Effect",
+        "Lottery Stock Effect",
+        "Maxing Out"
+      ],
+      "style": "swing",
+      "direction": "both",
+      "summary": "Stocks that posted the largest one-day gains in the prior month have tended to lag stocks whose best day was less extreme. The strategy trades that difference across a diversified basket.",
+      "entry": "At each month-end, measure the highest daily close-to-close return for every eligible common stock over the just-completed calendar month. Rank the stocks into deciles and buy the lowest-MAX decile while shorting the highest-MAX decile, equal-weighting each side.",
+      "exit": "At the next month-end, recompute MAX, close positions outside the two extreme deciles and reset both sides for the next month.",
+      "steps": [
+        "Build a point-in-time common-stock universe with corporate-action-adjusted daily prices.",
+        "Calculate each stock's daily returns within the month and retain its single highest observation.",
+        "Rank across stocks and enter both deciles after the signal month closes.",
+        "Track delistings, trading spreads, stock-loan fees and unfilled shorts."
+      ],
+      "risks": [
+        "Short squeezes and expensive or unavailable borrows",
+        "Sensitivity to bad price prints and corporate-action errors",
+        "Monthly turnover and poor liquidity in extreme names"
+      ],
+      "holding": "One month",
+      "data_needed": "daily",
+      "difficulty": "intermediate",
+      "evidence": "supported",
+      "evidence_note": "Walkshäusl replicated Bali, Cakici and Whitelaw's negative MAX-return relationship in 11 European markets, with the gross spread still exposed to shorting and turnover costs.",
+      "sources": [
+        {
+          "title": "Bali, Cakici and Whitelaw — Maxing Out: Stocks as Lotteries and the Cross-Section of Expected Returns",
+          "url": "https://ideas.repec.org/a/eee/jfinec/v99y2011i2p427-446.html"
+        },
+        {
+          "title": "Walkshäusl — The MAX Effect: European Evidence",
+          "url": "https://www.sciencedirect.com/science/article/abs/pii/S037842661400034X"
+        }
+      ]
+    },
+    {
+      "id": "long_term_reversal",
+      "name": "Long-Term Stock Reversal",
+      "aliases": [
+        "De Bondt–Thaler Reversal",
+        "Three-Year Winner–Loser Reversal"
+      ],
+      "style": "position",
+      "direction": "both",
+      "summary": "Buy stocks that lagged the market most over the previous three years and short the strongest performers over that same window. The strategy gives the spread another three years to develop.",
+      "entry": "At December-end on a fixed three-year cycle, add each eligible NYSE common stock's last 36 monthly total returns minus the corresponding equally weighted market returns. Buy the 35 lowest cumulative scores and short the 35 highest, with equal initial position sizes within each side.",
+      "exit": "Close both sides after 36 months and form new portfolios on the next scheduled date. Record proceeds or losses from delistings and other terminal actions when they occur.",
+      "steps": [
+        "Calculate monthly total returns from historical stock data and build the equally weighted market return for each month.",
+        "Require 36 months of observable formation returns and sum monthly market-adjusted returns for each stock.",
+        "Rank stocks and enter the two 35-stock baskets on the first trading day of the new cycle.",
+        "Track both baskets for 36 months and deduct trading and stock-borrow costs."
+      ],
+      "risks": [
+        "Financial distress and delistings among past losers",
+        "Multi-year short borrow costs and recalls",
+        "Concentration in extreme performers and prolonged adverse trends"
+      ],
+      "holding": "36 months",
+      "data_needed": "daily",
+      "difficulty": "intermediate",
+      "evidence": "supported",
+      "evidence_note": "Blackburn and Cakici found a significant three-year loser-minus-winner effect across 23 developed countries in 1993–2014 after factor controls, with multi-year borrow costs still relevant to the traded spread.",
+      "sources": [
+        {
+          "title": "De Bondt and Thaler — Does the Stock Market Overreact?",
+          "url": "https://onlinelibrary.wiley.com/doi/full/10.1111/j.1540-6261.1985.tb05004.x"
+        },
+        {
+          "title": "Blackburn and Cakici — Overreaction and the Cross-Section of Returns: International Evidence",
+          "url": "https://ideas.repec.org/a/eee/empfin/v42y2017icp1-14.html"
+        }
+      ]
+    }
+  ]
+}

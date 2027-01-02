@@ -1,11 +1,11 @@
 """Simulations tab: layout."""
 
-from datetime import datetime, timedelta
-
 import dash_bootstrap_components as dbc
 from dash import dcc, html
 
-from src.gui.tabs import backtest, portfolio_simulation
+from src.gui.tabs import backtest, portfolio_simulation, strategy_comparison
+from src.gui.utils.date_filter import date_range_picker
+from src.gui.utils.filter_reset import reset_button
 from src.gui.utils.icons import icon_text
 from src.gui.utils.key_figures import key_figure_row
 from src.gui.utils.options import HORIZON_FILTER_OPTIONS
@@ -18,6 +18,8 @@ def create_layout():
                 tab_class_name="nav-icon icon-flask-conical"),
         dbc.Tab(dbc.Container(backtest.create_layout(), fluid=True), label="Backtest",
                 tab_id=backtest.SUBTAB_ID, tab_class_name="nav-icon icon-history"),
+        dbc.Tab(dbc.Container(strategy_comparison.create_layout(), fluid=True), label="Strategies and news",
+                tab_id=strategy_comparison.SUBTAB_ID, tab_class_name="nav-icon icon-lightbulb"),
     ], id="sim-subtabs", active_tab="sim-tab-trading", className="mb-3")
 
 
@@ -137,13 +139,8 @@ def _create_trading_layout():
                                         dbc.Row([
                                             dbc.Col([
                                                 html.Label("Date Range", htmlFor="create-sim-date-range", className="field-label"),
-                                                dcc.DatePickerRange(
-                                                    id="create-sim-date-range",
-                                                    start_date=None,
-                                                    end_date=None,
-                                                    persistence=True,
-                                                    persistence_type="local",
-                                                                    )
+                                                date_range_picker("create-sim-date-range", presets=True,
+                                                                  persistence=True, persistence_type="local")
                                             ], width=12)
                                         ], className="g-3")
                                     ], id="create-sim-date-range-container", className="mb-2"),
@@ -203,12 +200,13 @@ def _create_trading_layout():
                         dbc.CardHeader([
                             html.H5(icon_text("flask-conical", "Trading Simulations")),
                             html.Div([
+                                reset_button("sim-reset-filters"),
                                 dbc.Button(
-                                    icon_text("refresh-cw", "Resimulate All"),
+                                    icon_text("refresh-cw", "Resimulate Open"),
                                     id="btn-resimulate-all-simulations",
                                     color="primary", outline=True,
                                     size="sm",
-                                    title="Recalculate all existing simulations with latest market data"
+                                    title="Calculate the simulations again whose horizon still runs, with the latest market data"
                                 ),
                                 dbc.Button(
                                     icon_text("trash-2", "Clear All"),
@@ -234,13 +232,8 @@ def _create_trading_layout():
                                 ], width=12, md=4),
                                 dbc.Col([
                                     html.Label("Date Range", htmlFor="sim-date-filter", className="field-label"),
-                                    dcc.DatePickerRange(
-                                        id="sim-date-filter",
-                                        start_date=(datetime.now() - timedelta(days=7)).date(),
-                                        end_date=datetime.now().date(),
-                                        persistence=True,
-                                        persistence_type="local",
-                                            )
+                                    date_range_picker("sim-date-filter", days=7, presets=True,
+                                                      persistence=True, persistence_type="local")
                                 ], width=3),
                                 dbc.Col([
                                     html.Label("Horizon", htmlFor="sim-horizon-filter", className="field-label"),
@@ -302,15 +295,15 @@ def _create_trading_layout():
 
             # Resimulate All Confirmation Modal
             dbc.Modal([
-                dbc.ModalHeader(dbc.ModalTitle(icon_text("refresh-cw", "Confirm Resimulate All"))),
+                dbc.ModalHeader(dbc.ModalTitle(icon_text("refresh-cw", "Confirm Resimulate Open"))),
                 dbc.ModalBody([
-                    html.P("This will recalculate all existing simulations with the latest market data."),
+                    html.P("This calculates all simulations again whose horizon still runs, with the latest market data."),
                     html.P("Depending on the number of simulations, this may take a few moments."),
-                    html.P(html.Strong("All simulation results will be updated with fresh data."), className="text-info")
+                    html.P(html.Strong("Decision, stop loss and take profit can change. Finished simulations stay as they are."), className="text-info")
                 ]),
                 dbc.ModalFooter([
                     dbc.Button("Cancel", id="btn-cancel-resimulate-simulations", color="secondary", className="me-2"),
-                    dbc.Button("Resimulate All", id="btn-confirm-resimulate-simulations", color="primary")
+                    dbc.Button("Resimulate Open", id="btn-confirm-resimulate-simulations", color="primary")
                 ])
             ], id="modal-resimulate-all-simulations", is_open=False)
         ], fluid=True),

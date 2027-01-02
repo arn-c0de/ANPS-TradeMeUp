@@ -88,6 +88,33 @@ def parse_number(text: str | None, mark: str | None = None) -> str | None:
     return text.replace(",", ".")
 
 
+def _two_meanings(text: str) -> PortfolioInputError:
+    return PortfolioInputError(
+        f"{text} can mean {parse_number(text)} or {re.sub('[.,]', '', text)}. "
+        "Write it without a thousands separator, or with two decimals.")
+
+
+def trade_numbers(**fields) -> dict:
+    """Numbers as typed into a form, in English or German notation.
+
+    Raises:
+        PortfolioInputError: If a number can mean two things. Unlike in a file, the other
+            fields do not decide that: some were filled in by the program.
+    """
+    for text in fields.values():
+        if isinstance(text, str) and is_ambiguous(text):
+            raise _two_meanings(text)
+    return {name: parse_number(text) if isinstance(text, str) else text for name, text in fields.items()}
+
+
+def form_number(value) -> str | None:
+    """A stored number as text for a form, so that ``trade_numbers()`` reads the same again."""
+    if value is None:
+        return None
+    text = plain_number(value).replace(",", "")
+    return f"{text}0" if is_ambiguous(text) else text
+
+
 def _hundredth(number: str | None) -> str | None:
     """Pence as pounds. What is no number stays as it is and is refused when it is stored."""
     try:
@@ -117,26 +144,36 @@ def read_rows(content: bytes) -> list[tuple[int, dict]]:
         text = content.decode("utf-8-sig")
     except UnicodeDecodeError:
         text = content.decode("cp1252", errors="replace")  # Excel on Windows
-    header = text.partition("\n")[0]
-    delimiter = max(";,\t", key=header.count)
-    reader = csv.reader(io.StringIO(text), delimiter=delimiter)
-    names = [name.strip().lower() for name in next(reader, [])]
-    names = [_HEADERS.get(name, name) for name in names]
-    if missing := {"date", "type", "symbol", "broker"} - set(names):
-        raise PortfolioInputError(f"The file has no column for: {', '.join(sorted(missing))}.")
+    source = io.StringIO(text, newline="")
+    delimiter = max(";,\t", key=source.readline().count)
+    source.seek(0)
+    reader = csv.reader(source, delimiter=delimiter, strict=True)
     lines = []
-    for values in reader:
-        if not any(value.strip() for value in values):
-            continue
-        if len(lines) >= MAX_ROWS:
-            raise PortfolioInputError(f"The file has more than {MAX_ROWS} trades.")
-        raw = dict(zip(names, values, strict=False))
-        if raw.get(TEXT_ENCODING) == PREFIX_ENCODING:
-            for name in TEXT_COLUMNS:
-                if name in raw:
-                    raw[name] = raw[name].removeprefix(TEXT_PREFIX)
-        own_export = raw.get(TEXT_ENCODING) == PREFIX_ENCODING
-        lines.append((reader.line_num, own_export, {name: raw[name].strip() for name in COLUMNS if name in raw}))
+    try:
+        names = [name.strip().lower() for name in next(reader, [])]
+        names = [_HEADERS.get(name, name) for name in names]
+        counts = Counter(names)
+        if missing := {"date", "type", "symbol", "broker"} - counts.keys():
+            raise PortfolioInputError(f"The file has no column for: {', '.join(sorted(missing))}.")
+        repeated = [name for name in (*COLUMNS, TEXT_ENCODING) if counts[name] > 1]
+        if repeated:
+            raise PortfolioInputError(f"The file has duplicate columns for: {', '.join(repeated)}.")
+        for values in reader:
+            if not any(value.strip() for value in values):
+                continue
+            if any(value.strip() for value in values[len(names):]):
+                raise PortfolioInputError(f"Line {reader.line_num}: a value has no matching column.")
+            if len(lines) >= MAX_ROWS:
+                raise PortfolioInputError(f"The file has more than {MAX_ROWS} trades.")
+            raw = dict(zip(names, values, strict=False))
+            own_export = raw.get(TEXT_ENCODING) == PREFIX_ENCODING
+            if own_export:
+                for name in TEXT_COLUMNS:
+                    if name in raw:
+                        raw[name] = raw[name].removeprefix(TEXT_PREFIX)
+            lines.append((reader.line_num, own_export, {name: raw[name].strip() for name in COLUMNS if name in raw}))
+    except csv.Error:
+        raise PortfolioInputError(f"Line {max(1, reader.line_num)}: invalid CSV format or field too large.") from None
 
     file_mark = decimal_mark(raw.get(name) for _, _, raw in lines for name in NUMBER_COLUMNS)
     rows = []
@@ -148,10 +185,7 @@ def read_rows(content: bytes) -> list[tuple[int, dict]]:
                 raise PortfolioInputError("The type must be buy, sell, dividend or split.")
             for name in NUMBER_COLUMNS:
                 if mark is None and is_ambiguous(raw.get(name)):
-                    raise PortfolioInputError(
-                        f"{raw[name]} can mean {parse_number(raw[name])} or "
-                        f"{re.sub('[.,]', '', raw[name])}. Write it without a thousands separator, "
-                        "or with two decimals.")
+                    raise _two_meanings(raw[name])
             currency = raw.get("currency", "")
             numbers = {name: parse_number(raw.get(name), mark) for name in NUMBER_COLUMNS}
             if major := MINOR_UNITS.get(currency):

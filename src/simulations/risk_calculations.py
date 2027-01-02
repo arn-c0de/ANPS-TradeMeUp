@@ -111,6 +111,17 @@ def commission_bps_for(breakdown: dict | None, price: float | None, amount_usd: 
     return TRADES_PER_POSITION * max(per_share * amount_usd / price, least) / amount_usd * 10_000
 
 
+def costs_for_amount(
+    cost_bps: float | None, breakdown: dict, price_usd: float | None, amount_usd: float | None,
+) -> tuple[float | None, dict, bool]:
+    """Stored costs and their breakdown with the commission for ``amount_usd``, and whether it could be converted."""
+    commission_bps = commission_bps_for(breakdown, price_usd, amount_usd)
+    if cost_bps is None or commission_bps is None:
+        return cost_bps, breakdown, False
+    return (cost_bps + commission_bps - breakdown["commission_bps"],
+            {**breakdown, "commission_bps": commission_bps}, True)
+
+
 VOLATILITY_RISK_MAP = {
     "low": 0.25,
     "medium": 0.50,

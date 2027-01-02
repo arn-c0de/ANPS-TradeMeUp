@@ -1,46 +1,19 @@
-# pg_backup.ps1 — Backup & automation guide
+# PostgreSQL backups on Windows
 
-**Last updated:** 2027-01-01
+Run `pg_backup.ps1` with Windows PowerShell or PowerShell 7. Install matching PostgreSQL client tools and add them to `PATH`, or set `PG_BIN` to their folder.
 
-## Overview
-Small PowerShell utility to create PostgreSQL backups on Windows (works without Docker).
+## Create a backup
 
-## Quick usage
-- Interactive (prompts for DB password):
-  .\pg_backup.ps1 -Host localhost -DbName trademeup -User trademeup_user -Format custom -Compress
+```powershell
+.\pg_backup.ps1 -Host localhost -DbName trademeup -User trademeup_user -Compress
+```
 
-- Automated (use environment variable PGPASSWORD):
-  $env:PGPASSWORD = 'your_secret'; .\pg_backup.ps1 -Host localhost -DbName trademeup -User trademeup_user -Format custom -OutDir C:\backups -Compress; Remove-Item Env:PGPASSWORD
+By default, PostgreSQL can use its password file (`%APPDATA%\postgresql\pgpass.conf` on Windows) or prompt in an interactive console. For unattended runs, use that password file or supply `PGPASSWORD` securely to the process and pass `-UseEnvPassword`. Schedule the script with `powershell -NoProfile -File` followed by the script path and arguments.
 
-## Parameters
-- Host, Port, DbName, User — connection details
-- Format: `custom` (pg_dump custom, recommended) or `plain` (SQL file)
-- OutDir: directory for backups (default: ./backups)
-- Compress: produce a `.zip` and delete raw dump
-- RetentionDays: delete backups older than X days (default 30)
-- UseEnvPassword: when set, uses $env:PGPASSWORD (do not prompt)
+- `-Host` (alias for `-DbHost`), `-Port`, `-DbName` and `-User` select the connection. The database name may contain letters, digits, underscores, dots, spaces and hyphens, and must start with a letter, digit or underscore.
+- `-OutDir` selects the backup directory. The default is `backups` in the current directory. On Windows, the destination must support Windows access control lists. Use a directory whose contents only authorized accounts can modify.
+- `-Format custom` is the default. The script reads the complete archive with `pg_restore` before publishing. `-Format plain` produces a SQL dump and checks that `pg_dump` succeeded and wrote data.
+- `-Compress` publishes a ZIP after checking that its contents match the original dump.
+- `-RetentionDays` defaults to 30. After a successful backup, the script removes only expired files matching this tool's backup names for the selected database. Set it to 0 to keep all backups.
 
-## Scheduling
-Use Windows Task Scheduler to run the script daily/weekly. Example Task action:
-- Program/script: powershell
-- Arguments: -NoProfile -ExecutionPolicy Bypass -File "C:\path\to\TradeMeUp\scripts\pg_backup.ps1" -Host localhost -DbName trademeup -User trademeup_user -Format custom -Compress
-- Configure a trigger (daily 02:00)
-
-## Security notes
-- Do not hardcode passwords in scripts committed to source control.
-- For automation, prefer storing credentials in Windows Credential Manager and inject into the script securely.
-- Keep at least 2-3 backup copies (daily/weekly/monthly) and test restores.
-
-## Restore examples
-- Restore custom dump (creates DB):
-  pg_restore -U trademeup_user -h <host> -p <port> -d postgres -C -v C:\backups\trademeup_backup_20260128_020304.dump
-
-- Restore plain SQL:
-  psql -U trademeup_user -h <host> -p <port> -d trademeup -f C:\backups\trademeup_backup_20260128_020304.sql
-
-## Support
-If you want, I can:
-1) Add a Windows Task Scheduler registration script, or
-2) Add an example using Windows Credential Manager to fetch password securely.
-
-Tell me which option you prefer and I will add it. (Short answer: "sched" or "cred")
+Use the documented PostgreSQL restore procedure with a trusted archive. If compressed, extract the ZIP first. For plain SQL the restore script requires `--allow-plain-sql`. See [the security guide](../SECURITY.md) for staging and cutover behavior.

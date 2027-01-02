@@ -18,12 +18,7 @@ This document provides a summary of the Python test files found in the `tests` d
 ---
 
 ## `tests/test_statistics_filter.py`
-*   **Purpose:** [NOT USED BY GUI TABS] This script tests the time period filtering functionality within the Statistics tab of the GUI. It verifies that statistics metrics can be retrieved without filters and with different date range filters (30-day, 7-day). It also checks for the presence of filter controls in the generated layout.
-*   **Key Functions/Classes Tested:**
-    *   `src.gui.tabs.statistics.get_statistics_metrics`
-    *   `src.gui.tabs.statistics.create_layout`
-    *   `src.models.database.engine`
-    *   `test_statistics_filter`
+*   **Purpose:** Checks that the Statistics tab has its filter controls and that its figures count only the predictions of the chosen days. Needs PostgreSQL.
 
 ---
 
@@ -82,19 +77,7 @@ This document provides a summary of the Python test files found in the `tests` d
 ---
 
 ## `tests/test_predictions_simulations_integration.py`
-*   **Purpose:** This script tests the integration between the Predictions and Simulations tabs in the GUI. It verifies that required modules can be imported, that prediction details can load associated simulation data, and that the simulation table correctly includes a 'details' button.
-*   **Key Functions/Classes Tested:**
-    *   `src.gui.tabs.predictions`
-    *   `src.gui.tabs.simulations`
-    *   `src.models.trading_simulation.TradingSimulation`
-    *   `src.models.predictions.Prediction`
-    *   `src.gui.tabs.predictions.get_prediction_details`
-    *   `src.models.database.get_scoped_session`
-    *   `src.models.database.engine`
-    *   `src.gui.tabs.simulations.get_simulation_table`
-    *   `test_imports`
-    *   `test_prediction_details_with_simulation`
-    *   `test_simulation_table_with_details_button`
+*   **Purpose:** Creates a prediction with a simulation and checks that the prediction dialog shows the simulation, and that the table of the Simulations tab has a button for the dialog of that prediction. Needs PostgreSQL.
 
 ---
 
@@ -161,18 +144,6 @@ This document provides a summary of the Python test files found in the `tests` d
 
 ---
 
-## `tests/test_compact_modal.py`
-*   **Purpose:** [NOT USED BY GUI TABS] This script specifically tests the compact styling of the prediction details modal in the GUI. It retrieves prediction details and then asserts that the returned body content applies specific CSS classes or inline styles for smaller fonts, compact padding, and smaller margins, ensuring a more condensed display.
-*   **Key Functions/Classes Tested:**
-    *   `src.gui.tabs.predictions.get_prediction_details`
-    *   `src.models.database.get_scoped_session`
-    *   `src.models.database.engine`
-    *   `src.models.predictions.Prediction`
-    *   `src.models.trading_simulation.TradingSimulation`
-    *   `test_compact_modal`
-
----
-
 ## `tests/test_callbacks.py`
 *   **Purpose:** [NOT USED BY GUI TABS] This script serves as a quick test to verify if callbacks (specifically implied by the refresh button functionality in the GUI) are working by testing the `prediction_performance_service`. It retrieves an existing prediction and its associated entity, then attempts to calculate its performance.
 *   **Key Functions/Classes Tested:**
@@ -182,25 +153,8 @@ This document provides a summary of the Python test files found in the `tests` d
 
 ---
 
-## `tests/test_all_agents.py`
-*   **Purpose:** This is a comprehensive test script designed to verify the functionality of *all* agents within the TradeMeUp system across various tiers (Data Ingestion, Understanding, Analysis, Prediction, Learning & Monitoring). It iterates through each agent, attempts to initialize it with a database session, and then calls its `get_statistics()` method to ensure basic functionality and proper setup.
-*   **Key Functions/Classes Tested:**
-    *   `src.models.database.get_db`
-    *   All agent classes (e.g., `IngestionAgent`, `DataQualityAgent`, `ContentUnderstandingAgent`, etc.)
-    *   Agent `get_statistics` methods
-    *   `_test_agent` (helper)
-    *   `run_all_tests`
-
----
-
 ## `tests/test_agent_init.py`
-*   **Purpose:** This script specifically tests the proper initialization of all agents when connected to an *empty* database. It verifies that each agent can be instantiated without crashing and that its `get_statistics()` method (if present) can be called, even if it returns empty results. This is crucial for ensuring robustness and correct setup.
-*   **Key Functions/Classes Tested:**
-    *   `src.models.database.get_db`
-    *   All agent classes (e.g., `IngestionAgent`, `DataQualityAgent`, `ContentUnderstandingAgent`, etc.)
-    *   Agent `get_statistics` methods
-    *   `_test_agent_init` (helper)
-    *   `run_init_tests`
+*   **Purpose:** Builds every agent found in `src/agents/` and reads its statistics, also with an empty database. Needs PostgreSQL.
 
 ---
 

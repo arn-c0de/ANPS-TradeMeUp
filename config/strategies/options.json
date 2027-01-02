@@ -1,0 +1,275 @@
+{
+  "category": "Options and volatility",
+  "researched": "2027-01-02",
+  "strategies": [
+    {
+      "id": "monthly_covered_call",
+      "name": "Monthly At-the-Money Covered Call",
+      "aliases": [
+        "Buy-Write",
+        "Monthly Covered Call Overlay"
+      ],
+      "style": "position",
+      "direction": "long",
+      "summary": "Hold shares and sell a call against them each month. The premium cushions a small decline and the strike caps the share gains while the call is open.",
+      "entry": "Use a liquid optionable equity ETF. During the final 30 minutes of the monthly expiration session, hold or buy 100 shares per standard contract and sell the following month's standard monthly call at the listed strike closest to the ETF price, using the higher strike to break a tie. Use one fixed observation time in the backtest.",
+      "exit": "Hold the call until expiration or earlier assignment. If assigned, deliver the shares at the strike and restore the share position when selling the next monthly call. If the call expires without assignment, keep the shares and sell the next call at the scheduled roll.",
+      "steps": [
+        "Select a liquid ETF and verify each option's multiplier, expiration and exercise style.",
+        "Hold the required shares before selling each call.",
+        "Record an executable option sale price and model expiration and early assignment.",
+        "Roll monthly and compare the net portfolio return with owning the same ETF outright."
+      ],
+      "risks": [
+        "The shares retain most of their downside.",
+        "Strong rallies can leave the strategy trailing the underlying.",
+        "Early assignment around dividends, option spreads and taxes can materially affect results."
+      ],
+      "holding": "About one month per call, with the shares generally held across rolls.",
+      "data_needed": "options",
+      "difficulty": "intermediate",
+      "evidence": "supported",
+      "evidence_note": "Evidence across 11 global indexes shows that equity exposure drives most covered-call risk and return, while net performance relative to the underlying depends on the option premium, trading costs and market path.",
+      "sources": [
+        {
+          "title": "Options Industry Council — Covered Call (Buy/Write)",
+          "url": "https://www.optionseducation.org/strategies/all-strategies/covered-call-buy-write"
+        },
+        {
+          "title": "Cboe — BuyWrite Index Methodology",
+          "url": "https://cdn.cboe.com/resources/indices/governance/BXM_Methodology.pdf"
+        },
+        {
+          "title": "Israelov, Klein and Tummala — Covering the World: Global Evidence on Covered Calls",
+          "url": "https://www.aqr.com/Insights/Research/Working-Paper/Covering-the-World-Global-Evidence-on-Covered-Calls"
+        }
+      ]
+    },
+    {
+      "id": "cash_secured_put",
+      "name": "Cash-Secured Put",
+      "aliases": [
+        "Cash-Secured Put Writing",
+        "Monthly PutWrite"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "Sell a put while setting aside enough cash to cover the full strike obligation. The premium cushions a decline, but a large selloff can produce a loss far greater than the premium received.",
+      "entry": "On each standard monthly expiration date, sell the next standard monthly SPX put at the listed strike closest to the index level at entry, breaking ties toward the lower strike. Reserve cash or Treasury bills equal to strike times the contract multiplier.",
+      "exit": "Let the put cash-settle at expiration, then open the next monthly position using the same rule.",
+      "steps": [
+        "Use the standard monthly SPX series and record its contract multiplier and settlement convention.",
+        "Select the nearest at-the-money strike using the index level at the roll.",
+        "Sell the put at an executable price and record the premium, fees, and collateral yield.",
+        "Debit any settlement loss before sizing the next position."
+      ],
+      "risks": [
+        "Large losses in equity selloffs",
+        "Upside limited to premium and collateral yield",
+        "Execution costs and changing collateral yields"
+      ],
+      "holding": "About one month per put.",
+      "data_needed": "options",
+      "difficulty": "intermediate",
+      "evidence": "mixed",
+      "evidence_note": "Bondarenko’s Cboe study found a higher historical Sharpe ratio than the S&P 500 over the full sample, but that advantage reversed in the 2006–2018 subsample before accounting for investor-specific execution costs.",
+      "sources": [
+        {
+          "title": "Historical Performance of Put-Writing Strategies",
+          "url": "https://cdn.cboe.com/resources/spx/bondarenko-oleg-putwrite-putw-2019.pdf#page=1"
+        }
+      ]
+    },
+    {
+      "id": "short_iron_condor",
+      "name": "Short Iron Condor",
+      "aliases": [
+        "Credit Iron Condor",
+        "Cboe CNDR"
+      ],
+      "style": "swing",
+      "direction": "neutral",
+      "summary": "Sell an out-of-the-money put spread and call spread with the same expiration. The position keeps the full opening credit if both short options expire worthless, while the purchased wings cap expiration losses.",
+      "entry": "On each standard monthly SPX roll date, use the next standard monthly expiration. Sell the out-of-the-money put and call closest to absolute 0.20 delta, and buy farther-out wings closest to absolute 0.05 delta. Open one contract per leg as a package for a net credit.",
+      "exit": "Hold all four legs to cash settlement and open a fresh condor on the monthly roll. Skip cycles with missing wings or an executable package price that gives no credit.",
+      "steps": [
+        "Find the four distinct strikes using contemporaneous option deltas.",
+        "Price the position as a four-leg package and record fees.",
+        "Reserve at least the wider wing width times the multiplier, less the net credit.",
+        "Use the official settlement value to calculate each leg’s payoff."
+      ],
+      "risks": [
+        "Sharp moves can cause near-maximum losses",
+        "Volatility spikes can create interim losses",
+        "Four-leg spreads and fees can consume much of the credit"
+      ],
+      "holding": "About one month.",
+      "data_needed": "options",
+      "difficulty": "advanced",
+      "evidence": "weak",
+      "evidence_note": "Cboe’s hypothetical CNDR benchmark illustrates the strategy’s historical volatility and drawdowns, with limited independent evidence of a persistent return advantage after four-leg trading costs.",
+      "sources": [
+        {
+          "title": "Cboe S&P 500 Iron Condor Index Methodology",
+          "url": "https://cdn.cboe.com/resources/indices/governance/CNDR_Methodology.pdf"
+        },
+        {
+          "title": "Volatility Management with Cboe’s BFLY and CNDR Indices",
+          "url": "https://www.cboe.com/insights/posts/benchmark-indices-series-volatility-management-with-cboes-bfly-and-cndr-indices"
+        }
+      ]
+    },
+    {
+      "id": "long_earnings_straddle",
+      "name": "Long Straddle Through Earnings",
+      "aliases": [
+        "Earnings Straddle",
+        "Pre-Announcement Long Straddle"
+      ],
+      "style": "swing",
+      "direction": "neutral",
+      "summary": "Buy an at-the-money call and put ahead of scheduled earnings. A sufficiently large stock move in either direction can offset the drop in implied volatility after the release.",
+      "entry": "Define T as the first session whose close follows the scheduled release. At the close of T−3, buy one call and one put at the same strike nearest spot, breaking ties toward the lower strike. Use the nearest common expiry 10–60 calendar days away that expires after T+1.",
+      "exit": "Sell both legs at the close of T+1. If a rescheduling notice arrives after entry and moves the release beyond the planned exit, close both legs at the next tradable quote.",
+      "steps": [
+        "Use an earnings calendar that preserves the schedule known on the entry date.",
+        "Map before-open and after-close releases to the first regular-session close after the report.",
+        "Require live two-sided quotes for both contracts and debit both entry asks in the test.",
+        "Credit both exit bids and include commissions."
+      ],
+      "risks": [
+        "Implied-volatility collapse",
+        "Small price move relative to the premium paid",
+        "Wide option spreads and rescheduled earnings"
+      ],
+      "holding": "Four trading sessions from entry close to scheduled exit close.",
+      "data_needed": "options",
+      "difficulty": "intermediate",
+      "evidence": "mixed",
+      "evidence_note": "Gao, Xing and Zhang found positive gross returns around earnings for near-the-money straddles, while a later sample from Bocconi’s investment club showed that crossing bid–ask spreads materially weakened the results.",
+      "sources": [
+        {
+          "title": "Anticipating Uncertainty: Straddles around Earnings Announcements",
+          "url": "https://eng.pbcsf.tsinghua.edu.cn/__local/A/11/35/B0A1714D795BD9799087BCCC2AD_A01C4283_54641.pdf?e=.pdf#page=21"
+        },
+        {
+          "title": "Straddling Outside and Into Earnings: Part II",
+          "url": "https://bsic.it/straddling-outside-and-into-earnings-part-ii-2/"
+        }
+      ]
+    },
+    {
+      "id": "protective_put",
+      "name": "Protective Put",
+      "aliases": [
+        "Married Put",
+        "Cboe PPUT"
+      ],
+      "style": "position",
+      "direction": "long",
+      "summary": "Hold an equity position and buy puts to cushion a large decline over the option term. The hedge preserves participation in rallies after the cost of the put.",
+      "entry": "Hold an S&P 500 total-return portfolio. On each standard monthly SPX roll, buy the next monthly put at the listed strike closest to 95% of the index level, breaking ties lower. Match put and equity notionals at each roll.",
+      "exit": "Cash-settle the expiring put and replace it on the monthly roll while retaining the equity portfolio. Close the remaining hedge when liquidating the equity portfolio.",
+      "steps": [
+        "Measure equity exposure and determine the matching SPX contract count.",
+        "Select the one-month 95% strike using the contemporaneous index level.",
+        "Record the put premium, commissions, and equity dividends.",
+        "Credit official option settlement proceeds and reset the hedge notional at each roll."
+      ],
+      "risks": [
+        "Recurring premium drag",
+        "Losses above the put strike before protection begins",
+        "Mismatch between the index hedge and the actual holdings"
+      ],
+      "holding": "One month per hedge, with continuous equity exposure.",
+      "data_needed": "options",
+      "difficulty": "intermediate",
+      "evidence": "mixed",
+      "evidence_note": "Cboe’s PPUT history shows smaller drawdowns, while Bondarenko’s historical comparison shows lower compound returns than the S&P 500 as repeated protection premiums weigh on performance.",
+      "sources": [
+        {
+          "title": "Hedging Downside Exposure with PPUT, CLL and CLLZ Indices",
+          "url": "https://www.cboe.com/insights/posts/benchmark-indices-series-hedging-downside-exposure-with-pput-cll-and-cllz-indices"
+        },
+        {
+          "title": "Historical Performance of Put-Writing Strategies",
+          "url": "https://cdn.cboe.com/resources/spx/bondarenko-oleg-putwrite-putw-2019.pdf#page=1"
+        }
+      ]
+    },
+    {
+      "id": "equity_collar",
+      "name": "95–110 Equity Collar",
+      "aliases": [
+        "Protective Collar",
+        "Cboe CLL"
+      ],
+      "style": "position",
+      "direction": "long",
+      "summary": "Hold equities, buy a downside put, and sell an upside call to offset part of the put premium. The position gives up gains above the call strike over the call term.",
+      "entry": "Hold an S&P 500 total-return portfolio. On each standard monthly SPX roll, sell the next monthly call at the listed strike closest to 110% of current spot, breaking ties higher. On March, June, September, and December rolls, also buy a put expiring three standard monthly expirations later at the listed strike closest to 95% of spot, breaking ties lower. Match both legs to equity notional when opened.",
+      "exit": "Cash-settle and roll the call monthly and the put quarterly. Close both live option legs if the equity portfolio is liquidated.",
+      "steps": [
+        "Size the stock portfolio and each hedge leg on the applicable roll date.",
+        "Buy the quarterly put at an executable offer and sell the monthly call at an executable bid.",
+        "Keep the existing put through the intervening monthly call rolls.",
+        "Record option settlements, equity dividends, and trading costs."
+      ],
+      "risks": [
+        "Upside above the call strike is surrendered",
+        "Put and call premiums can result in a net debit",
+        "The protection level can drift relative to spot between quarterly rolls"
+      ],
+      "holding": "One month per call and three months per put, with continuous equity exposure.",
+      "data_needed": "options",
+      "difficulty": "intermediate",
+      "evidence": "mixed",
+      "evidence_note": "Cboe’s long historical CLL comparison shows milder drawdowns, while the premium paid, the upside surrendered, and live execution costs determine the investor’s net result.",
+      "sources": [
+        {
+          "title": "Hedging Downside Exposure with PPUT, CLL and CLLZ Indices",
+          "url": "https://www.cboe.com/insights/posts/benchmark-indices-series-hedging-downside-exposure-with-pput-cll-and-cllz-indices"
+        }
+      ]
+    },
+    {
+      "id": "vix_futures_basis_carry",
+      "name": "VIX Futures Basis Carry",
+      "aliases": [
+        "VIX Futures Roll Trade",
+        "Contango and Backwardation Trade"
+      ],
+      "style": "swing",
+      "direction": "both",
+      "summary": "Trade a VIX future according to how far it sits above or below spot VIX relative to its remaining life. The position targets convergence and exposure to the volatility risk premium.",
+      "entry": "Near the close, select the nearest monthly VIX future with at least 10 business days to settlement. Divide its price minus spot VIX by business days remaining. Short if the result exceeds +0.10 VIX points per day or buy if it is below −0.10. As a simplified hedge, take one E-mini S&P 500 future in the same direction per VIX contract.",
+      "exit": "For a short, close both legs when the same contract’s daily basis drops below +0.05. For a long, close both when it rises above −0.05. Close after nine business days if neither threshold is reached.",
+      "steps": [
+        "Synchronize spot VIX, VIX futures, and E-mini quotes near the close.",
+        "Calculate the signal from the eligible futures contract and its own settlement calendar.",
+        "Execute and record both legs, margin, spreads, and fees.",
+        "Monitor the original contract daily and close both positions together."
+      ],
+      "risks": [
+        "Large losses on short volatility during market shocks",
+        "Leverage and margin calls",
+        "A fixed hedge ratio can leave substantial residual equity exposure"
+      ],
+      "holding": "One to nine business days.",
+      "data_needed": "futures",
+      "difficulty": "advanced",
+      "evidence": "mixed",
+      "evidence_note": "Simon and Campasano found positive simulated results after modeled costs with an estimated hedge ratio, and Johnson confirmed the curve’s predictive content for volatility returns, while the fixed hedge specified here is a simplified implementation.",
+      "sources": [
+        {
+          "title": "The VIX Futures Basis: Evidence and Trading Strategies",
+          "url": "https://www.efmaefm.org/0EFMAMEETINGS/EFMA%20ANNUAL%20MEETINGS/2013-Reading/papers/VIX%20paper_EFMA.pdf#page=2"
+        },
+        {
+          "title": "Risk Premia and the VIX Term Structure",
+          "url": "https://www.cambridge.org/core/journals/journal-of-financial-and-quantitative-analysis/article/abs/risk-premia-and-the-vix-term-structure/56572D1F060448571BD8F597C732D9C3"
+        }
+      ]
+    }
+  ]
+}

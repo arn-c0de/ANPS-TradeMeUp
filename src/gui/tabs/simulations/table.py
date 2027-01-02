@@ -14,30 +14,21 @@ from src.gui.utils.icons import icon, icon_text
 from src.gui.utils.price_format import (
     currency_of_quote,
     currency_prefix,
+    followed_change,
     format_price,
     percent_change,
+    usd_rate,
 )
 from src.gui.utils.tables import hide_on_phones, stack_on_phones
 from src.gui.utils.time_format import local_time
 from src.models.trading_simulation import TradingSimulation
-from src.services.market_data import market_data, serve_stale
-from src.simulations.risk_calculations import Investment, commission_bps_for, size_investment
+from src.simulations.risk_calculations import Investment, costs_for_amount, size_investment
 from src.utils.json_helpers import ensure_dict as _ensure_dict
 
 logger = logging.getLogger(__name__)
 
 # The table shows the newest; the key figures count all
 MAX_ROWS = 200
-
-
-def _usd_rate(currency: str) -> float | None:
-    """Value of one unit of the currency in USD, or None if it is unknown."""
-    if currency == "USD":
-        return 1.0
-    with serve_stale():
-        quote = market_data.get_live_price(f"{currency}USD=X")
-    return (quote or {}).get("price") or None
-
 
 _RULE = "\u2500" * 13
 
@@ -57,24 +48,17 @@ def _investment_tooltip(investment: Investment | None, risk_score: float | None,
     )
 
 
-def _costs(sim: TradingSimulation, metadata: dict, amount: float | None, usd_rate: float | None,
+def _costs(sim: TradingSimulation, metadata: dict, amount: float | None, rate: float | None,
            symbol: str) -> tuple[float | None, str]:
     """Costs in basis points for the recommended amount, and their breakdown as a tooltip."""
-    cost_bps = sim.transaction_cost_bps
-    breakdown = _ensure_dict(sim.cost_breakdown, {})
     snapshot = metadata.get("market_snapshot") or {}
     # The stored costs belong to the position the engine assumes, not to this amount
-    commission_bps = commission_bps_for(
-        breakdown, snapshot.get("price_usd") or snapshot.get("price"), (amount or 0) * (usd_rate or 0))
-    if cost_bps is None:
-        total = "Total: N/A"
-    elif commission_bps is None:
-        total = f"Total: {cost_bps:.1f} bps"
-    else:
-        cost_bps += commission_bps - breakdown["commission_bps"]
-        total = (f"Total: {cost_bps:.1f} bps\n= {symbol}{amount * cost_bps / 10_000:,.2f} for "
-                 f"{symbol}{amount:,.0f}")
-        breakdown = {**breakdown, "commission_bps": commission_bps}
+    cost_bps, breakdown, converted = costs_for_amount(
+        sim.transaction_cost_bps, _ensure_dict(sim.cost_breakdown, {}),
+        snapshot.get("price_usd") or snapshot.get("price"), (amount or 0) * (rate or 0))
+    total = "Total: N/A" if cost_bps is None else f"Total: {cost_bps:.1f} bps"
+    if converted:
+        total += f"\n= {symbol}{amount * cost_bps / 10_000:,.2f} for {symbol}{amount:,.0f}"
     if not breakdown:
         return cost_bps, total
     parts = {
@@ -104,13 +88,13 @@ def _stop_loss_tooltip(sim: TradingSimulation, prefix: str) -> str | None:
 
 
 def _simulation_row(sim: TradingSimulation, capital: float, risk_adjustment: float,
-                    symbol: str, usd_rate: float | None) -> html.Tr:
+                    symbol: str, rate: float | None) -> html.Tr:
     entity = sim.entity
     decision = sim.decision or "hold"
     risk_score = sim.risk_score
-    expected_text, expected_color = percent_change(sim.expected_return_pct)
+    expected_text, expected_color = followed_change(sim.expected_return_pct, decision)
     actual_return = sim.actual_return_pct
-    actual_text, actual_color = percent_change(actual_return, missing="N/A")
+    actual_text, actual_color = followed_change(actual_return, decision, missing="N/A")
     divergence = sim.divergence_pct
     # Highlight large divergences, but show missing data differently
     if divergence is None:
@@ -127,7 +111,7 @@ def _simulation_row(sim: TradingSimulation, capital: float, risk_adjustment: flo
     if position_size is not None and capital > 0:
         investment = size_investment(position_size, risk_score, metadata.get("position_info"), capital, risk_adjustment)
     investment_tooltip = _investment_tooltip(investment, risk_score, capital, risk_adjustment, symbol)
-    cost_bps, cost_text = _costs(sim, metadata, investment.amount if investment else None, usd_rate, symbol)
+    cost_bps, cost_text = _costs(sim, metadata, investment.amount if investment else None, rate, symbol)
 
     return html.Tr([
         html.Td(local_time(sim.created_at).strftime("%m-%d %H:%M") if sim.created_at else "N/A",
@@ -145,7 +129,7 @@ def _simulation_row(sim: TradingSimulation, capital: float, risk_adjustment: flo
         html.Td(
             actual_text,
             className=f"{actual_color} cell-number",
-            title="Market data unavailable" if actual_return is None else None
+            title="Market data unavailable" if actual_return is None else "Move of the price; a sell gains when it falls"
         ),
         html.Td(
             percent_change(divergence, missing="N/A")[0],
@@ -261,8 +245,8 @@ def get_simulation_table(engine, entity_filter=None, date_range=None, decision_f
                     return dbc.Alert("No simulations yet. They are made from predictions.", color="info")
                 return dbc.Alert("No simulations match the current filters.", color="info")
 
-            symbol, usd_rate = currency_prefix(currency), _usd_rate(currency)
-            return _table([_simulation_row(sim, portfolio_capital, risk_adjustment, symbol, usd_rate)
+            symbol, rate = currency_prefix(currency), usd_rate(currency)
+            return _table([_simulation_row(sim, portfolio_capital, risk_adjustment, symbol, rate)
                            for sim in simulations])
     except Exception as e:
         logger.error("Error loading simulations: %s", e, exc_info=True)

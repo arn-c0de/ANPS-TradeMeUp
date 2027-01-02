@@ -151,7 +151,8 @@ def test_views_explain_the_plan(monkeypatch):
     assert dashboard_crisis.banner(Situation(news(0), QUIET)) is None
     assert "Crisis warning" in str(dashboard_crisis.banner(Situation(news(25), None)))
     plan = SimpleNamespace(holdings=[holding("BIG", 900), holding("X", 100)], signals={}, limits=Limits(0.5),
-                           rules=OrderRules(), cash=0.0, failing=True, hit_count=200, hit_rate=0.45)
+                           rules=OrderRules(), cash=0.0, failing=True, hit_count=200, hit_rate=0.45,
+                           yardstick="a coin toss")
     calls = []
     monkeypatch.setattr(tab, "make_plan", lambda *args: calls.append(args) or plan)
     monkeypatch.setattr(tab, "load_situation", lambda: Situation(news(13), QUIET))

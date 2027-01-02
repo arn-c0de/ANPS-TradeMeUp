@@ -166,7 +166,7 @@ def test_connections_card(monkeypatch):
 @pytest.mark.requires_database
 def test_track_record_compares_with_buying_everything(calls):
     data = load_track_record(engine, "5d", [calls])
-    assert data["total"] == [3, 2, pytest.approx(3.0), 2]
+    assert data["total"] == [3, 2, pytest.approx(3.0), 2, 0.5]  # one of the two followed calls saw a rise
     assert data["market"] == pytest.approx((2 - 4 + 9) / 3)
     assert [band[:3] for band in data["bands"]] == [["70% or more", 3, 2]]
     assert data["best"] == data["worst"] == []  # too few for a company

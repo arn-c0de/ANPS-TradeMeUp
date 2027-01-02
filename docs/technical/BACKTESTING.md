@@ -13,8 +13,14 @@ load prices, test, compare and check, with progress and the results of earlier t
 this script in the background (`src/services/backtest_jobs.py`) and keeps the last 100 jobs in
 `logs/backtest/jobs`. A restart of the dashboard ends a running job; start it again to continue.
 
+Results of an earlier version of the calculation are marked as outdated and can be repeated, one
+or all of them. The old results stay. Raise `CALCULATION_VERSION` in `src/services/backtest.py`
+with every change that alters the result of a test, also in the agents that are replayed. A final
+check is never repeated: it would look at other days.
+
 Only one of `import`, `fetch`, `analyze` and `prices` runs at a time, whoever started it. They
-create and migrate the database when needed.
+create and migrate the database when needed. `./run.sh` refuses to start, stop or restart
+the stack meanwhile, unless `FORCE=1` is set.
 
 ## Workflow
 
@@ -65,8 +71,40 @@ After `prices`, the commands `run`, `tune` and `verify` need no network and repe
    instead of a finer grid.
 6. Every run is kept in `logs/backtest/experiments.jsonl`. Look there before you repeat one.
 
+Variants of the news signals that were tested without success:
+[news-signals-backtest-2027.md](../research/news-signals-backtest-2027.md).
+
 Add `--json` for one JSON document on stdout. Exit codes: 0 done, 1 failed, 2 wrong usage or
 nothing to evaluate.
+
+## Trading strategies
+
+`python scripts/backtest.py strategies` answers two questions, as does **Simulations > Strategies and news**:
+
+1. Does a strategy earn more on its own than the average of the same large US stocks on the same days? Ten years of
+   daily prices; calendar effects trade the S&P 500 fund over its whole history. Needs no database.
+2. Do the trades from past news get better if only those count on which the strategy agrees? Needs news, analyses
+   and prices in the backtest database. `together` are the trades with agreement, and the difference is that to all
+   other news trades.
+
+`--only ID,ID` limits it, `--horizon` sets the holding time of the news trades. Prices are kept for three days in
+`logs/prices/bars`. The newest 30 days stay out here as well.
+
+`python scripts/backtest.py signals` shows what the rules would trade at the next open. It is no test and is not recorded.
+
+`python scripts/backtest.py portfolios --year 2026` compares listed strategy ETFs using the previous year's last
+close and the requested year's last close. It uses dividend-adjusted USD prices and needs no backtest database.
+Use `--json` to also see maximum drawdowns from daily closes and the reason for any missing comparison.
+The pairs are RSP/SPY (equal weight), VFLO/VONV (cash flow and growth), NIXT/DFAT (index deletions against a
+small- and mid-cap value peer), and AVUV/IWN (profitable small-cap value). These comparisons measure fund
+performance. Testing the stock selection rules independently requires historical index membership or company data
+available at the time.
+
+- Signals use only what was known: a signal from a close is traded at the next open.
+- Every position is sold after a fixed time, without stops and targets. This simplifies most strategies; the docstring
+  of each rule in `src/strategies/rules/` says what is tested.
+- The ranges get wider with the number of strategies in one run. Do not test one after the other until one passes.
+- A strategy is only `better` if the whole range and both halves of the period are above zero.
 
 ## What the numbers mean
 

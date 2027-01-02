@@ -1,0 +1,502 @@
+{
+  "category": "News and events",
+  "researched": "2027-01-02",
+  "strategies": [
+    {
+      "id": "index_deletion_reversal",
+      "name": "Index Deletion Reversal",
+      "style": "position",
+      "direction": "long",
+      "summary": "Buy a basket of companies that dropped out of large US equity indexes and passed a quality screen.",
+      "entry": "Use historical deletion dates from the reference indexes. At the annual review, select former members that meet the published quality criteria.",
+      "exit": "At the annual review, remove companies that reach the holding limit or qualify again for the reference indexes.",
+      "steps": [
+        "Build a history of membership and effective deletion dates with stable company identifiers.",
+        "Apply the quality screen using financial data available when the portfolio is formed.",
+        "Compare with similar small and mid-cap value stocks and include delisting returns and trading costs."
+      ],
+      "risks": ["Companies removed from an index can continue to deteriorate. Small-cap and value exposure can drive the apparent effect."],
+      "holding": "Up to five years, with annual reviews.",
+      "data_needed": "index_history",
+      "difficulty": "advanced",
+      "evidence": "mixed",
+      "evidence_note": "PortfoliosLab reports 31.1% for NIXT in 2026 and 7.4% for the S&P 500 Total Return Index. The S&P 500 comparison measures broad-market performance. A size- and value-matched comparison is needed to isolate the deletion effect.",
+      "sources": [
+        {"title": "SEC — Research Affiliates Deletions ETF prospectus", "url": "https://www.sec.gov/Archives/edgar/data/1592900/000159290026004806/ck0001592900-20261027.htm"},
+        {"title": "PortfoliosLab — NIXT total returns", "url": "https://portfolioslab.com/symbol/NIXT"}
+      ]
+    },
+    {
+      "id": "pre_fomc_drift",
+      "name": "Pre-FOMC announcement drift",
+      "aliases": [
+        "Pre-Fed drift",
+        "Pre-FOMC equity premium"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "The original research found that U.S. stocks tended to rise during roughly the 24 hours before scheduled Federal Reserve policy statements. The trade closes before the statement.",
+      "entry": "Buy an S&P 500 ETF at the same Eastern Time clock minute on the preceding trading session as the planned exit. Use a planned exit one minute before the scheduled policy statement and skip events if either timestamp falls outside regular trading.",
+      "exit": "Sell one minute before the scheduled release. For a 2:00 p.m. ET release, exit at 1:59 p.m. ET.",
+      "steps": [
+        "Collect the historical release dates and scheduled times for regular FOMC statements.",
+        "Align one-minute ETF prices and event times to Eastern Time.",
+        "Use the same time-based fill convention for each trade and exclude unscheduled announcements.",
+        "Compare against matching non-event windows and report results before and after 2015."
+      ],
+      "risks": [
+        "The historical effect essentially disappeared in a later sample.",
+        "Timing errors or late fills can expose the position to the statement itself.",
+        "There are relatively few scheduled events each year."
+      ],
+      "holding": "Usually about 24 hours, including one overnight period.",
+      "data_needed": "intraday",
+      "difficulty": "intermediate",
+      "evidence": "mixed",
+      "evidence_note": "Lucca and Moench found large pre-release returns through 2011, while Kurov and coauthors found that the drift essentially disappeared after 2015.",
+      "sources": [
+        {
+          "title": "New York Fed, The Puzzling Pre-FOMC Announcement Drift",
+          "url": "https://libertystreeteconomics.newyorkfed.org/2012/07/the-puzzling-pre-fomc-announcement-drift/"
+        },
+        {
+          "title": "The Disappearing Pre-FOMC Announcement Drift",
+          "url": "https://ideas.repec.org/a/eee/finlet/v40y2021ics1544612320315956.html"
+        }
+      ]
+    },
+    {
+      "id": "post_earnings_announcement_drift",
+      "name": "Post-earnings announcement drift",
+      "aliases": [
+        "PEAD",
+        "Earnings-surprise drift",
+        "Earnings momentum"
+      ],
+      "style": "swing",
+      "direction": "both",
+      "summary": "Stocks with large earnings beats have historically tended to keep outperforming after the release, while stocks with large misses tend to lag. A long–short portfolio tests whether the difference persists after the first tradable reaction.",
+      "entry": "At the first regular-session open strictly after the release, buy positive surprises in the top decile and short negative surprises in the bottom decile. Define surprise as reported EPS minus the last pre-release consensus EPS, divided by the last pre-release close. Estimate the decile thresholds from eligible releases during the preceding 12 months.",
+      "exit": "Close each trade at the close of its 60th trading session, counting entry as session one. Close earlier at the last regular-session close before the next scheduled earnings release if that release is known by then.",
+      "steps": [
+        "Collect release timestamps, first-reported EPS, point-in-time consensus EPS and adjusted stock prices.",
+        "Match actual EPS and forecast EPS on the same accounting basis.",
+        "Calculate trailing decile thresholds using only releases known before each signal.",
+        "Allocate equal dollars per position within each side at entry and skip unavailable shorts.",
+        "Include spreads, borrow, distributions and delisting returns in the backtest."
+      ],
+      "risks": [
+        "A large part of the price response may already be reflected at the first tradable open.",
+        "The largest apparent drifts can occur in illiquid stocks with expensive execution.",
+        "Short squeezes, unavailable borrow and mismatched EPS definitions can distort results."
+      ],
+      "holding": "Up to 60 trading sessions, roughly one earnings quarter.",
+      "data_needed": "events",
+      "difficulty": "advanced",
+      "evidence": "supported",
+      "evidence_note": "Bernard and Thomas and subsequent research document gross post-release drift, while Chordia and coauthors estimate that trading costs absorb roughly 70–100% of the paper returns to their long–short implementation.",
+      "sources": [
+        {
+          "title": "Bernard and Thomas, Post-Earnings-Announcement Drift: Delayed Price Response or Risk Premium?",
+          "url": "https://ideas.repec.org/a/bla/joares/v27y1989ip1-36.html"
+        },
+        {
+          "title": "Chordia and coauthors, Liquidity and the Post-Earnings-Announcement Drift",
+          "url": "https://business.columbia.edu/faculty/research/liquidity-and-post-earnings-announcement-drift"
+        }
+      ]
+    },
+    {
+      "id": "pre_earnings_run_up",
+      "name": "Pre-earnings run-up",
+      "aliases": [
+        "Pre-announcement premium",
+        "Pre-earnings drift"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "Some stocks gain before scheduled earnings releases, with stronger results reported for stocks carrying high option-implied uncertainty. This version buys those stocks and exits before the report.",
+      "entry": "Treat the scheduled release date as session zero. At the close of session minus 11, flag stocks whose 30-day at-the-money put implied volatility exceeds the 80th percentile of comparable readings for firms that released earnings from sessions minus 70 through minus 11. Buy flagged stocks at the next regular-session open, provided the release remains scheduled for session zero.",
+      "exit": "Sell at the close of session minus one. If an earlier release date is announced after entry, exit at the first available regular-session trade.",
+      "steps": [
+        "Use a point-in-time earnings calendar with scheduled dates, times and revisions.",
+        "Record each stock's closing 30-day at-the-money put implied volatility on session minus 11.",
+        "Build the reference distribution using each earlier reporting firm's own session-minus-11 reading.",
+        "Buy the qualifying stocks at the next open and record rescheduled releases.",
+        "Compare stock returns with the broad market over matching holding windows after trading costs."
+      ],
+      "risks": [
+        "A surprise schedule change can leave the position exposed to the release.",
+        "Sparse options quotes can make the implied-volatility ranking unreliable.",
+        "High implied volatility identifies stocks capable of large adverse moves."
+      ],
+      "holding": "Usually ten trading sessions.",
+      "data_needed": "options",
+      "difficulty": "advanced",
+      "evidence": "mixed",
+      "evidence_note": "Gao, Hu and Zhang find stronger market-adjusted pre-release returns among high-uncertainty stocks, with limited independent net-of-cost evidence for this exact options-screened implementation.",
+      "sources": [
+        {
+          "title": "Gao, Hu and Zhang, Uncertainty Risk Resolution Before Earnings Announcements",
+          "url": "https://www.pbcsf.tsinghua.edu.cn/PDF/yifabiao1.pdf#page=1"
+        }
+      ]
+    },
+    {
+      "id": "sp500_index_inclusion",
+      "name": "S&P 500 index inclusion",
+      "aliases": [
+        "Index addition effect",
+        "Index inclusion trade",
+        "Rebalance demand trade"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "An announced S&P 500 addition can attract buying ahead of implementation as index funds prepare to rebalance. This trade targets the interval between the public announcement and the implementation close.",
+      "entry": "Buy the newly announced constituent at the first regular-session open after the public announcement, provided that open precedes the implementation close.",
+      "exit": "Sell in the closing auction that implements the addition. If the notice says the addition is effective before the open, use the previous trading session's closing auction.",
+      "steps": [
+        "Collect each public addition notice, its publication timestamp and the stated effective date.",
+        "Translate the effective date into the corresponding implementation close.",
+        "Use the first eligible opening price after publication and skip events without an executable window.",
+        "Measure stock returns against an S&P 500 ETF over the same timestamps and deduct trading costs."
+      ],
+      "risks": [
+        "The announcement jump may occur before the entry open.",
+        "Mergers and other concurrent news can dominate the price move.",
+        "Crowded closing auctions can increase market impact and slippage."
+      ],
+      "holding": "Usually several trading sessions.",
+      "data_needed": "events",
+      "difficulty": "intermediate",
+      "evidence": "mixed",
+      "evidence_note": "Harris and Gurel documented historical price pressure, while Greenwood and Sammon find that abnormal S&P 500 addition returns fell from 7.4% in the 1990s to under 1% in their most recent decade.",
+      "sources": [
+        {
+          "title": "Harris and Gurel, Price and Volume Effects Associated with Changes in the S&P 500 List",
+          "url": "https://onlinelibrary.wiley.com/doi/10.1111/j.1540-6261.1986.tb04550.x"
+        },
+        {
+          "title": "Greenwood and Sammon, The Disappearing Index Effect",
+          "url": "https://onlinelibrary.wiley.com/doi/10.1111/jofi.13410"
+        },
+        {
+          "title": "S&P Dow Jones Indices, What Happened to the Index Effect?",
+          "url": "https://www.spglobal.com/spdji/en/documents/research/research-what-happened-to-the-index-effect.pdf?did=18356359-20250630&hid=6b90736a47d32dc744900798ce540f3858c66c03#page=5"
+        }
+      ]
+    },
+    {
+      "id": "weekly_news_sentiment_momentum",
+      "name": "Weekly News Sentiment Momentum",
+      "aliases": [
+        "News Sentiment Drift",
+        "Text-Based News Momentum"
+      ],
+      "style": "position",
+      "direction": "neutral",
+      "summary": "Rank stocks by the tone of their recent news and trade in the same direction. Aggregating a week's stories targets the slower price adjustment found in research on weekly news.",
+      "entry": "At the final market close each week, rank liquid stocks with at least one original news story that week by the sum of article-level positive probabilities minus negative probabilities. Use only stories timestamped by that close. At the next open buy the top quintile and short the bottom quintile, equally weighted within each side and equal-dollar across sides.",
+      "exit": "Close each weekly cohort after 13 weeks at the same weekly rebalance open. Give each new cohort one-thirteenth of the strategy's target gross exposure and track overlapping positions separately.",
+      "steps": [
+        "Acquire point-in-time news with first-release timestamps, stock identifiers and sentiment scores.",
+        "Deduplicate syndicated or updated copies and freeze the weekly dataset at the cutoff.",
+        "Rank covered stocks and open both quintile baskets at the next open.",
+        "Track overlapping cohorts and deduct spreads, borrow and execution costs."
+      ],
+      "risks": [
+        "Backfilled timestamps or revised stories can introduce look-ahead bias.",
+        "Sentiment scores vary by vendor, model and language.",
+        "Negative-news shorts can be expensive, unavailable or subject to squeezes."
+      ],
+      "holding": "Up to 13 weeks per weekly cohort.",
+      "data_needed": "events",
+      "difficulty": "advanced",
+      "evidence": "mixed",
+      "evidence_note": "Heston and Sinha found weekly news predicted returns for up to 13 weeks with a proprietary Reuters model, while transferable results after modern execution and borrow costs remain uncertain.",
+      "sources": [
+        {
+          "title": "Heston and Sinha — News versus Sentiment: Predicting Stock Returns from News Stories",
+          "url": "https://www.federalreserve.gov/econresdata/feds/2016/files/2016048pap.pdf"
+        },
+        {
+          "title": "University of Maryland Smith School — What Stocks Would a Neural Network Buy?",
+          "url": "https://www.rhsmith.umd.edu/news/what-stocks-would-neural-network-buy"
+        }
+      ]
+    },
+    {
+      "id": "media_pessimism_reversal",
+      "name": "Media Pessimism Reversal",
+      "aliases": [
+        "Negative-News Overreaction Fade",
+        "Market Media Sentiment Reversal"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "Buy a broad equity ETF after unusually pessimistic market coverage is followed by a down session. The trade targets a rebound over the next several sessions.",
+      "entry": "In this Tetlock-inspired test variant, score a fixed daily market-news column by the fraction of words in the Harvard General Inquirer Negative category. Flag scores at or above the 90th percentile of the previous 252 available columns. If the first regular trading session opening after the column's release closes below the prior close, buy a broad U.S. equity ETF at the following open, provided the strategy is flat.",
+      "exit": "Sell at the close of the third session after the down-session confirmation, counting the entry day as day one. The percentile threshold, confirmation and timed exit are test choices.",
+      "steps": [
+        "Choose a consistent market-news archive with release timestamps.",
+        "Apply a fixed dictionary and compute the percentile using earlier columns only.",
+        "Observe the first full trading session after release and require a down close.",
+        "Enter at the following open, exit after three sessions and charge ETF trading costs."
+      ],
+      "risks": [
+        "Pessimistic reporting can reflect lasting economic deterioration.",
+        "The effect can depend on the publication, dictionary and sample period.",
+        "The delayed entry can miss a rebound that begins overnight."
+      ],
+      "holding": "Three sessions after entry.",
+      "data_needed": "events",
+      "difficulty": "advanced",
+      "evidence": "weak",
+      "evidence_note": "Tetlock found that market pressure associated with media pessimism largely reversed within days, while Chan found that firm-specific bad news often produced continued drift, and the exact ETF rule lacks replicated net results.",
+      "sources": [
+        {
+          "title": "Tetlock — Giving Content to Investor Sentiment: The Role of Media in the Stock Market",
+          "url": "https://www.uts.edu.au/globalassets/sites/default/files/adg_cons2015_tetlock-journal-of-finance-2007.pdf"
+        },
+        {
+          "title": "Chan — Stock Price Reaction to News and No-News",
+          "url": "https://users.nber.org/~confer/2001/bfs01/chan.pdf"
+        }
+      ]
+    },
+    {
+      "id": "merger_arbitrage",
+      "name": "Merger Arbitrage",
+      "aliases": [
+        "Risk Arbitrage",
+        "Deal-Spread Trading"
+      ],
+      "style": "swing",
+      "direction": "both",
+      "summary": "Buy an acquisition target below the announced offer value. For a fixed-ratio stock deal, short the shares due from the acquirer to hedge changes in the quoted value of the offer.",
+      "entry": "At the first regular-session open after a public definitive merger agreement, buy the target if the offer spread is positive after estimated entry and exit costs. For fixed-ratio deals, short the stated number of acquirer shares per target share and require a locate before entry. Skip floating ratios and contingent payouts in this implementation.",
+      "exit": "On completion, accept the cash or shares and use the shares received to cover the hedge where applicable. If terminated, or if amended terms make the executable spread nonpositive after costs, unwind both legs at the first tradable regular-session price.",
+      "steps": [
+        "Record the definitive offer terms, announcement time, expected close, and approval conditions.",
+        "Value the consideration from its cash component and the contemporaneous acquirer share price.",
+        "Deduct spreads, commissions, estimated borrow, and expected dividend obligations from the spread.",
+        "Track shareholder votes, regulatory decisions, amendments, and deal outcomes."
+      ],
+      "risks": [
+        "A broken deal can erase many successful spreads",
+        "Deals can fail together in stressed markets",
+        "Borrow recalls, regulatory delays, and changing terms"
+      ],
+      "holding": "Several weeks to several months.",
+      "data_needed": "events",
+      "difficulty": "advanced",
+      "evidence": "supported",
+      "evidence_note": "Mitchell and Pulvino found historical excess returns after modeled costs alongside sharp downside exposure in falling markets, and Baker and Savaşoğlu independently documented positive returns in diversified deal portfolios.",
+      "sources": [
+        {
+          "title": "Characteristics of Risk and Return in Risk Arbitrage",
+          "url": "https://andreisimonov.com/N4106/pdf/MitchellPulvinoJFDec2001.pdf#page=1"
+        },
+        {
+          "title": "Limited Arbitrage in Mergers and Acquisitions",
+          "url": "https://www.hbs.edu/ris/Publication%2520Files/arbitrage_af05900b-acd4-44db-8210-70a9fbc3cf6c.pdf#page=1"
+        }
+      ]
+    },
+    {
+      "id": "open_market_buyback_drift",
+      "name": "Open-Market Buyback Announcement Drift",
+      "aliases": [
+        "Share Repurchase Announcement Strategy",
+        "Buyback Drift"
+      ],
+      "style": "position",
+      "direction": "long",
+      "summary": "Buy companies after they publicly authorize an open-market repurchase program. Historical excess returns have tended to be larger among companies that looked undervalued before the announcement.",
+      "entry": "Buy at the first regular-session open after a timestamped announcement of a new open-market repurchase authorization. Skip tender offers and accelerated repurchase agreements, and open at most one position per issuer during the holding window.",
+      "exit": "Sell at the first regular-session open on or after the fourth anniversary of entry. For an earlier acquisition or delisting, use the actual consideration or delisting return.",
+      "steps": [
+        "Collect timestamped authorizations from filings and issuer releases.",
+        "Distinguish new programs from routine progress updates and classify the repurchase method.",
+        "Use equal initial dollars per issuer and retain subsequent dividends and corporate actions.",
+        "Compare with size- and value-matched stocks and deduct execution costs."
+      ],
+      "risks": [
+        "The issuer may buy few or no shares",
+        "Long holding periods expose the strategy to unrelated company risks",
+        "Results vary by market, period, and benchmark"
+      ],
+      "holding": "Four years in the specified event-study implementation.",
+      "data_needed": "events",
+      "difficulty": "intermediate",
+      "evidence": "supported",
+      "evidence_note": "Ikenberry, Lakonishok and Vermaelen found positive four-year abnormal returns, and Manconi, Peyer and Vermaelen replicated the effect internationally while reporting smaller excess returns in a later U.S. sample.",
+      "sources": [
+        {
+          "title": "Market Underreaction to Open Market Share Repurchases",
+          "url": "https://www.nber.org/system/files/working_papers/w4965/w4965.pdf#page=1"
+        },
+        {
+          "title": "Are Buybacks Good for Long-Term Shareholder Value? Evidence from Buybacks around the World",
+          "url": "https://www.dimfunds.com/wp-content/uploads/2018/05/Buybacks-Around-the-World-Manconi-Peyer-and-Vermaelen-2015.pdf#page=1"
+        }
+      ]
+    },
+    {
+      "id": "insider_purchase_following",
+      "name": "Public Insider Purchase Following",
+      "aliases": [
+        "Form 4 Purchase Strategy",
+        "Insider Buying"
+      ],
+      "style": "position",
+      "direction": "long",
+      "summary": "Buy shares after an officer or director publicly discloses a purchase of their own company’s stock. A purchase can provide a valuation signal, especially where outside coverage is limited.",
+      "entry": "At the first regular-session open after EDGAR accepts a Form 4, buy U.S. common stock if an officer or director reports a Table I code P acquisition that the filing identifies as an open-market common-share purchase. Skip grants, exercises, and private purchases. Count multiple qualifying filings for the same issuer as one position.",
+      "exit": "Sell at the first open on or after six calendar months from entry, or record the earlier delisting or acquisition proceeds. Later filings leave the original exit date in place.",
+      "steps": [
+        "Capture EDGAR acceptance timestamps alongside transaction dates and insider roles.",
+        "Read the transaction code and footnotes to verify an open-market purchase.",
+        "Build an equal-dollar portfolio using the public filing timestamp as the signal.",
+        "Track delistings and compare net results against a size-matched benchmark."
+      ],
+      "risks": [
+        "Disclosure lag can consume part of the signal",
+        "Small-cap spreads and limited liquidity",
+        "Individual purchases may reflect motives unrelated to future returns"
+      ],
+      "holding": "Six months.",
+      "data_needed": "events",
+      "difficulty": "intermediate",
+      "evidence": "mixed",
+      "evidence_note": "Lakonishok and Lee found insider purchases informative, especially in small stocks, while Jeng, Metrick and Zeckhauser measured returns from insiders’ transaction dates, leaving the after-filing and after-cost return less certain.",
+      "sources": [
+        {
+          "title": "Are Insiders’ Trades Informative?",
+          "url": "https://www.lsvasset.com/pdf/research-papers/Insider-Trades-Informative.pdf#page=1"
+        },
+        {
+          "title": "Estimating the Returns to Insider Trading: A Performance-Evaluation Perspective",
+          "url": "https://rzeckhauser.scholars.harvard.edu/sites/g/files/omnuum4441/files/rzeckhauser/files/insider_trading.pdf#page=1"
+        }
+      ]
+    },
+    {
+      "id": "analyst_recommendation_revision",
+      "name": "Analyst Upgrade and Downgrade Drift",
+      "aliases": [
+        "Broker Recommendation Revisions",
+        "Analyst Recommendation Drift"
+      ],
+      "style": "swing",
+      "direction": "both",
+      "summary": "Buy after a broker moves a stock into its buy tier and short after a move into its sell tier. The trade targets continued repricing after the first public reaction.",
+      "entry": "Normalize each broker’s published ratings to buy, hold, and sell. At the first regular-session open after a timestamped revision, buy moves into buy and short moves into sell. Exclude initiations and skip a stock when qualifying signals conflict before entry.",
+      "exit": "Close after 21 trading sessions or at the first regular-session open after the originating broker withdraws or changes the triggering rating, whichever comes first.",
+      "steps": [
+        "Use point-in-time broker reports with timestamps and the previous rating.",
+        "Map each broker’s historical ratings scale to the three tiers.",
+        "Require a locate for short entries and use executable opening prices.",
+        "Deduct turnover, spreads, borrow costs, and dividends owed on shorts."
+      ],
+      "risks": [
+        "The opening jump can absorb the signal",
+        "High turnover and concentrated broker coverage",
+        "Short borrow costs and squeezes"
+      ],
+      "holding": "Up to 21 trading sessions in this fixed-window implementation.",
+      "data_needed": "events",
+      "difficulty": "intermediate",
+      "evidence": "mixed",
+      "evidence_note": "Womack documented post-recommendation drift, especially after sell recommendations, while Barber and coauthors found that turnover costs made net abnormal returns unreliable in related recommendation portfolios.",
+      "sources": [
+        {
+          "title": "Do Brokerage Analysts’ Recommendations Have Investment Value?",
+          "url": "https://repec.udesa.edu.ar/pub/Finanzas/Journals/Journal%20of%20Finance/51/1/2329305.pdf#page=2"
+        },
+        {
+          "title": "Can Investors Profit from the Prophets? Security Analyst Recommendations and Stock Returns",
+          "url": "https://www.anderson.ucla.edu/documents/areas/fac/accounting/trueman_5.pdf#page=1"
+        }
+      ]
+    },
+    {
+      "id": "ipo_lockup_expiry_short",
+      "name": "IPO Lock-Up Expiry Short",
+      "aliases": [
+        "IPO Unlock Trade",
+        "Lock-Up Expiration Effect"
+      ],
+      "style": "swing",
+      "direction": "short",
+      "summary": "Short an IPO around the date a scheduled lock-up first frees a large block of existing shares. The trade targets selling pressure as those shares become eligible for sale.",
+      "entry": "Identify the first broadly applicable scheduled unlock from the prospectus and subsequent public amendments, often around 180 days after the IPO. Define T as the first exchange session in which the shares can trade. With borrow confirmed, short at the close of T−2.",
+      "exit": "Cover at the close of T+1. If the unlock is postponed after entry, cover at the first tradable price after the public update. Record any compulsory buy-in at its actual price.",
+      "steps": [
+        "Verify the unlock date, eligible share count, and any early-release provisions.",
+        "Check actual borrow availability and indicative fees before opening.",
+        "Execute only when the scheduled entry and exit prices are tradable.",
+        "Include bid–ask spreads, borrow, and forced buy-ins in the return."
+      ],
+      "risks": [
+        "Expensive or unavailable borrow",
+        "Short squeezes and forced buy-ins",
+        "Insiders may retain shares and early releases can shift the event"
+      ],
+      "holding": "Three trading sessions from entry close to exit close.",
+      "data_needed": "events",
+      "difficulty": "advanced",
+      "evidence": "weak",
+      "evidence_note": "Field and Hanka found roughly a 1.5% abnormal decline around unlocks, with similar historical patterns in Ofek and Richardson, but Field and Hanka found the effect too small to cover bid–ask execution even before borrow.",
+      "sources": [
+        {
+          "title": "The Expiration of IPO Share Lockups",
+          "url": "https://repec.udesa.edu.ar/pub/Finanzas/Journals/Journal%20of%20Finance/56/2/222571.pdf#page=2"
+        },
+        {
+          "title": "DotCom Mania: The Rise and Fall of Internet Stock Prices",
+          "url": "https://static1.squarespace.com/static/5e6033a4ea02d801f37e15bb/t/5f6246e3072e8870aa1912f4/1600276195883/ofek_richardson_mania_jf.pdf#page=14"
+        }
+      ]
+    },
+    {
+      "id": "ex_dividend_capture",
+      "name": "Ex-Dividend Capture",
+      "aliases": [
+        "Dividend Capture",
+        "Cum-to-Ex Dividend Trade"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "Buy a stock just before it trades ex-dividend, then sell once entitlement to the dividend is established. The result depends on the price change and the cash payout together.",
+      "entry": "Buy at the regular-session close immediately before the exchange-published ex-date for an ordinary cash dividend on a U.S. common stock. Exclude special distributions, stock dividends, and events with due bills.",
+      "exit": "Sell at the ex-date regular-session open. Accrue the declared cash dividend and book cash on the payment date.",
+      "steps": [
+        "Verify the announced dividend amount, ex-date, and payment date.",
+        "Buy on the last cum-dividend session and record the actual closing fill.",
+        "Sell on the ex-date using the executable opening price.",
+        "Combine the price change with the cash payout, spreads, fees, and applicable taxes."
+      ],
+      "risks": [
+        "The ex-date price drop can absorb the dividend or more",
+        "Short holding periods can affect dividend tax treatment",
+        "Overnight news and trading costs can dominate the event return"
+      ],
+      "holding": "One close-to-open interval, plus the wait for dividend payment.",
+      "data_needed": "events",
+      "difficulty": "beginner",
+      "evidence": "weak",
+      "evidence_note": "Lakonishok and Vermaelen found trading patterns consistent with dividend capture, with limited evidence for a durable net edge once ex-date price changes, execution costs, and taxes are included.",
+      "sources": [
+        {
+          "title": "Ex-Dividend Dates: When Are You Entitled to Stock and Cash Dividends",
+          "url": "https://www.investor.gov/introduction-investing/investing-basics/glossary/ex-dividend-dates-when-are-you-entitled-stock-and"
+        },
+        {
+          "title": "Tax-Induced Trading around Ex-Dividend Days",
+          "url": "https://www.sciencedirect.com/science/article/pii/0304405X86900322"
+        }
+      ]
+    }
+  ]
+}

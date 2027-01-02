@@ -1,10 +1,10 @@
 """Predictions tab: layout."""
 
-from datetime import datetime, timedelta
-
 import dash_bootstrap_components as dbc
 from dash import dcc, html
 
+from src.gui.utils.date_filter import date_range_picker
+from src.gui.utils.filter_reset import reset_button
 from src.gui.utils.icons import icon_text
 from src.gui.utils.key_figures import key_figure_row
 
@@ -25,11 +25,11 @@ def create_layout():
                     dbc.Card([
                         dbc.CardHeader([
                             html.H5(icon_text("target", "Active Predictions")),
-                            html.Div(dbc.Button(
+                            html.Div([reset_button("pred-reset-filters"), dbc.Button(
                                 icon_text("briefcase", "My securities"), id="pred-own-securities",
                                 color="secondary", size="sm", outline=True,
                                 title="Show only what you hold; click again for all",
-                            ), className="card-tools"),
+                            )], className="card-tools"),
                         ]),
                         dbc.CardBody([
                             dbc.Row([
@@ -39,16 +39,14 @@ def create_layout():
                                         id="pred-entity-filter",
                                         multi=True,
                                         placeholder="All entities...",
-                                        searchable=True
+                                        searchable=True,
+                                        # Not remembered: "My securities" puts the holdings here, and
+                                        # those stay in the database
                                     )
                                 ], width=3),
                                 dbc.Col([
                                     dbc.Label("Date Range", html_for="pred-date-filter"),
-                                    dcc.DatePickerRange(
-                                        id="pred-date-filter",
-                                        start_date=(datetime.now() - timedelta(days=7)).date(),
-                                        end_date=datetime.now().date(),
-                                    )
+                                    date_range_picker("pred-date-filter", days=7, presets=True)
                                 ], width=3),
                                 dbc.Col([
                                     dbc.Label("Horizon", html_for="pred-horizon-filter"),
@@ -60,7 +58,8 @@ def create_layout():
                                             {'label': '20 Days (Position)', 'value': '20d'}
                                         ],
                                         value='5d',
-                                        clearable=False
+                                        clearable=False,
+                                        persistence=True, persistence_type="local",
                                     )
                                 ], width=2),
                                 dbc.Col([
@@ -74,15 +73,17 @@ def create_layout():
                                             {'label': 'Low (<0.4)', 'value': 'low'}
                                         ],
                                         value='all',
-                                        clearable=False
+                                        clearable=False,
+                                        persistence=True, persistence_type="local",
                                     )
                                 ], width=2),
                                 dbc.Col([
-                                    dbc.Label("Min Confidence"),
+                                    dbc.Label("Min Confidence", id="pred-confidence-label"),
                                     dcc.Slider(
                                         id="pred-confidence-filter",
                                         min=0, max=100, step=10, value=0,
-                                        marks={i: f"{i}%" for i in range(0, 101, 50)}
+                                        marks={i: f"{i}%" for i in range(0, 101, 50)},
+                                        persistence=True, persistence_type="local",
                                     )
                                 ], width=2)
                             ])

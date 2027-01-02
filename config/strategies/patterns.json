@@ -1,0 +1,500 @@
+{
+  "category": "Chart patterns",
+  "researched": "2027-01-02",
+  "strategies": [
+    {
+      "id": "bullish_engulfing",
+      "name": "Bullish Engulfing Reversal",
+      "aliases": [
+        "Bullish engulfing candle"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "After a decline, a rising candle's open-to-close body covers the entire body of the previous falling candle. The second session reverses the prior session's move from open to close.",
+      "entry": "Use a five-session decline filter for the backtest. The close before the two-candle pattern must be below its close five sessions earlier. Candle 1 must close below its open. Candle 2 must close above its open, open strictly below Candle 1's close, and close strictly above Candle 1's open. Buy at the next open if it is above the lower low of the two candles.",
+      "exit": "Use the lower pattern low as the stop and twice the entry-to-stop distance as the profit target. Fill a gap through either level at the open and otherwise fill at the level when touched. If both levels are touched in the same daily bar, count the stop first. Otherwise exit at the close of the tenth holding session.",
+      "steps": [
+        "Screen for the prior decline before inspecting the two candle bodies.",
+        "Confirm that the second body engulfs the first at the close.",
+        "Record the lower low and calculate the target from the next opening fill.",
+        "Track stop, target, and time exits with spreads and slippage."
+      ],
+      "risks": [
+        "The decline can resume immediately.",
+        "A large second candle can put the stop far from entry.",
+        "Opening gaps can produce losses larger than the planned stop distance."
+      ],
+      "holding": "1–10 trading sessions",
+      "data_needed": "daily",
+      "difficulty": "beginner",
+      "evidence": "mixed",
+      "evidence_note": "Heinz and colleagues found short-term forecasting power for the S&P 500 index under open and low criteria, while close-based results were weak and the study did not establish net returns for this stock-trading rule.",
+      "sources": [
+        {
+          "title": "StockCharts ChartSchool — Candlestick Bullish Reversal Patterns",
+          "url": "https://chartschool.stockcharts.com/table-of-contents/chart-analysis/candlestick-charts/candlestick-bullish-reversal-patterns"
+        },
+        {
+          "title": "Heinz et al. — Bullish and Bearish Engulfing Japanese Candlestick Patterns",
+          "url": "https://www.sciencedirect.com/science/article/abs/pii/S1062976920300806"
+        }
+      ]
+    },
+    {
+      "id": "hammer_reversal",
+      "name": "Hammer Reversal",
+      "aliases": [
+        "Bullish hammer"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "A hammer forms when a stock in decline trades sharply lower during the session and finishes near the top of its daily range. The setup buys only after a later close confirms the rebound.",
+      "entry": "Require the close before the hammer to be below its close five sessions earlier. For the hammer, require a nonzero body of at most 30% of its range, a lower wick at least twice the body, and an upper wick at most 10% of the range. Require the next session to close above the hammer high. Buy at the following open if it is above the hammer low. The range percentages and confirmation window are backtest choices.",
+      "exit": "Use the hammer low as the stop and set a target twice the entry-to-stop distance above entry. Fill gaps through either level at the open and otherwise fill on touch, with the stop first if both levels trade on the same day. Exit at the close of holding session five if neither level is reached.",
+      "steps": [
+        "Measure the body and both wicks on a completed daily candle.",
+        "Wait one session for a close above the hammer high.",
+        "Record the next opening fill, the hammer-low stop, and the target."
+      ],
+      "risks": [
+        "A single rebound can fail in a persistent downtrend.",
+        "Waiting for confirmation can leave a much wider stop.",
+        "A gap below the hammer low can bypass the stop price."
+      ],
+      "holding": "1–5 trading sessions after entry",
+      "data_needed": "daily",
+      "difficulty": "beginner",
+      "evidence": "weak",
+      "evidence_note": "Jamaloodeen, Heinz, and Pollacia found that S&P 500 hammer results depended on using subsequent lows rather than closes, leaving after-cost profitability for this entry and exit unestablished.",
+      "sources": [
+        {
+          "title": "StockCharts ChartSchool — Candlestick Bullish Reversal Patterns",
+          "url": "https://chartschool.stockcharts.com/table-of-contents/chart-analysis/candlestick-charts/candlestick-bullish-reversal-patterns"
+        },
+        {
+          "title": "Jamaloodeen, Heinz, and Pollacia — A Statistical Analysis of the Predictive Power of Japanese Candlesticks",
+          "url": "https://scholars.fhsu.edu/jiibr/vol5/iss1/5/"
+        }
+      ]
+    },
+    {
+      "id": "morning_star_reversal",
+      "name": "Morning Star Reversal",
+      "aliases": [
+        "Bullish morning star"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "A large down candle is followed by a small body below it and then a strong up candle. The third session must reclaim at least half the first candle's body.",
+      "entry": "Require the close before the pattern to be below its close five sessions earlier. Use these backtest cutoffs: Candles 1 and 3 must have bodies at least 60% of their own positive daily ranges. Candle 1 must be bearish. Candle 2's body must be no more than half of Candle 1's body, and both its open and close must be below Candle 1's close. Candle 3 must be bullish and close above the midpoint of Candle 1's body. Buy at the next open if above the lowest low of the three sessions.",
+      "exit": "Plan to sell one-third of the original position at each of the first three holding-session closes. Exit all remaining shares if price trades at or below the three-candle low, using the opening price if it gaps below the stop.",
+      "steps": [
+        "Check the prior decline and measure the first candle's body.",
+        "Verify the small middle body is below the first body.",
+        "Wait for the third close to reclaim the midpoint before entering at the next open.",
+        "Schedule the three closing sales and apply the stop to remaining shares."
+      ],
+      "risks": [
+        "The required gap makes signals uncommon in some stocks.",
+        "The third session may already have captured much of the bounce.",
+        "Scaling out can add execution costs."
+      ],
+      "holding": "Up to 3 trading sessions",
+      "data_needed": "daily",
+      "difficulty": "intermediate",
+      "evidence": "mixed",
+      "evidence_note": "Lu, Chen, and Hsu found positive Dow-stock morning-star results after a modeled 0.5% transaction cost with a three-day averaged exit, while most single-day exit specifications failed.",
+      "sources": [
+        {
+          "title": "StockCharts ChartSchool — Candlestick Bullish Reversal Patterns",
+          "url": "https://chartschool.stockcharts.com/table-of-contents/chart-analysis/candlestick-charts/candlestick-bullish-reversal-patterns"
+        },
+        {
+          "title": "Lu, Chen, and Hsu — Trend Definition or Holding Strategy",
+          "url": "https://www.sciencedirect.com/science/article/abs/pii/S0378426615002678"
+        },
+        {
+          "title": "Lu, Chen, and Hsu — Working-paper results by holding strategy",
+          "url": "https://www.econ.sinica.edu.tw/~econ/pdfPaper/14-A010.pdf#page=16"
+        }
+      ]
+    },
+    {
+      "id": "three_white_soldiers",
+      "name": "Three White Soldiers",
+      "aliases": [
+        "Three white soldiers reversal"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "Three strong up sessions follow a decline. Each session after the first opens inside the preceding body and closes higher, showing buying pressure across several days.",
+      "entry": "Require the close before the first candle to be below its close five sessions earlier. Each of the three candles must close above its open, have a body at least 60% of its positive daily range, and close in the top 20% of that range. Candles 2 and 3 must open strictly within the preceding body and close above the preceding close. The percentage cutoffs are backtest choices. Buy at the next open if above the lowest low of the three candles.",
+      "exit": "Sell one-third of the original position at each of the first three holding-session closes. Exit any remaining shares on a touch of the three-candle low, using the opening price if the stock gaps below it.",
+      "steps": [
+        "Check for a decline before the first up candle.",
+        "Verify the rising closes, opens within prior bodies, and short upper wicks.",
+        "Enter on the next open and schedule the three closing sales.",
+        "Apply the stop to all shares still held."
+      ],
+      "risks": [
+        "Three strong days can leave an extended entry.",
+        "The first candle's low can be far from the fill.",
+        "Scaled exits and slippage can consume small short-horizon gains."
+      ],
+      "holding": "Up to 3 trading sessions",
+      "data_needed": "daily",
+      "difficulty": "intermediate",
+      "evidence": "mixed",
+      "evidence_note": "Lu, Chen, and Hsu found positive three-day averaged-exit returns for Three White Soldiers on Dow stocks after a modeled 0.5% transaction cost, while their single-day exits showed no reliable gain for the pattern.",
+      "sources": [
+        {
+          "title": "StockCharts ChartSchool — Candlestick Pattern Dictionary",
+          "url": "https://chartschool.stockcharts.com/table-of-contents/chart-analysis/candlestick-charts/candlestick-pattern-dictionary"
+        },
+        {
+          "title": "Lu, Chen, and Hsu — Working-paper results by holding strategy",
+          "url": "https://www.econ.sinica.edu.tw/~econ/pdfPaper/14-A010.pdf#page=16"
+        }
+      ]
+    },
+    {
+      "id": "inside_day_mother_bar_breakout",
+      "name": "Inside-Day Mother-Bar Breakout",
+      "aliases": [
+        "Inside bar breakout",
+        "Inside day breakout"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "An inside day trades entirely within the previous session's range. This version buys a confirmed break above the high of that previous session, known as the mother bar.",
+      "entry": "Require the inside day's high to be strictly lower and its low strictly higher than the mother bar's. Use a five-session confirmation window. Buy at the open after the first close above the mother-bar high, provided no earlier session in the window closed below the mother-bar low and the entry open is above that low.",
+      "exit": "Sell at the next open after the first close at or below the mother-bar low or at or above the mother-bar high plus the mother-bar range. If neither condition occurs, sell at the close of the tenth holding session.",
+      "steps": [
+        "Identify the strict high-low containment after the inside day closes.",
+        "Store the mother-bar high, low, and range.",
+        "Monitor the two boundaries for five sessions and enter only after an upside closing break.",
+        "Keep the original levels fixed for the duration of the trade."
+      ],
+      "risks": [
+        "The first upside break can reverse.",
+        "A wide mother bar can produce a distant stop and target.",
+        "Close-based exits can give up an intraday gain or allow losses beyond the threshold."
+      ],
+      "holding": "1–10 trading sessions",
+      "data_needed": "daily",
+      "difficulty": "beginner",
+      "evidence": "weak",
+      "evidence_note": "Jäckle reported a related inside-and-outside-day system on DAX futures, leaving after-cost performance of this daily individual-stock mother-bar rule unestablished.",
+      "sources": [
+        {
+          "title": "LuxAlgo — Inside and Outside Bars",
+          "url": "https://www.luxalgo.com/blog/inside-and-outside-bars-signal-insights-for-trades/"
+        },
+        {
+          "title": "Jäckle — Inside Out, TRADERS’ magazine",
+          "url": "https://urban-stocks.com/images/pdf/TRADERS/TradersEngl/DAX_Inside_Outside_Day.pdf#page=1"
+        }
+      ]
+    },
+    {
+      "id": "bullish_outside_day_reversal",
+      "name": "Bullish Outside-Day Reversal",
+      "aliases": [
+        "Bullish outside bar"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "After a decline, a session breaks both extremes of the prior day's range and finishes above its high. The pattern captures a failed move to lower prices followed by an upside close.",
+      "entry": "Require the prior close to be below its close five sessions earlier. The outside day must have a lower low and higher high than the prior day, close above the prior high, and close above its own open. Buy at the next open if it is above the outside-day low. The five-session filter is a backtest choice.",
+      "exit": "Use the outside-day low as the stop and set a target twice the entry-to-stop distance above entry. Fill gaps through either level at the open and otherwise fill on touch, with the stop first if both trade on the same day. Exit at the close of holding session five if neither level is reached.",
+      "steps": [
+        "Check that the stock declined before the outside day.",
+        "Compare both daily ranges and confirm the close is above the prior high.",
+        "Record the next opening fill and set the stop and target from the completed bar."
+      ],
+      "risks": [
+        "News-driven outside days can have unusually wide ranges.",
+        "A sharp reversal can fade before the next open.",
+        "End-of-day data cannot show which boundary traded first on a two-touch day."
+      ],
+      "holding": "1–5 trading sessions",
+      "data_needed": "daily",
+      "difficulty": "beginner",
+      "evidence": "weak",
+      "evidence_note": "Published practitioner tests include outside days in a combined DAX futures breakout system, leaving net-of-cost evidence for this bullish reversal rule on individual stocks sparse.",
+      "sources": [
+        {
+          "title": "Tradepedia and XM — Chart Construction and Reversal Bars",
+          "url": "https://www.xm.com/assets/newsletters/Webinarnotes/English/Tradepedia/XM5_Chart_Construction_EN.pdf#page=13"
+        },
+        {
+          "title": "Jäckle — Inside Out, TRADERS’ magazine",
+          "url": "https://urban-stocks.com/images/pdf/TRADERS/TradersEngl/DAX_Inside_Outside_Day.pdf#page=1"
+        }
+      ]
+    },
+    {
+      "id": "double_bottom_reversal",
+      "name": "Double Bottom Reversal",
+      "aliases": [
+        "W bottom",
+        "Double-bottom breakout"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "A stock tests roughly the same low twice, with a meaningful rebound in between. The strategy buys only after price closes above the intervening peak.",
+      "entry": "Define a trough as a low strictly below the lows of the two sessions on either side and confirm it two sessions later. Use the two latest confirmed troughs. Require the first to set a new 60-session low, the second to occur 20–90 sessions later and be within 3% of the first, and the highest high between them to be 10–20% above the first low. Within 30 sessions of confirming the second trough, buy at the open after the first close above that intervening high on at least 1.5 times the previous 20-session average volume. Cancel if a new low undercuts the lower trough before the signal or if the opening fill would be outside the stop and target.",
+      "exit": "Use the lower trough as the stop threshold and the intervening high plus its distance above the lower trough as the target threshold. Sell at the next open after a close at or beyond either threshold. Otherwise exit at the close of holding session 40. The volume multiplier, confirmation windows, and time exit are backtest choices.",
+      "steps": [
+        "Confirm two separated swing lows using only candles available at the time.",
+        "Measure the two lows and the rebound high between them.",
+        "Wait for a closing breakout with elevated volume.",
+        "Record the measured-move target and retain the original stop threshold."
+      ],
+      "risks": [
+        "An apparent second bottom can fail before or after confirmation.",
+        "The stop below both lows can be far from the breakout.",
+        "Thresholds and pivot definitions can materially change the sample."
+      ],
+      "holding": "Several sessions to 8 weeks",
+      "data_needed": "daily",
+      "difficulty": "intermediate",
+      "evidence": "weak",
+      "evidence_note": "Lo, Mamaysky, and Wang included double bottoms in a study of conditional stock-return distributions, which did not establish that this neckline breakout earns excess returns after costs.",
+      "sources": [
+        {
+          "title": "StockCharts ChartSchool — Double Bottom Reversal",
+          "url": "https://chartschool.stockcharts.com/table-of-contents/chart-analysis/chart-patterns/double-bottom-reversal"
+        },
+        {
+          "title": "Lo, Mamaysky, and Wang — Foundations of Technical Analysis",
+          "url": "https://www.nber.org/system/files/working_papers/w7613/w7613.pdf#page=2"
+        }
+      ]
+    },
+    {
+      "id": "cup_with_handle_breakout",
+      "name": "Cup With Handle Breakout",
+      "aliases": [
+        "Cup and handle",
+        "Right-rim breakout"
+      ],
+      "style": "position",
+      "direction": "long",
+      "summary": "After an advance, price rounds out a base, returns near the old high, and makes a shallow pullback. This version buys a breakout above both rims after the handle forms.",
+      "entry": "Use confirmed swing highs, each strictly above the highs of the two sessions on either side. Use the two latest confirmed swing highs as rims, 21–126 sessions apart and within 5% of each other. Require the left rim to be at least 20% above the lowest low of the preceding 60 sessions. Define cup depth as the right rim minus the lowest low between rims. Require depth of 12–33% of the right rim, the low in the middle third of the cup, and at least five closes in that middle third below the right rim minus half the depth. Starting after the right rim, require 5–20 completed handle sessions before the signal, all with highs at or below the higher rim. The handle low must be below the right rim and retrace no more than one-third of cup depth. Buy next open after the first close above the higher rim on at least 1.5 times the previous 20-session average volume, provided the open is between the stop and target.",
+      "exit": "Use the handle low as the stop threshold and the higher rim plus cup depth as the target threshold. Sell at the next open after the first close at or beyond either threshold. Otherwise sell at the close of holding session 60.",
+      "steps": [
+        "Find a prior advance and two confirmed rims near the same price.",
+        "Measure cup depth and check the middle-third rule as a numerical proxy for a rounded base.",
+        "Check that the handle is shallow and wait for a volume-confirmed close above both rims.",
+        "Record the handle low, cup-depth target, and 60-session time limit."
+      ],
+      "risks": [
+        "The numerical definition can miss valid-looking rounded bases or admit other shapes.",
+        "Late breakouts can reverse before the next open.",
+        "The measured-move target can overstate follow-through."
+      ],
+      "holding": "Several weeks to 3 months",
+      "data_needed": "daily",
+      "difficulty": "advanced",
+      "evidence": "none",
+      "evidence_note": "StockCharts documents the formation and illustrative breakouts, while the numerical shape proxies and exit here lack verified out-of-sample, after-cost stock results.",
+      "sources": [
+        {
+          "title": "StockCharts ChartSchool — Cup With Handle",
+          "url": "https://chartschool.stockcharts.com/table-of-contents/chart-analysis/chart-patterns/cup-with-handle"
+        }
+      ]
+    },
+    {
+      "id": "head_and_shoulders_top",
+      "name": "Head and Shoulders Top",
+      "aliases": [
+        "Head-and-shoulders neckline breakdown"
+      ],
+      "style": "swing",
+      "direction": "short",
+      "summary": "An advance produces three peaks, with the middle peak higher than the two shoulders. A close below the line through the two intervening lows triggers the short.",
+      "entry": "Confirm swing highs and lows using strict comparisons with the two sessions on each side. Require five consecutive confirmed pivots in high-low-high-low-high order, with at least five sessions between successive pivots and 20–100 sessions from first to last. The close before the first peak must be above its close 20 sessions earlier. The middle high must be at least 3% above both shoulders, and shoulder highs must be within 5% of each other. Project the line through the two lows forward. Within 20 sessions of confirming the right shoulder, short at the next open after the first close below that neckline, provided the open is between the stop and target. The numeric geometry and window are backtest choices.",
+      "exit": "Freeze the target at the neckline value on the breakdown bar minus the vertical distance from the head high to the neckline on the head's date. Use the right shoulder high as the stop threshold. Cover at the next open after the first close at or beyond either threshold, or at the close of holding session 40.",
+      "steps": [
+        "Confirm the five pivots and measure the shoulders and head.",
+        "Draw and extend the neckline through the two confirmed lows.",
+        "Wait for a closing breakdown and confirm borrow before entering.",
+        "Record the neckline projection, shoulder stop, and borrow cost."
+      ],
+      "risks": [
+        "A neckline break can reverse into a short squeeze.",
+        "Borrow can be expensive, unavailable, or recalled.",
+        "Gaps can cause losses far beyond the stop threshold."
+      ],
+      "holding": "Several sessions to 8 weeks",
+      "data_needed": "daily",
+      "difficulty": "advanced",
+      "evidence": "mixed",
+      "evidence_note": "Savin, Weller, and Zvingelis found predictive information in U.S. equities but little evidence of stand-alone profitability, leaving the edge after borrow and execution costs for this short rule unverified.",
+      "sources": [
+        {
+          "title": "StockCharts ChartSchool — Head and Shoulders Top",
+          "url": "https://chartschool.stockcharts.com/table-of-contents/chart-analysis/chart-patterns/head-and-shoulders-top"
+        },
+        {
+          "title": "Savin, Weller, and Zvingelis — The Predictive Power of Head-and-Shoulders Price Patterns in the U.S. Stock Market",
+          "url": "https://ideas.repec.org/a/oup/jfinec/v5yi2p243-265.html"
+        }
+      ]
+    },
+    {
+      "id": "bull_flag_breakout",
+      "name": "Bull Flag Breakout",
+      "aliases": [
+        "Bullish flag",
+        "Flagpole continuation"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "A fast advance is followed by a brief decline inside a downward-sloping channel. The strategy buys a break above the channel and projects the preceding rally from the breakout.",
+      "entry": "For each candidate consolidation of 5–15 completed sessions immediately before the signal, require the close immediately preceding consolidation to be at least 10% above its close five sessions earlier. Define pole length as the difference between those two closes. Fit a straight line to the consolidation's daily high-low midpoints and require a negative slope. Form parallel channel boundaries using the largest positive deviation of any high and the largest negative deviation of any low from that line. Require channel width and the pullback from the pole-end close to the consolidation low each to be positive and no greater than half the pole length. Signal when the close exceeds the upper boundary projected one session forward on at least 1.5 times the prior 20-session average volume. Use the shortest qualifying window and buy at the next open if between the stop and target.",
+      "exit": "Use the lowest consolidation low as the stop threshold and the projected upper boundary on the breakout date plus pole length as the target threshold. Sell at the next open after a close at or beyond either threshold. Otherwise sell at the close of holding session 20.",
+      "steps": [
+        "Measure the five-session advance that precedes the pullback.",
+        "Fit a descending parallel channel using the completed consolidation bars.",
+        "Check for a closing breakout with elevated volume.",
+        "Freeze the consolidation low and flagpole projection at entry."
+      ],
+      "risks": [
+        "The flag can develop into a larger reversal.",
+        "A sharp rally can leave the breakout extended.",
+        "Channel fitting and volume cutoffs affect which trades appear in a backtest."
+      ],
+      "holding": "Several sessions to 4 weeks",
+      "data_needed": "daily",
+      "difficulty": "advanced",
+      "evidence": "weak",
+      "evidence_note": "Leigh and colleagues found that a bull-flag template beat random timing on historical NYSE Composite data, leaving after-cost results for this individual-stock channel breakout unverified.",
+      "sources": [
+        {
+          "title": "StockCharts ChartSchool — Flag, Pennant",
+          "url": "https://chartschool.stockcharts.com/table-of-contents/chart-analysis/chart-patterns/flag-pennant"
+        },
+        {
+          "title": "Leigh et al. — Trading With a Stock Chart Heuristic",
+          "url": "https://web.ist.utl.pt/adriano.simoes/tese/referencias/Papers%20-%20Adriano/Bull%20Flag.pdf#page=2"
+        }
+      ]
+    },
+    {
+      "id": "bullish_island_reversal",
+      "name": "Bullish Island Reversal",
+      "aliases": [
+        "Island bottom"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "A full-range gap down starts a cluster of sessions that is later separated from the rest of the chart by a full-range gap up. The trade requires the two gaps to overlap in price.",
+      "entry": "Require the last pre-island close to be below its close five sessions earlier. The island begins when a day's high is below the preceding low. Use a backtest window of 2–10 island sessions and keep every island high below that pre-island low. Complete the pattern when a later session's low is above the highest island high and the gap from the last island day's high to that session's low overlaps the original downward gap by a positive amount. Buy at the next open if above the highest island high.",
+      "exit": "Use the highest island high as the gap-fill stop and set a target twice the entry-to-stop distance above entry. Fill gaps through either level at the open and otherwise fill on touch, with the stop first if both trade in one session. Exit any open position at the close of holding session 10.",
+      "steps": [
+        "Mark the first full-range gap down after a decline.",
+        "Track the high of the isolated cluster for up to ten island sessions.",
+        "Confirm the opposite gap and the overlap between the two gap intervals.",
+        "Record the gap-fill stop and use split-adjusted bars when checking for apparent gaps."
+      ],
+      "risks": [
+        "The second gap can fill quickly.",
+        "Corporate actions and bad data can produce spurious gaps.",
+        "Thin or halted names can have large differences between modeled and actual fills."
+      ],
+      "holding": "1–10 trading sessions",
+      "data_needed": "daily",
+      "difficulty": "intermediate",
+      "evidence": "weak",
+      "evidence_note": "Bulkowski’s historical catalog reported frequent throwbacks and relatively weak performance for island bottoms, leaving the next-open, gap-fill strategy unverified after costs.",
+      "sources": [
+        {
+          "title": "Kirkpatrick and Dahlquist — Technical Analysis, Short-Term Patterns",
+          "url": "https://www.acledasecurities.com.kh/as/assets/pdf_zip/My%20Learnings%20-%20Technical%20Analysis-Financial%20Markets.pdf#page=391"
+        },
+        {
+          "title": "Bulkowski — Encyclopedia of Chart Patterns, Island Reversals",
+          "url": "https://tradinglatino.net/wp-content/uploads/2019/12/Thomas-N.-Bulkowski-Encyclopedia-Of-Chart-Patterns.pdf#page=501"
+        }
+      ]
+    },
+    {
+      "id": "horizontal_support_resistance_bounce",
+      "name": "Horizontal Support-to-Resistance Bounce",
+      "aliases": [
+        "Support bounce",
+        "Trading-range bounce"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "Buy a fresh rebound from a floor that price has tested before, with the established ceiling as the exit reference. Both levels come from previous turning points.",
+      "entry": "Using the preceding 60 completed sessions, find the two latest confirmed swing lows and the two latest confirmed swing highs. A swing must be strictly beyond the corresponding extremes of the two sessions on either side. Require the lows to be at least five sessions apart and within 1% of each other, and apply the same spacing and tolerance separately to the highs. Support and resistance are the averages of their respective pairs. Require resistance at least 5% above support and the previous close above support. Signal when the current low comes within 1% of support and the close finishes above support but below resistance. Buy at the next open only if above support and below resistance. The lookback and zone widths are backtest choices.",
+      "exit": "Freeze the levels at entry. Sell at the next open after a close at or above resistance or below 99% of support. If neither condition occurs, sell at the close of holding session 15.",
+      "steps": [
+        "Identify the two most recent confirmed lows and highs within the lookback.",
+        "Verify the spacing and price tolerance for each pair and calculate the levels.",
+        "Wait for a fresh test and a close back above support.",
+        "Record the original levels and track realized next-open exits."
+      ],
+      "risks": [
+        "A trading range can turn into a sustained breakdown.",
+        "Repeated touches may reflect weakening demand.",
+        "The next open can be well past the exit threshold."
+      ],
+      "holding": "1–15 trading sessions",
+      "data_needed": "daily",
+      "difficulty": "intermediate",
+      "evidence": "weak",
+      "evidence_note": "Zapranis and Tsinaslanidis found that support predicted trend interruptions better than resistance in U.S. stocks, but the tested levels failed to generate excess returns over buy-and-hold and supplied no verified after-cost edge.",
+      "sources": [
+        {
+          "title": "Fidelity Trading Strategy Desk — What Is Support and Resistance?",
+          "url": "https://www.fidelity.com/learning-center/trading-investing/technical-analysis/support-and-"
+        },
+        {
+          "title": "Zapranis and Tsinaslanidis — Identifying and Evaluating Horizontal Support and Resistance Levels",
+          "url": "https://ideas.repec.org/a/taf/apfiec/v22y2012i19p1571-1585.html"
+        }
+      ]
+    },
+    {
+      "id": "monthly_floor_pivot_reclaim",
+      "name": "Monthly Floor Pivot Reclaim",
+      "aliases": [
+        "Classic pivot point crossover",
+        "Standard pivot reclaim"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "Calculate fixed levels from the previous month and buy when a daily close reclaims the central pivot. The first calculated resistance level provides the target.",
+      "entry": "From the previous completed calendar month's daily bars, take its highest high H, lowest low L, and final close C. Set P = (H + L + C) / 3, R1 = 2P − L, and S1 = 2P − H. Keep those values fixed for the new month. After the first session of the month, signal when the previous session closed at or below P and the latest session closes above P but below R1. Buy at the next open only if it is in the same month and strictly between P and R1.",
+      "exit": "Use R1 as the target and S1 as the stop. Fill gaps through either level at the open and otherwise fill on touch, with the stop first on a two-touch session. If neither level trades, exit at the earlier of the tenth holding-session close or the last trading-session close of the month. These exit conventions are backtest choices.",
+      "steps": [
+        "Aggregate the prior calendar month from daily prices.",
+        "Calculate and freeze the standard pivot and first support and resistance levels.",
+        "Wait for a same-month closing cross above the pivot.",
+        "Apply R1, S1, and the scheduled time exit using the original monthly levels."
+      ],
+      "risks": [
+        "Sideways prices can repeatedly cross the pivot.",
+        "A volatile prior month can place the stop far from entry.",
+        "The next open may consume much of the distance to R1."
+      ],
+      "holding": "1–10 trading sessions within the signal month",
+      "data_needed": "daily",
+      "difficulty": "beginner",
+      "evidence": "none",
+      "evidence_note": "StockCharts publishes the monthly formula and the pivot-to-first-resistance interpretation, while this daily stock entry and exit lack verified after-cost performance evidence.",
+      "sources": [
+        {
+          "title": "StockCharts ChartSchool — Pivot Points",
+          "url": "https://chartschool.stockcharts.com/table-of-contents/technical-indicators-and-overlays/technical-overlays/pivot-points"
+        }
+      ]
+    }
+  ]
+}

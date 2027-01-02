@@ -28,7 +28,7 @@ from src.models.predictions import Prediction
 from src.models.raw_news import RawNews
 from src.services.news_records import delete_news_analysis
 from src.utils.activity_logger import activity_logger
-from src.utils.http_json import read_json_object
+from src.utils.http_json import read_json_object, reject_redirect
 from src.utils.news_identity import StoryText, content_fingerprint, url_fingerprint
 from src.utils.urls import public_web_link
 
@@ -553,11 +553,9 @@ class IngestionAgent:
             deadline = monotonic() + NEWS_API_TIMEOUT
             with self.session.get(
                 url, params=params, headers={"X-Api-Key": normalized_api_key},
-                timeout=(5, 10), allow_redirects=False, stream=True,
+                timeout=(5, 10), allow_redirects=False, stream=True, hooks={"response": reject_redirect},
             ) as response:
                 response.raise_for_status()
-                if 300 <= response.status_code < 400:
-                    return 0
                 data = read_json_object(response, max_bytes=MAX_NEWS_API_BYTES, deadline=deadline)
 
             articles = []

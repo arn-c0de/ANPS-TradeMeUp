@@ -1,0 +1,500 @@
+{
+  "category": "Indicators",
+  "researched": "2027-01-02",
+  "strategies": [
+    {
+      "id": "supertrend_flip",
+      "name": "Supertrend Flip",
+      "aliases": [
+        "Supertrend (10, 3)"
+      ],
+      "style": "position",
+      "direction": "long",
+      "summary": "Supertrend places a volatility-adjusted line on one side of price. This long-only rule buys when the indicator flips bullish and returns to cash on the bearish flip.",
+      "entry": "Use 10-session Wilder ATR and a multiplier of 3. Buy at the next open when the indicator switches from its upper band to its lower band because the close is strictly above the current carried upper band.",
+      "exit": "Sell at the next open when the indicator switches from its lower band to its upper band because the close is strictly below the current carried lower band.",
+      "steps": [
+        "Compute true range as the largest of high minus low, absolute high minus prior close, and absolute low minus prior close. Seed ATR with the first 10 valid true ranges and apply Wilder smoothing thereafter.",
+        "Set the basic bands to the daily high-low midpoint plus or minus 3 ATR. Initialize the carried bands to the basic bands and the trend to bearish on the first valid ATR day.",
+        "Replace the carried upper band if the new basic upper band is lower or yesterday's close was above yesterday's upper band. Replace the carried lower band if the new basic lower band is higher or yesterday's close was below yesterday's lower band.",
+        "Update the trend state after each close and trade only on a state change, at the following open."
+      ],
+      "risks": [
+        "Sideways prices can cause repeated reversals and trading costs.",
+        "Overnight gaps can move fills materially beyond the signal price.",
+        "ATR smoothing and initialization can differ across platforms."
+      ],
+      "holding": "Several weeks is a practical estimate. The cited Nifty 50 test averaged 36 sessions.",
+      "data_needed": "daily",
+      "difficulty": "intermediate",
+      "evidence": "weak",
+      "evidence_note": "A vendor backtest on the Nifty 50 reported lower returns and a smaller maximum drawdown than buy-and-hold after charges and slippage, with results limited to one index.",
+      "sources": [
+        {
+          "title": "TradingView Supertrend calculation",
+          "url": "https://www.tradingview.com/support/solutions/43000634738-supertrend/"
+        },
+        {
+          "title": "Jivani Markets Supertrend (10, 3) backtest on the Nifty 50",
+          "url": "https://www.jivanimarkets.com/backtest/results/supertrend-on-nifty-50"
+        }
+      ]
+    },
+    {
+      "id": "parabolic_sar_flip",
+      "name": "Parabolic SAR Reversal",
+      "aliases": [
+        "Wilder's Parabolic SAR",
+        "PSAR"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "Wilder's Parabolic SAR brings a reversal level closer to price as a trend makes new extremes. This long-only daily implementation trades confirmed changes in the side of price on which the SAR is plotted.",
+      "entry": "Use Wilder PSAR with a starting acceleration factor of 0.02, an increment of 0.02, and a cap of 0.20. Buy at the next open after a downtrend flips up when today's high reaches or exceeds today's precomputed SAR.",
+      "exit": "Sell at the next open after an uptrend flips down when today's low reaches or falls below today's precomputed SAR.",
+      "steps": [
+        "Seed the direction from the first two closes, treating ties as down. For an uptrend seed SAR to the lower of their lows and the extreme point to the higher of their highs. Reverse those choices for a downtrend.",
+        "Project today's SAR as prior SAR plus acceleration times the difference between the prior extreme point and prior SAR. Cap an uptrend projection at the lower of the prior two lows and floor a downtrend projection at the higher of the prior two highs.",
+        "On reversal, reset SAR to the old extreme point, reset acceleration to 0.02, and take today's high as the new uptrend extreme or today's low as the new downtrend extreme.",
+        "On a continuation bar with a new trend extreme, update the extreme point and increase acceleration by 0.02 up to 0.20. Execute confirmed flips at the next open."
+      ],
+      "risks": [
+        "Choppy ranges generate frequent reversals.",
+        "An overnight gap can produce a far worse fill than the SAR level.",
+        "Different initialization and touch conventions can change signals."
+      ],
+      "holding": "Several sessions to several weeks, depending on how quickly the SAR catches up with price.",
+      "data_needed": "daily",
+      "difficulty": "intermediate",
+      "evidence": "weak",
+      "evidence_note": "Barbara's S&P 500 and Nasdaq study included costs and out-of-sample tests, and buy-and-hold beat the tested PSAR strategies on return while experiencing higher volatility.",
+      "sources": [
+        {
+          "title": "StockCharts ChartSchool Parabolic SAR",
+          "url": "https://chartschool.stockcharts.com/table-of-contents/technical-indicators-and-overlays/technical-overlays/parabolic-sar"
+        },
+        {
+          "title": "Fidelity Parabolic Stop and Reverse",
+          "url": "https://www.fidelity.com/learning-center/trading-investing/technical-analysis/technical-indicator-guide/psar"
+        },
+        {
+          "title": "Barbara, The Efficacy of Modified Momentum Based Technical Indicators on US Equities",
+          "url": "https://openurl.ebsco.com/contentitem/gcd%3A162979756"
+        }
+      ]
+    },
+    {
+      "id": "ichimoku_cloud_confirmed_cross",
+      "name": "Ichimoku Cloud–Confirmed Crossover",
+      "aliases": [
+        "Ichimoku Kinko Hyo",
+        "Tenkan–Kijun Cross"
+      ],
+      "style": "position",
+      "direction": "long",
+      "summary": "The cloud supplies the trend filter and the crossover of two high-low midpoints supplies the entry. The strategy buys only when both the price and the cloud structure confirm an upward trend.",
+      "entry": "With settings 9, 26, 52 and a 26-session forward displacement, buy at the next open when Tenkan crosses strictly above Kijun, the close is above both displayed cloud boundaries, and displayed Span A is above displayed Span B.",
+      "exit": "For this test, sell at the next open on the first close with Tenkan strictly below Kijun or the close strictly below the lower displayed cloud boundary.",
+      "steps": [
+        "Compute Tenkan and Kijun as the midpoints of the trailing 9- and 26-session high-low ranges.",
+        "Compute raw Span A as the mean of Tenkan and Kijun and raw Span B as the midpoint of the trailing 52-session high-low range.",
+        "For today's cloud comparisons, retrieve both raw spans from 26 sessions earlier.",
+        "Require yesterday's Tenkan to be at or below Kijun for a new bullish crossover. Once long, monitor the stated exit conditions daily."
+      ],
+      "risks": [
+        "Misaligning the projected cloud can change signals or introduce look-ahead bias.",
+        "The trend filter delays entry and can miss sharp early advances.",
+        "A reversal can cause a large giveback before the exit triggers."
+      ],
+      "holding": "Several weeks to a few months, depending on trend persistence.",
+      "data_needed": "daily",
+      "difficulty": "intermediate",
+      "evidence": "mixed",
+      "evidence_note": "Deng and coauthors found that several default-parameter Ichimoku rules worked in an early subperiod but failed to deliver consistent value in the later one, and their study does not establish this specific scan-and-exit combination after costs.",
+      "sources": [
+        {
+          "title": "StockCharts, Scanning Ichimoku Clouds",
+          "url": "https://help.stockcharts.com/scanning-and-alerts/scan-writing-resource-center/scanning-case-studies/scanning-ichimoku-clouds"
+        },
+        {
+          "title": "Deng et al., The Profitability of Ichimoku Kinkohyo Based Trading Rules",
+          "url": "https://ideas.repec.org/a/wly/ijfiec/v26y2021i4p5321-5336.html"
+        }
+      ]
+    },
+    {
+      "id": "slow_stochastic_extreme_cross",
+      "name": "Slow Stochastic Extreme Crossover",
+      "aliases": [
+        "Stochastic (14, 3, 3)",
+        "Stochastic %K/%D Crossover"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "This rule uses a smoothed measure of where the close sits within its recent range. It buys an upward crossover after an oversold reading and exits on a downward crossover after an overbought reading.",
+      "entry": "Buy at the next open when slow %K crosses strictly above slow %D and both lines were below 20 on the prior bar.",
+      "exit": "Sell at the next open when slow %K crosses strictly below slow %D and both lines were above 80 on the prior bar.",
+      "steps": [
+        "Calculate raw %K as 100 times the close's distance above the trailing 14-session low divided by the trailing 14-session high-low range.",
+        "Set slow %K to a 3-session simple average of raw %K and slow %D to a 3-session simple average of slow %K. Skip signals when any required value is undefined.",
+        "Check the prior-bar thresholds, then confirm that the ordering of the two lines changed at today's close. Equal lines on the prior bar qualify for a crossover.",
+        "Execute at the next open and hold one position per symbol."
+      ],
+      "risks": [
+        "Oversold readings can persist through a prolonged decline.",
+        "The exit can take a long time if the rebound never reaches the upper zone.",
+        "Smoothing adds lag and fast reversals may be missed."
+      ],
+      "holding": "Several sessions to several weeks, with longer holds possible if the exit setup never forms.",
+      "data_needed": "daily",
+      "difficulty": "beginner",
+      "evidence": "weak",
+      "evidence_note": "Coe and Laosethakul included Stochastic variants in a large Asian-stock study, but their reported outperformance pooled several indicators under a sell-only-at-a-profit filter and leaves this unfiltered crossover's net edge unestablished.",
+      "sources": [
+        {
+          "title": "John Murphy's Charting Made Easy",
+          "url": "https://chartschool.stockcharts.com/table-of-contents/overview/john-murphys-charting-made-easy-ebook"
+        },
+        {
+          "title": "StockCharts ChartSchool Stochastic Oscillator",
+          "url": "https://chartschool.stockcharts.com/table-of-contents/technical-indicators-and-overlays/technical-indicators/stochastic-oscillator-fast-slow-and-full"
+        },
+        {
+          "title": "Coe and Laosethakul, Applying Technical Trading Rules to Beat Long-Term Investing",
+          "url": "https://ideas.repec.org/a/kap/apfinm/v28y2021i4d10.1007_s10690-021-09337-5.html"
+        }
+      ]
+    },
+    {
+      "id": "cci_correction",
+      "name": "CCI Correction",
+      "aliases": [
+        "100/20-Day Commodity Channel Index Correction"
+      ],
+      "style": "swing",
+      "direction": "both",
+      "summary": "A slow Commodity Channel Index sets the trade direction. A faster CCI identifies a move against that trend and signals when momentum turns back.",
+      "entry": "Use the published all-daily 100/20-session version. After CCI(100) crosses above +100, arm a long on a later CCI(20) reading below −100 and buy at the next open after it crosses above zero. After CCI(100) crosses below −100, arm a short on a later CCI(20) reading above +100 and short at the next open after it crosses below zero. The slow bias persists until the opposite extreme crossing.",
+      "exit": "Use this mechanical exit for the test. For a long, sell at the next open if CCI(20) falls below −100 again or the slow bias turns bearish. For a short, cover at the next open if CCI(20) rises above +100 again or the slow bias turns bullish.",
+      "steps": [
+        "Compute typical price as (high + low + close) divided by 3. For each window, subtract its typical-price average from the current typical price and divide by 0.015 times the window's mean absolute deviation from that average.",
+        "Start with a neutral slow bias until the first valid extreme crossing. Clear any pending setup whenever the bias changes.",
+        "Record the first qualifying fast-CCI pullback under the active bias, then wait for a later zero-line crossing in the direction of that bias.",
+        "Fill at the next open, consume the setup, and require a fresh pullback before another entry. Skip signals when a required mean deviation is zero."
+      ],
+      "risks": [
+        "The slow bias can remain in force after the underlying trend deteriorates.",
+        "A zero-line recovery can arrive after much of the move has passed.",
+        "Short positions introduce borrow costs and squeeze risk."
+      ],
+      "holding": "Several sessions to several weeks, with duration dependent on the exit condition.",
+      "data_needed": "daily",
+      "difficulty": "intermediate",
+      "evidence": "weak",
+      "evidence_note": "ChartSchool illustrates the 100/20 implementation on SPY and leaves exits to the reader, so its examples provide no after-cost test of the exit specified here.",
+      "sources": [
+        {
+          "title": "StockCharts ChartSchool CCI Correction",
+          "url": "https://chartschool.stockcharts.com/table-of-contents/trading-strategies-and-models/trading-strategies/cci-correction"
+        },
+        {
+          "title": "StockCharts ChartSchool Commodity Channel Index",
+          "url": "https://chartschool.stockcharts.com/table-of-contents/technical-indicators-and-overlays/technical-indicators/commodity-channel-index-cci"
+        }
+      ]
+    },
+    {
+      "id": "money_flow_index_failure_swing",
+      "name": "Money Flow Index Failure Swing",
+      "aliases": [
+        "MFI Failure Swing",
+        "MFI (14) Reversal"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "This rule looks for a rebound in a volume-weighted oscillator that survives a second dip. A break above the rebound peak confirms entry, and the mirrored pattern supplies the exit.",
+      "entry": "Use MFI(14). After a reading below 20, wait for a reading above 20, then the first strictly lower reading after the rebound peak. The pullback must stay strictly above 20. Buy at the next open after MFI strictly exceeds that recorded peak.",
+      "exit": "Reset the pattern state on entry. After MFI rises above 80, wait for a reading below 80, then the first strictly higher reading after the reaction trough. The bounce must stay strictly below 80. Sell at the next open after MFI strictly breaks that trough.",
+      "steps": [
+        "Multiply typical price, (high + low + close) divided by 3, by volume. Assign the result to positive or negative flow according to the change in typical price. Ignore unchanged typical prices.",
+        "Compute MFI as 100 times the 14-session positive flow sum divided by the sum of positive and absolute negative flows. Skip signals when total flow is zero.",
+        "While flat, track the running rebound peak until the first down day above 20, then freeze it. Discard the setup if MFI falls to 20 or lower before confirmation.",
+        "While long, mirror the process around 80, freezing the reaction trough on the first up day below 80 and discarding the exit setup if MFI returns to 80 or higher before confirmation."
+      ],
+      "risks": [
+        "A single very large volume print can distort the oscillator.",
+        "The opposing failure swing may take a long time to appear.",
+        "Strong trends can invalidate a setup repeatedly."
+      ],
+      "holding": "Several sessions to several weeks, sometimes longer under the opposing-pattern exit.",
+      "data_needed": "daily",
+      "difficulty": "advanced",
+      "evidence": "weak",
+      "evidence_note": "ChartSchool documents both failure swings with chart examples, including a bearish signal without a sizable decline, and provides no after-cost stock backtest of the paired rule.",
+      "sources": [
+        {
+          "title": "StockCharts ChartSchool Money Flow Index",
+          "url": "https://chartschool.stockcharts.com/table-of-contents/technical-indicators-and-overlays/technical-indicators/money-flow-index-mfi"
+        }
+      ]
+    },
+    {
+      "id": "obv_sma_crossover",
+      "name": "On-Balance Volume Moving-Average Crossover",
+      "aliases": [
+        "OBVMA",
+        "OBV(50) Crossover"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "On-balance volume adds volume on up-close days and subtracts it on down-close days. The rule buys when the running total moves above its own moving average.",
+      "entry": "Use the published 50-session OBV simple moving-average variant. Buy at the next open if yesterday's OBV was strictly below its average and today's OBV is strictly above its average.",
+      "exit": "Sell at the next open if yesterday's OBV was strictly above its average and today's OBV is strictly below its average.",
+      "steps": [
+        "Initialize OBV at zero.",
+        "Each session add volume if the close rose, subtract it if the close fell, and leave OBV unchanged for an equal close.",
+        "Compute the 50-session simple moving average of OBV, including today's observation, and apply the paper's strict crossing inequalities.",
+        "Hold one long position at a time and charge the spread, slippage and commissions on modeled next-open fills."
+      ],
+      "risks": [
+        "High turnover can erase gross gains.",
+        "Corporate actions and inconsistent volume histories can create false jumps.",
+        "Aggregate index-volume results may transfer poorly to individual stocks."
+      ],
+      "holding": "Several sessions to several weeks. Repeated crosses can shorten holds considerably.",
+      "data_needed": "daily",
+      "difficulty": "beginner",
+      "evidence": "mixed",
+      "evidence_note": "Tsang and Chong's nine-index study found that the 50-day variant beat buy-and-hold in several Greater China markets at a 0.25% transaction-cost assumption but lagged it in every tested U.S. and European index.",
+      "sources": [
+        {
+          "title": "Tsang and Chong, Profitability of the On-Balance Volume Indicator",
+          "url": "https://www.accessecon.com/Pubs/EB/2009/Volume29/EB-09-V29-I3-P87.pdf"
+        },
+        {
+          "title": "StockCharts ChartSchool On Balance Volume",
+          "url": "https://chartschool.stockcharts.com/table-of-contents/technical-indicators-and-overlays/technical-indicators/on-balance-volume-obv"
+        }
+      ]
+    },
+    {
+      "id": "chaikin_money_flow_zero_cross",
+      "name": "Chaikin Money Flow Zero Cross",
+      "aliases": [
+        "CMF Zero-Line Cross",
+        "CMF(20)"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "Chaikin Money Flow gives more weight to high-volume sessions and uses the close's location within each day's range to estimate buying or selling pressure. The strategy holds a long position while that measure favors buying.",
+      "entry": "Buy at the next open when 20-session CMF rises strictly above zero from a prior reading at or below zero.",
+      "exit": "Sell at the next open when 20-session CMF falls strictly below zero from a prior reading at or above zero.",
+      "steps": [
+        "For each session compute the close-location multiplier as (2 × close − high − low) divided by (high − low). Use zero for a zero-range bar.",
+        "Multiply the multiplier by volume and divide the rolling 20-session sum of these products by rolling total volume. Skip signals when total volume is zero.",
+        "Compare consecutive CMF readings to identify new sign changes and trade at the next open.",
+        "Hold at most one position per symbol and record turnover and net returns."
+      ],
+      "risks": [
+        "Repeated moves around zero can produce frequent trades.",
+        "A stock can gap down and still register positive flow by closing near the top of its daily range.",
+        "Unusual or erroneous volume can dominate the window."
+      ],
+      "holding": "Several sessions to several weeks, depending on how long CMF stays positive.",
+      "data_needed": "daily",
+      "difficulty": "beginner",
+      "evidence": "weak",
+      "evidence_note": "A practitioner test of the 20-day zero cross with an added stop and time cap underperformed matched random entries in U.S. stocks after its stated costs.",
+      "sources": [
+        {
+          "title": "TradingView Chaikin Money Flow",
+          "url": "https://www.tradingview.com/support/solutions/43000501974-chaikin-money-flow-cmf/"
+        },
+        {
+          "title": "Market Forensics, Chaikin Money Flow Zero Cross Backtest",
+          "url": "https://forensics.us/backtesting/tested/chaikin-money-flow"
+        }
+      ]
+    },
+    {
+      "id": "aroon_trend_state",
+      "name": "Aroon Trend State",
+      "aliases": [
+        "Aroon Up/Down (25)",
+        "Aroon 50-Line Trend Filter"
+      ],
+      "style": "position",
+      "direction": "long",
+      "summary": "Aroon measures how recently a stock set its highest high and lowest low. This implementation buys when the high is recent and the low is old, then exits when that relationship stops holding.",
+      "entry": "Buy at the next open when Aroon-Up(25) is above 50 and Aroon-Down(25) is below 50, provided the joint condition was false on the prior session.",
+      "exit": "Sell at the next open when Aroon-Up is at or below 50 or Aroon-Down is at or above 50.",
+      "steps": [
+        "Search today's bar and the prior 25 bars for the highest high and lowest low. If an extreme is tied, choose its most recent occurrence.",
+        "Calculate each Aroon line as 100 × (25 − sessions since the relevant extreme) ÷ 25.",
+        "Flag the bullish state only when both 50-line tests hold at the close.",
+        "Buy on a transition into that state and sell on a transition out of it, using the next open for both."
+      ],
+      "risks": [
+        "The lines can jump when old extremes roll out of the window.",
+        "The indicator measures recency and ignores the size of the price move.",
+        "Sideways markets can create brief bullish states and repeated costs."
+      ],
+      "holding": "Several sessions to several weeks, with longer holds in sustained trends.",
+      "data_needed": "daily",
+      "difficulty": "beginner",
+      "evidence": "weak",
+      "evidence_note": "ChartSchool illustrates the 25-period trend-state interpretation on individual stocks and supplies no after-cost performance test of these entry and exit transitions.",
+      "sources": [
+        {
+          "title": "StockCharts ChartSchool Aroon",
+          "url": "https://chartschool.stockcharts.com/table-of-contents/technical-indicators-and-overlays/technical-indicators/aroon"
+        }
+      ]
+    },
+    {
+      "id": "kama_price_crossover",
+      "name": "Kaufman Adaptive Moving Average Crossover",
+      "aliases": [
+        "KAMA Price Cross",
+        "KAMA (10, 2, 30)"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "Kaufman's average responds faster when prices move steadily in one direction and slower when they churn. The strategy holds a long position after price crosses above that adaptive line.",
+      "entry": "Compute close-based KAMA(10, 2, 30). Buy at the next open when the close moves strictly above KAMA after closing at or below it the previous session.",
+      "exit": "Sell at the next open when the close moves strictly below KAMA after closing at or above it the previous session.",
+      "steps": [
+        "Calculate the efficiency ratio as the absolute 10-session close change divided by the sum of the 10 absolute one-session changes. Use zero when that sum is zero.",
+        "Compute the smoothing coefficient as [efficiency ratio × (2/3 − 2/31) + 2/31] squared.",
+        "Seed KAMA with the first 10-session simple average. Thereafter add the smoothing coefficient times the distance from the prior KAMA to today's close to the prior KAMA.",
+        "Compare consecutive close-to-KAMA relationships and execute fresh crosses at the next open."
+      ],
+      "risks": [
+        "The adaptive average still lags fast reversals.",
+        "Small price changes around the line can produce frequent crossings and high turnover.",
+        "Initialization affects the first signals in short samples."
+      ],
+      "holding": "Several sessions to several weeks, with longer holds when the trend persists.",
+      "data_needed": "daily",
+      "difficulty": "intermediate",
+      "evidence": "weak",
+      "evidence_note": "ChartSchool documents price crosses and warns of frequent whipsaws, while its examples provide no after-cost out-of-sample test of the default settings.",
+      "sources": [
+        {
+          "title": "StockCharts ChartSchool Kaufman's Adaptive Moving Average",
+          "url": "https://chartschool.stockcharts.com/table-of-contents/technical-indicators-and-overlays/technical-overlays/kaufmans-adaptive-moving-average-kama"
+        }
+      ]
+    },
+    {
+      "id": "elder_triple_screen",
+      "name": "Elder Triple Screen",
+      "aliases": [
+        "Triple Screen Trading System",
+        "Weekly MACD and Daily Stochastic Triple Screen"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "Elder's three screens identify the weekly trend, look for a daily pullback, and enter when price clears the previous day's high. This version uses his daily Stochastic option and specifies a fixed protective stop for testing.",
+      "entry": "Use completed-week MACD histogram (12, 26, 9) and daily slow Stochastic %K (14, 3, 3). While the latest completed weekly histogram exceeds the previous week's, arm the setup when daily %K is below 30. Starting the next session, buy if price reaches one tick above the prior day's high. If unfilled, lower the order to one tick above the latest high whenever that lowers the trigger. Cancel it when the weekly histogram stops rising.",
+      "exit": "Set a fixed stop one tick below the daily low immediately preceding the entry fill. Activate it on the session after entry to avoid ambiguous same-day sequencing with daily bars. Exit at the first touch of the stop or at the next open after a completed weekly histogram stops rising, whichever comes first.",
+      "steps": [
+        "Aggregate daily bars into exchange trading weeks and use each week's final close only after that week ends.",
+        "Compute weekly MACD histogram as EMA(12) minus EMA(26) of weekly closes, less the 9-week EMA of that difference. Check its week-to-week slope.",
+        "Compute daily slow %K as the 3-session simple average of the close's percentage position in the trailing 14-session high-low range. Use %K below 30 as the pullback screen.",
+        "Use a one-cent tick in a U.S. stock backtest. On a buy-stop gap, use the opening price if it is above the trigger. Otherwise use the trigger when the high reaches it.",
+        "For an active sell stop, fill at the opening price if it is below the stop. Otherwise use the stop when the low reaches it. Require a fresh daily setup after exit."
+      ],
+      "risks": [
+        "A weekly filter can lag a sharp reversal.",
+        "Entry-day downside is unprotected in this daily-bar convention.",
+        "Stop fills can suffer large gap losses and additional slippage."
+      ],
+      "holding": "Several sessions to a few weeks, subject to the stop and weekly trend filter.",
+      "data_needed": "daily",
+      "difficulty": "advanced",
+      "evidence": "none",
+      "evidence_note": "Elder describes the screens and illustrates them with trades, while the specific Stochastic smoothing, stop activation timing and weekly exit used here lack a verified after-cost equity test.",
+      "sources": [
+        {
+          "title": "Alexander Elder, Triple Screen Trading System",
+          "url": "https://tradingwriters.com/wp-content/uploads/2026/05/Elder-Triple-Screen-Method.pdf#page=4"
+        }
+      ]
+    },
+    {
+      "id": "connors_double_seven",
+      "name": "Connors–Alvarez Double Seven",
+      "aliases": [
+        "Double 7s Strategy",
+        "Double Seven"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "Double Seven buys a fresh seven-session closing low while the instrument is above its long-term average. It sells the rebound when the instrument reaches a seven-session closing high.",
+      "entry": "Use Alvarez's published next-open retest rules. Buy at the next open when the close is strictly above its 200-session simple moving average and equals the lowest close in the seven-session window ending today. Ties qualify.",
+      "exit": "Sell at the next open when the close equals the highest close in the seven-session window ending today. Ties qualify. Apply the exit regardless of the 200-session average.",
+      "steps": [
+        "Begin with a broad equity ETF such as SPY or QQQ to match the published benchmark tests.",
+        "Compute the inclusive 200-session simple average and inclusive seven-session minimum and maximum of closing prices.",
+        "When flat, check the trend and seven-session low tests at the close and buy at the next open when both hold.",
+        "When long, ignore further entry signals and wait for the seven-session closing high before selling at the next open."
+      ],
+      "risks": [
+        "The published rule has no protective stop or maximum holding period.",
+        "A dip can turn into a prolonged decline before the required rebound.",
+        "Results on broad ETFs can differ materially from results on individual stocks."
+      ],
+      "holding": "Often several sessions to a few weeks, with no fixed upper limit.",
+      "data_needed": "daily",
+      "difficulty": "beginner",
+      "evidence": "mixed",
+      "evidence_note": "Coauthor Cesar Alvarez's next-open retest beat buy-and-hold on SPY and QQQ in 2000–2007, then lagged both benchmarks in the 2008–2015 post-publication sample.",
+      "sources": [
+        {
+          "title": "Cesar Alvarez, Double 7's Strategy",
+          "url": "https://alvarezquanttrading.com/blog/double-7s-strategy/"
+        }
+      ]
+    },
+    {
+      "id": "rsi_divergence_ten_day",
+      "name": "RSI Divergence With a Ten-Session Exit",
+      "aliases": [
+        "RSI(14) New-Low Divergence",
+        "Bullish RSI Nonconfirmation"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "This published divergence setup looks for a new price low that RSI fails to confirm. A fixed holding period makes the rule testable without having to label chart pivots.",
+      "entry": "Compute Wilder RSI(14) from closes. For a fixed closing-price implementation of the published setup, buy at the next open when today's close is strictly below the prior nine closes and today's RSI is at or above the minimum RSI of those prior nine sessions.",
+      "exit": "Hold ten full trading sessions and sell at the following open. Count the entry session as session one and ignore additional signals while the position is open.",
+      "steps": [
+        "Calculate 14-session Wilder average gains and losses from consecutive closes and convert them to RSI.",
+        "Find the minimum close and minimum RSI over the prior nine sessions, excluding today's bar.",
+        "Flag the divergence only when price makes a fresh closing low and RSI ties or holds above its prior minimum.",
+        "Fill at the next open and compare ten-session returns with an unconditional or matched-entry benchmark using the same execution and cost assumptions."
+      ],
+      "risks": [
+        "A divergence can persist through a falling market.",
+        "Ten-session equity drift can account for part of the observed return.",
+        "Using intraday lows instead of closes can materially change the signal set."
+      ],
+      "holding": "Ten trading sessions.",
+      "data_needed": "daily",
+      "difficulty": "intermediate",
+      "evidence": "weak",
+      "evidence_note": "Marwood's S&P 500 stock test reported a higher gross ten-day average return for bullish RSI divergence than for its unconditional benchmark, but found no significant edge and noted that trading costs would reduce the result.",
+      "sources": [
+        {
+          "title": "Joe Marwood, Three Simple Ways to Trade Divergence",
+          "url": "https://stocksoftresearch.com/testing-divergence-trading-strategies-on-stocks/"
+        },
+        {
+          "title": "ThinkMarkets Trading Academy, Divergence Trading Strategies",
+          "url": "https://www.thinkmarkets.com/ca/trading-academy/technical-analysis/divergence-trading-strategies-from-basics-to-execution/"
+        }
+      ]
+    }
+  ]
+}

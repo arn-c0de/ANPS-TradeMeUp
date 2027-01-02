@@ -110,8 +110,11 @@ def fill_gaps(counts: list[tuple], step: timedelta) -> list[tuple]:
     return filled
 
 
-def news_volume_figure(counts: list[tuple], hourly: bool) -> go.Figure:
-    """Articles per day, or per hour for short periods, with the weekly average."""
+def news_volume_figure(counts: list[tuple], hourly: bool, today: date | None = None) -> go.Figure:
+    """Articles per day, or per hour for short periods, with the weekly average.
+
+    The average ends before ``today``: half a day would pull it down every morning.
+    """
     filled = fill_gaps(counts, timedelta(hours=1) if hourly else timedelta(days=1))
     moments, values = [moment for moment, _ in filled], [count for _, count in filled]
     fig = go.Figure(go.Bar(
@@ -119,7 +122,8 @@ def news_volume_figure(counts: list[tuple], hourly: bool) -> go.Figure:
         hovertemplate="%{y:,} articles<extra></extra>",
     ))
     if not hourly and len(values) >= 14:
-        average = [sum(values[end - 6:end + 1]) / 7 if end >= 6 else None for end in range(len(values))]
+        average = [sum(values[end - 6:end + 1]) / 7 if end >= 6 and moments[end] != today else None
+                   for end in range(len(values))]
         fig.add_trace(go.Scatter(x=moments, y=average, name="7-day average", mode="lines",
                                  line={"color": "#e5b04a", "width": 2},
                                  hovertemplate="%{y:,.0f} on average over 7 days<extra></extra>"))

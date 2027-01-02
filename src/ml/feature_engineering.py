@@ -11,7 +11,12 @@ from src.models.analysis import ImpactScore, SurpriseScore
 from src.models.entities import NewsEntityMapping
 from src.models.processed_news import ProcessedNews
 from src.services.entity_queries import predictable_entity_ids
-from src.services.horizon_outcomes import completed_bars, forward_return, normalize_daily_bars
+from src.services.horizon_outcomes import (
+    completed_bars,
+    forward_return,
+    naive_utc,
+    normalize_daily_bars,
+)
 from src.services.market_data import market_data
 from src.services.market_regime import latest_regime
 from src.utils.prediction_math import FLAT_BAND_SIGMAS, FLAT_RETURN_TOLERANCE_PCT
@@ -380,6 +385,9 @@ class FeatureEngineer:
             ))
         except Exception as e:
             logger.debug(f"No price history for {ticker}: {e}")
+        if frame is None:
+            # Otherwise only the identical figures of unlike stocks would show it
+            logger.warning("No price history for %s: its volatility is assumed", ticker)
 
         price_history[ticker] = frame
         return frame
@@ -401,7 +409,8 @@ class FeatureEngineer:
         than guessed at.
         """
         bars = self._get_price_history(ticker, price_history)
-        if bars is None:
+        # Without an earlier bar, the history starts late and the entry would be too
+        if bars is None or naive_utc(as_of_date) < bars.index[0]:
             return None
         result = forward_return(bars, as_of_date, horizon_days)
         return result.fraction if result else None

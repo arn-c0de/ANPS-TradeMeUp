@@ -42,6 +42,7 @@ This repository follows a simple separation of concerns:
 - `scripts/runtime/`: human-facing startup scripts and runtime entrypoints
 - `scripts/setup/`: local environment setup helpers
 - `scripts/db/`: database utilities and bootstrap helpers
+- `scripts/desktop/`: desktop icon that starts, restarts and stops the stack
 - `scripts/docker/`: container entrypoint and Compose helpers
 - `scripts/lib/`: shared shell helpers
 - `scripts/dev/`: developer tools, e.g. the `where.py` code lookup (see `AGENTS.md`)

@@ -57,6 +57,9 @@ def test_right_predictions_are_judged_against_chance():
     assert chance_of(100, 100) == 0.5 and chance_of(90, 0) == pytest.approx(1 / 3)
     assert share_figure(45, 100, chance_of(100, 40))[1] == "text-success"  # chance: 40%
     assert share_figure(45, 100, chance_of(100, 100))[1] == "text-danger"
+    # 53% right, while 55% of the prices rose: always calling a rise was better
+    assert share_figure(53, 100, chance_of(100, 100, 0.55))[1] == "text-danger"
+    assert share_figure(53, 100, chance_of(100, 100, 0.40))[1] == "text-success"
 
 
 def test_hong_kong_closes_at_noon_before_the_holidays():

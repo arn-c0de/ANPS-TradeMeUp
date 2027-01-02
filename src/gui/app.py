@@ -16,6 +16,7 @@ from src.gui.callbacks import register_charts_callbacks, register_common_callbac
 from src.gui.components import create_navbar
 from src.gui.helpers.prediction_details import create_prediction_modal
 from src.gui.tabs import (
+    calendar,
     charts,
     control,
     dashboard,
@@ -26,6 +27,7 @@ from src.gui.tabs import (
     predictions,
     simulations,
     statistics,
+    strategies,
     system,
     testing,
 )
@@ -68,7 +70,6 @@ app = dash.Dash(
 )
 
 app.title = f"ANPS-TradeMeUp v{VERSION} - AI Trading Intelligence"
-protect_dashboard(app.server)
 send_version(app.server, APP_VERSION)
 cache_versioned_assets(app.server)
 
@@ -141,7 +142,9 @@ def serve_layout() -> html.Div:
                 _nav_tab(dashboard, "Dashboard", "dashboard", "layout-dashboard", group="overview"),
                 _nav_tab(news, "News Feed", "news", "newspaper"),
                 _nav_tab(portfolio, "Portfolio", "portfolio", "briefcase"),
+                _nav_tab(calendar, "Calendar", "calendar", "calendar-days"),
                 _nav_tab(predictions, "Predictions", "predictions", "target", group="analysis"),
+                _nav_tab(strategies, "Strategies", "strategies", "lightbulb"),
                 _nav_tab(simulations, "Simulations", "simulations", "flask-conical"),
                 _nav_tab(statistics, "Statistics", "statistics", "chart-column"),
                 _nav_tab(charts, "Live Charts", "charts", "chart-candlestick"),
@@ -167,13 +170,16 @@ news.register_callbacks(app)
 control.register_callbacks(app)
 predictions.register_callbacks(app)
 simulations.register_callbacks(app)
+strategies.register_callbacks(app)
 portfolio.register_callbacks(app)
+calendar.register_callbacks(app)
 statistics.register_callbacks(app)
 graph.register_callbacks(app)
 testing.register_callbacks(app)
 system.register_callbacks(app)
 settings_tab.register_callbacks(app)
 databases.register_callbacks(app)
+protect_dashboard(app.server, inline_script_hashes=app.csp_hashes())
 
 if __name__ == "__main__":
     host = dashboard_bind_host()

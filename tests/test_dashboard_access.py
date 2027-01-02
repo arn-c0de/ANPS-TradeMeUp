@@ -1,3 +1,7 @@
+import re
+from base64 import b64encode
+from hashlib import sha256
+
 import pytest
 from flask import Flask
 
@@ -105,3 +109,67 @@ def test_page_and_responses_carry_the_same_version():
     assert f'name="app-version" content="{APP_VERSION}"' in response.text
     assert response.headers["X-App-Version"] == APP_VERSION
     assert 'integrity="sha384-' in response.text
+
+
+def test_dashboard_csp_allows_registered_scripts_and_disallows_inline_handlers():
+    from src.gui.app import app
+
+    client = app.server.test_client()
+    response = client.get("/")
+    directives = dict(item.strip().split(" ", 1) for item in response.headers["Content-Security-Policy"].split(";"))
+    sources = directives["script-src-elem"].split()
+    scripts = re.findall(r'<script(?: id="_dash-renderer" type="application/javascript")?>(.*?)</script>',
+                         response.text, re.DOTALL)
+    assert any("new DashRenderer" in script for script in scripts)
+    assert any("dash_clientside" in script for script in scripts)
+    hashes = [f"'sha256-{b64encode(sha256(script.encode()).digest()).decode()}'" for script in scripts]
+    export = client.get("/assets/export_a4.js")
+    export_url = re.search(r"script\.src = '(https://[^']+)';", export.text)
+    assert export_url is not None and "script.integrity" in export.text
+    assert set(sources) == {"'self'", export_url[1], *hashes}
+    assert directives["script-src-attr"] == "'none'"
+
+
+def test_portfolio_export_failure_keeps_private_values_out_of_logs(monkeypatch, caplog):
+    from unittest.mock import Mock
+
+    import dash
+    from dash import html
+
+    from src.gui.tabs.portfolio import trade_callbacks
+
+    private_value = "synthetic-broker-value"
+    monkeypatch.setattr(trade_callbacks, "get_scoped_session", Mock(side_effect=RuntimeError(private_value)))
+    app = dash.Dash(__name__)
+    app.layout = html.Div()
+    protect_dashboard(app.server)
+    trade_callbacks.register_transfer_callbacks(app)
+
+    response = app.server.test_client().post(
+        "/_dash-update-component",
+        headers={"Origin": "http://localhost"},
+        json={
+            "output": "portfolio-download.data",
+            "outputs": {"id": "portfolio-download", "property": "data"},
+            "inputs": [{"id": "portfolio-export", "property": "n_clicks", "value": 1}],
+            "state": [],
+            "changedPropIds": ["portfolio-export.n_clicks"],
+        },
+    )
+
+    assert response.status_code == 500
+    assert private_value not in response.text
+    assert private_value not in caplog.text
+    assert "Private dashboard callback failed (RuntimeError)" in caplog.text
+
+
+def test_private_callback_preserves_fallback_without_logging_exception_details(caplog):
+    from src.gui.utils.callbacks import safe_callback
+
+    @safe_callback(default_return="fallback", log_traceback=False)
+    def load_private_data():
+        raise ValueError("synthetic-private-value")
+
+    assert load_private_data() == "fallback"
+    assert "Error in callback load_private_data (ValueError)" in caplog.text
+    assert "synthetic-private-value" not in caplog.text

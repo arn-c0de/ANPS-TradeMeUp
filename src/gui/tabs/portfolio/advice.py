@@ -29,8 +29,10 @@ from src.services.portfolio_advice import (
     load_evidence,
     load_headlines,
     make_plan,
+    may_be_luck,
     sector_values,
     signals_fail,
+    yardstick,
 )
 from src.services.portfolio_ledger import plain_number
 from src.services.portfolio_valuation import (
@@ -104,8 +106,8 @@ def _advice_reasons(item, plan: Plan) -> list[str]:
                 "is worth its fees." if not holding.is_fund and share > limits.position else
                 "There are no recent predictions for it, and it is within your limits.", limit]
     if signal.score <= REDUCE_SCORE:
-        return ["The news signal is negative, but the predictions were recently no better than a coin toss. That is "
-                "no reason to sell.", limit]
+        return ["The news signal is negative, but the predictions were recently no better than "
+                f"{plan.yardstick}. That is no reason to sell.", limit]
     if signal.score < BUY_SCORE:
         return ["The news signal is neither positive nor negative enough to act.", limit]
     return ["The news signal is positive, but there is no purchase: " + plan.obstacle(Candidate(
@@ -148,16 +150,19 @@ def _advice_row(item, headlines: dict, evidence: dict, plan: Plan, base: str) ->
     ])
 
 
-def _hit_rate_note(count: int, rate: float | None) -> dbc.Alert:
+def _hit_rate_note(count: int, rate: float | None, always_up: float | None = None) -> dbc.Alert:
     period = f"in the last {HIT_RATE_DAYS} days"
     if count < MIN_SCORED:
         return dbc.Alert(
             f"Only {count} predictions of a rise or fall ended {period}. That is too few to tell whether these signals "
             "work, so treat the amounts as a starting point for your own research.", color="warning")
     text = f"{rate:.0%} of {count:,} predictions of a rise or fall that ended {period} had the right direction."
-    if signals_fail(count, rate):
-        return dbc.Alert(f"{text} That is no better than a coin toss, so no amounts for purchases are shown, "
+    if signals_fail(count, rate, always_up):
+        return dbc.Alert(f"{text} That is no better than {yardstick(always_up)}, so no amounts for purchases are shown, "
                          "and bad news are no reason to sell.", color="danger")
+    if may_be_luck(count, rate, always_up):
+        return dbc.Alert(f"{text} That is better than {yardstick(always_up)}, but by so little that it can be luck. "
+                         "Treat the amounts as a starting point for your own research.", color="warning")
     return dbc.Alert(f"{text} The suggestions are rules of thumb, not investment advice.", color="info")
 
 
@@ -284,7 +289,7 @@ def _advice(base: str, budget: float | None, limits: Limits, rules: OrderRules, 
     if 0 < cash < budget:
         money += f" That is more than the {format_money(cash, base)} you have in cash."
     return html.Div([
-        _hit_rate_note(hit_count, hit_rate),
+        _hit_rate_note(hit_count, hit_rate, plan.always_up),
         _activity_note(*activity),
         html.P(f"{money} This section always covers all brokers, whatever the filter above says.",
                className="small text-muted"),

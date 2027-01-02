@@ -350,3 +350,55 @@ def test_pence_stored_as_pounds_are_pointed_out(monkeypatch, quoted_in, price, f
     trades = [_trade("buy", "10", price, today - timedelta(days=30), "GBP")]
     portfolio = valuation.Portfolio("GBP", [], replay(trades), trades, {}, valuation.CurrencyConverter("GBP"))
     assert valuation.pence_as_pounds(portfolio) == (trades if found else [])
+
+
+def test_a_running_trade_keeps_its_entry_when_simulated_again():
+    """Bought at 100 yesterday. Today's 80 would move the stop loss below a loss already made."""
+    opened = datetime.now(UTC) - timedelta(days=1)
+
+    def simulate(price, when, existing=None):
+        engine = _engine({})
+        engine._find_simulation = lambda *_: None
+        engine._get_latest_regime = lambda *_: None
+        engine._resolve_actual_return = lambda *_: (None, None)
+        engine._get_market_snapshot = lambda _: {
+            "price": price, "currency": "USD", "volume": 5_000_000, "timestamp": when, "change_percent": 1.0}
+        prediction = SimpleNamespace(
+            prediction_id="p", entity_id="X", horizon="1d", confidence=0.8, calibrated_confidence=None,
+            direction_probabilities={"up": 0.8, "down": 0.2}, expected_return={"mean": 0.03}, created_at=opened)
+        return engine.simulate_prediction(
+            SimpleNamespace(add=lambda _: None), prediction, SimpleNamespace(entity_id="X"), existing)
+
+    trade = simulate(100.0, opened)
+    trade.created_at = opened
+    stop = trade.stop_loss_price
+    again = simulate(80.0, datetime.now(UTC), trade)
+    assert again.stop_loss_price == pytest.approx(stop) and again.created_at == opened
+    snapshot = again.simulation_metadata["market_snapshot"]
+    assert snapshot["price"] == 100.0 and datetime.fromisoformat(snapshot["timestamp"]) == opened
+
+    trade.simulation_metadata = {"note": "skipped - invalid/too-small market price"}
+    assert simulate(80.0, datetime.now(UTC), trade).simulation_metadata["market_snapshot"]["price"] == 80.0
+
+
+# ----- What the signals have to beat -----
+
+@pytest.mark.parametrize("rate, always_up, fails", [
+    (0.53, 0.55, True),   # right more often than a coin, and still worse than buying everything
+    (0.53, 0.40, False),  # prices fell, and the calls saw some of it
+    (0.48, 0.40, True), (0.53, None, False),
+])
+def test_signals_have_to_beat_buying_everything(rate, always_up, fails):
+    from src.services.portfolio_advice import signals_fail
+    assert signals_fail(500, rate, always_up) is fails
+    assert signals_fail(50, rate, always_up) is False
+
+
+@pytest.mark.parametrize("count, rate, always_up, color, text", [
+    (500, 0.53, 0.55, "danger", "buying all of them (55%)"), (500, 0.48, 0.45, "danger", "a coin toss"),
+    (500, 0.53, 0.51, "warning", "can be luck"), (5000, 0.56, 0.51, "info", "rules of thumb"),
+])
+def test_the_note_says_what_the_hit_rate_is_worth(count, rate, always_up, color, text):
+    from src.gui.tabs.portfolio.advice import _hit_rate_note
+    note = _hit_rate_note(count, rate, always_up)
+    assert note.color == color and text in note.children

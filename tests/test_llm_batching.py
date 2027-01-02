@@ -481,6 +481,31 @@ def test_sdk_errors_count_as_an_outage():
         assert is_provider_failure(sdk.APIConnectionError(request=request))
 
 
+def test_anthropic_does_not_forward_a_redirected_request(monkeypatch):
+    import anthropic
+    import httpx
+
+    requests = []
+
+    def redirect(request):
+        requests.append(request)
+        return httpx.Response(307, headers={"Location": "https://redirect.test/messages"})
+
+    client_type = anthropic.DefaultHttpxClient
+    monkeypatch.setattr(anthropic, "DefaultHttpxClient",
+                        lambda **kwargs: client_type(transport=httpx.MockTransport(redirect), **kwargs))
+    monkeypatch.setattr(settings, "anthropic_api_key", "synthetic-credential")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://provider.test")
+
+    service = LLMService(provider="anthropic")
+    with service.anthropic_client as client, pytest.raises(anthropic.APIStatusError) as caught:
+        client.messages.create(model=service.model, max_tokens=8, messages=[{"role": "user", "content": "fixture"}])
+
+    assert caught.value.status_code == 307
+    assert [request.url.host for request in requests] == ["provider.test"]
+    assert requests[0].headers["x-api-key"] == "synthetic-credential"
+
+
 def test_the_first_call_finishes_before_the_others_start():
     finished = []
 

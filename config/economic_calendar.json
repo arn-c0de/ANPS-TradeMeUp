@@ -1,0 +1,57 @@
+{
+  "from": "2027-01-01",
+  "until": "2027-12-31",
+  "checked": "2027-01-02",
+  "series": [
+    {
+      "kind": "central_bank",
+      "title": "Fed rate decision",
+      "detail": "Federal Open Market Committee, second day of the meeting",
+      "region": "us",
+      "time": "14:00",
+      "timezone": "America/New_York",
+      "source": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
+      "dates": ["2027-01-27", "2027-03-17", "2027-04-28", "2027-06-09", "2027-07-28", "2027-09-15", "2027-11-17"]
+    },
+    {
+      "kind": "central_bank",
+      "title": "Fed strategy meeting",
+      "detail": "Second day; no rate decision planned",
+      "region": "us",
+      "time": null,
+      "timezone": "America/New_York",
+      "source": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
+      "dates": ["2027-10-27"]
+    },
+    {
+      "kind": "central_bank",
+      "title": "ECB rate decision",
+      "detail": "Governing Council, followed by a press conference",
+      "region": "europe",
+      "time": "14:15",
+      "timezone": "Europe/Berlin",
+      "source": "https://www.ecb.europa.eu/press/calendars/mgcgc/html/index.en.html",
+      "dates": ["2027-02-04", "2027-03-18", "2027-04-29", "2027-06-10", "2027-07-22", "2027-09-09", "2027-10-28", "2027-12-16"]
+    },
+    {
+      "kind": "economy",
+      "title": "US inflation (CPI)",
+      "detail": "Consumer prices of the previous month",
+      "region": "us",
+      "time": "08:30",
+      "timezone": "America/New_York",
+      "source": "https://www.bls.gov/schedule/news_release/cpi.htm",
+      "dates": ["2027-01-13", "2027-02-11", "2027-03-10", "2027-04-13", "2027-05-12", "2027-06-10", "2027-07-14", "2027-08-11", "2027-09-14", "2027-10-14", "2027-11-10", "2027-12-10"]
+    },
+    {
+      "kind": "economy",
+      "title": "US jobs report",
+      "detail": "Employment situation of the previous month",
+      "region": "us",
+      "time": "08:30",
+      "timezone": "America/New_York",
+      "source": "https://www.bls.gov/schedule/news_release/empsit.htm",
+      "dates": ["2027-01-08", "2027-02-05", "2027-03-05", "2027-04-02", "2027-05-07", "2027-06-04", "2027-07-02", "2027-08-06", "2027-09-03", "2027-10-08", "2027-11-05", "2027-12-03"]
+    }
+  ]
+}

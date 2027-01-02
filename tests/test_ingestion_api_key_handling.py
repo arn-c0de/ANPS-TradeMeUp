@@ -1,5 +1,7 @@
 from unittest.mock import MagicMock, Mock
 
+import requests
+
 from src.agents import ingestion_agent
 from src.agents.ingestion_agent import IngestionAgent
 
@@ -45,3 +47,25 @@ def test_oversized_news_api_response_is_closed_before_saving(monkeypatch):
     agent._save_articles.assert_not_called()
     request_result.__exit__.assert_called_once()
     assert next(response.iter_content.return_value) == b' '
+
+
+def test_news_api_closes_redirect_without_reading_or_forwarding(monkeypatch):
+    response = requests.Response()
+    response.status_code = 307
+    response.headers["Location"] = "https://redirect.test/news"
+    response.raw = Mock()
+    send = Mock(return_value=response)
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+    agent = IngestionAgent(db=Mock())
+    agent._save_articles = Mock()
+
+    assert agent.fetch_news_api("synthetic-key") == 0
+
+    send.assert_called_once()
+    sent = send.call_args.args[0]
+    assert sent.url.startswith("https://newsapi.org/v2/everything?")
+    assert sent.headers["X-Api-Key"] == "synthetic-key"
+    response.raw.read.assert_not_called()
+    response.raw.stream.assert_not_called()
+    response.raw.close.assert_called_once()
+    agent._save_articles.assert_not_called()

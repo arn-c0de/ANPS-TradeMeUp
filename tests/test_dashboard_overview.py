@@ -201,7 +201,7 @@ def test_recent_news_names_the_companies():
 
 
 def test_horizons_end_after_sessions_without_weekends_and_holidays():
-    from src.gui.tabs.dashboard_calendar import last_session
+    from src.services.event_calendar import last_session
 
     friday = date(2026, 3, 6)
     assert last_session(friday, "1d") == date(2026, 3, 9)
@@ -243,6 +243,7 @@ def test_ending_predictions_follow_the_close_in_new_york():
     from src.gui.tabs import dashboard_calendar
     from src.models.database import engine
     from src.models.predictions import Prediction
+    from src.services.event_calendar import last_session
 
     def total():
         return dict(map(tuple, dashboard_calendar._ending_predictions(engine)))
@@ -266,7 +267,7 @@ def test_ending_predictions_follow_the_close_in_new_york():
     added = [day for day in after if after[day] != before.get(day, 0)]
     local = made.astimezone(dashboard_calendar.ZoneInfo("America/New_York"))
     entry = local.date() + timedelta(days=local.hour >= 16)
-    assert added == [dashboard_calendar.last_session(entry, "5d").isoformat()]
+    assert added == [last_session(entry, "5d").isoformat()]
 
 
 def test_a_failed_query_is_not_shown_as_an_empty_database():

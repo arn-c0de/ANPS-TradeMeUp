@@ -28,9 +28,11 @@ _BANDS = ("below 50%", "50 to 60%", "60 to 70%", "70% or more")
 def load_track_record(engine, horizon: str, entities: list[str]) -> dict:
     """Results of the predictions that ended in the last days, whenever they were made."""
     market = PredictionOutcome.horizon_return
-    followed = market * followed_position()
+    position = followed_position()
+    followed = market * position
     figures = (func.count(PredictionOutcome.horizon_correct), func.sum(cast(PredictionOutcome.horizon_correct, Integer)),
-               func.avg(followed), func.count(followed))
+               func.avg(followed), func.count(followed),
+               func.avg(cast(market > 0, Integer)).filter(position.is_not(None)))
     where = [Prediction.horizon == horizon, Prediction.model_version != ENSEMBLE_MODEL_VERSION,
              PredictionOutcome.horizon_correct.is_not(None),
              PredictionOutcome.horizon_resolved_at >= utc_now() - timedelta(days=DAYS)]
@@ -43,8 +45,9 @@ def load_track_record(engine, horizon: str, entities: list[str]) -> dict:
         return select(*columns, *figures).select_from(Prediction).join(
             PredictionOutcome, PredictionOutcome.prediction_id == Prediction.prediction_id).where(*where)
 
-    def plain(judged, right, average, calls):
-        return [judged, int(right or 0), None if average is None else float(average), calls]
+    def plain(judged, right, average, calls, rising):
+        return [judged, int(right or 0), None if average is None else float(average), calls,
+                None if rising is None else float(rising)]
 
     with Session(engine) as db:
         *total, market_average = db.execute(results().add_columns(func.avg(market))).one()
@@ -65,8 +68,9 @@ def load_track_record(engine, horizon: str, entities: list[str]) -> dict:
     }
 
 
-def _row(label, judged: int, right: int, average: float | None, calls: int) -> html.Tr:
-    share, share_tone, note = share_figure(right, judged, chance_of(judged, calls))
+def _row(label, judged: int, right: int, average: float | None, calls: int,
+         rising: float | None = None) -> html.Tr:
+    share, share_tone, note = share_figure(right, judged, chance_of(judged, calls, rising))
     result, result_tone = return_figure(average, calls)
     return html.Tr([
         html.Td(label, className="cell-name"),
@@ -95,12 +99,14 @@ def track_record(data: dict) -> html.Div:
         return [_row(company_label(entity_id, name), *row) for entity_id, name, *row in rows] or [html.Tr(html.Td(
             f"None with {MIN_PER_COMPANY} ended predictions", colSpan=4, className="text-muted small"))]
 
+    rising = data["total"][4] if len(data["total"]) > 4 else None  # missing in an older cached answer
     return html.Div([
         dbc.Row([
             _table("By confidence", [
                 *(_row(label, *row) for label, *row in data["bands"]),
                 _row("All predictions", *data["total"]),
-                html.Tr([html.Td("Always buying instead", className="cell-name"), html.Td(),
+                html.Tr([html.Td("Always buying instead", className="cell-name"),
+                         html.Td("" if rising is None else f"{rising:.0%}", className="cell-number"),
                          html.Td(return_figure(data["market"], judged)[0], className="cell-number"), html.Td()],
                         title="Average return of the same securities over the same days"),
             ], "A useful confidence is right more often the higher it is"),

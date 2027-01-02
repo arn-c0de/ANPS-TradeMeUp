@@ -1,71 +1,31 @@
 """Dashboard card with what comes next: predictions that end, holidays of the exchanges."""
 from collections import Counter
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from dash import Output, html
-from sqlalchemy import Date, cast, func, select
-from sqlalchemy.orm import Session
 
 from src.gui.tabs.dashboard_overview import kv_row, note
 from src.gui.utils.callbacks import safe_callback
 from src.gui.utils.ticks import calm_tick, live_callback
 from src.gui.utils.time_format import local_time
 from src.models.database import engine, utc_now
-from src.models.predictions import Prediction, PredictionOutcome
-from src.services.entity_queries import priced_entity_ids
-from src.services.horizon_outcomes import HORIZON_SESSIONS, SESSION_CLOSE
+from src.services.event_calendar import ending_predictions
 from src.services.market_hours import EXCHANGES, upcoming_events
-from src.utils.cache import cached_query
 
-_TTL = 60
 _DAYS_SHOWN = 5
 _EVENTS_SHOWN = 4
-
-# Older predictions without a result belong to securities without prices
-_MAX_AGE = timedelta(days=60)
 
 # Most predicted securities trade there; elsewhere a holiday can shift the end by a day
 _NEW_YORK = next(exchange for exchange in EXCHANGES if exchange.code == "NYC")
 
 
-def _is_session(day: date) -> bool:
-    return day.weekday() < 5 and day not in _NEW_YORK.holidays(day.year)
-
-
-def last_session(entry: date, horizon: str) -> date:
-    """Day whose close ends the horizon, as in ``horizon_outcomes.forward_return``.
-
-    ``entry`` is the first day whose close comes after the prediction. If it is no
-    session, the next one is the entry.
-    """
-    day, left = entry, HORIZON_SESSIONS[horizon]
-    while not _is_session(day):
-        day += timedelta(days=1)
-    while left:
-        day += timedelta(days=1)
-        left -= _is_session(day)
-    return day
-
-
-@cached_query(key_prefix="dashboard:ending", ttl=_TTL)
 def _ending_predictions(db_engine) -> list[list]:
     """[ISO day, number] of the predictions without a final result, by the day they end."""
-    # Shifted so that whatever came after the close belongs to the next day
-    entry = cast(func.timezone(_NEW_YORK.timezone, Prediction.created_at)
-                 + (timedelta(days=1) - SESSION_CLOSE), Date).label("entry")
-    statement = (
-        select(entry, Prediction.horizon, func.count())
-        .outerjoin(PredictionOutcome, PredictionOutcome.prediction_id == Prediction.prediction_id)
-        .where(Prediction.created_at >= utc_now() - _MAX_AGE, Prediction.horizon.in_(list(HORIZON_SESSIONS)),
-               PredictionOutcome.horizon_resolved_at.is_(None), Prediction.entity_id.in_(priced_entity_ids()))
-        .group_by(entry, Prediction.horizon)
-    )
     days = Counter()
-    with Session(db_engine) as db:
-        for day, horizon, count in db.execute(statement):
-            days[last_session(day, horizon)] += count
-    return [[day.isoformat(), days[day]] for day in sorted(days)]
+    for day, _, _, count in ending_predictions(db_engine):
+        days[day] += count
+    return [[day, days[day]] for day in sorted(days)]
 
 
 def _day(day: date, today: date) -> str:

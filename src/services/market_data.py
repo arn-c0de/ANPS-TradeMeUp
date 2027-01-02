@@ -191,22 +191,41 @@ class MarketDataProvider:
 
         Returns None for symbols without reports, such as funds.
         """
+        reports = self._load_earnings(symbol)
+        if reports is None:
+            return None
+        reports = reports.dropna()
+        return reports[~reports.index.duplicated()]
+
+    def known_earnings(self, symbol: str) -> tuple[pd.DataFrame | None, bool]:
+        """Reports as in ``get_earnings``, with the announced ones, and whether they were ever loaded.
+
+        Never waits: what is missing or old is downloaded in the background. ``reported``
+        is empty until a company has published its figures.
+        """
+        expires, reports = self._earnings_cache.get(symbol, (0.0, None))
+        if time.time() >= expires:
+            self._renew(("earnings", symbol), self._load_earnings, symbol)
+        return reports, symbol in self._earnings_cache
+
+    def _load_earnings(self, symbol: str) -> pd.DataFrame | None:
+        """Past and announced reports, from the cache or from Yahoo."""
         with self._fetch_lock(("earnings", symbol)):
             expires, reports = self._earnings_cache.get(symbol, (0.0, None))
             if time.time() < expires:
                 return reports
             self._rate_limit(symbol)
-            ttl, reports = EARNINGS_CACHE_TTL, None
+            ttl = EARNINGS_CACHE_TTL
             try:
                 frame = yf.Ticker(yahoo_symbol(symbol)).get_earnings_dates(limit=EARNINGS_REPORTS)
+                reports = None
                 if frame is not None and not frame.empty:
                     frame = frame.rename(columns={"EPS Estimate": "estimate", "Reported EPS": "reported"})
-                    frame = frame[["estimate", "reported"]].dropna().sort_index()
-                    frame.index = frame.index.tz_convert("UTC")
-                    reports = frame[~frame.index.duplicated()]
+                    reports = frame[["estimate", "reported"]].sort_index()
+                    reports.index = reports.index.tz_convert("UTC")
             except Exception as exc:
                 logger.warning("Earnings of %s not available (%s)", symbol, type(exc).__name__)
-                ttl = FAILED_FETCH_TTL
+                ttl = FAILED_FETCH_TTL  # until then the previous reports stay
             self._earnings_cache[symbol] = (time.time() + ttl, reports)
             return reports
 

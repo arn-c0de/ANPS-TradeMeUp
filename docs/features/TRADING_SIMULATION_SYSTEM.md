@@ -27,7 +27,7 @@ The `trading_simulations` table is managed by Alembic migrations. Do not use old
 ```bash
 python scripts/run_mvp_pipeline.py
 python scripts/run_continuous_pipeline.py
-python scripts/resimulate_all.py
+python scripts/resimulate_all.py   # --open: only those whose horizon still runs
 ```
 
 ## View in the GUI

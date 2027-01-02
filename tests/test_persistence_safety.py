@@ -1,5 +1,6 @@
 import base64
 import json
+import os
 
 import numpy as np
 import pytest
@@ -116,12 +117,37 @@ def test_export_respects_import_size_limit(tmp_path, monkeypatch):
         transfer._export_db(["records"])
 
     assert history._load_history() == []
+    history.HISTORY_FILE.write_text(
+        json.dumps([{"notes": "token=synthetic-history-value", "stats": {"records": 1}}]), encoding="utf-8"
+    )
     monkeypatch.setattr(transfer, "MAX_IMPORT_BYTES", 1000)
     content, stats = transfer._export_db(["records"])
     backup, error = transfer._parse_import_file(base64.b64encode(content.encode()).decode())
     assert error is None
     assert stats == {"records": 1}
     assert backup["data"]["records"] == [{"id": 1, "name": "ü" * 100}]
+    assert backup["import_history"] == [{"notes": "token=[REDACTED]", "stats": {"records": 1}}]
+    assert "synthetic-history-value" not in history.HISTORY_FILE.read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX links")
+@pytest.mark.parametrize("method", ["symlink_to", "hardlink_to"])
+def test_linked_files_are_not_read_as_export_history(tmp_path, monkeypatch, method):
+    target, log = tmp_path / "fixture.json", tmp_path / "history.json"
+    content = '[{"notes": "unrelated fixture content"}]'
+    target.write_text(content, encoding="utf-8")
+    getattr(log, method)(target)
+    monkeypatch.setattr(history, "HISTORY_FILE", log)
+
+    assert history._load_history() == []
+    assert history._record_event("import", {}, notes="password=synthetic-note")
+    assert json.loads(log.read_text(encoding="utf-8"))[0]["notes"] == "password=[REDACTED]"
+    assert target.read_text(encoding="utf-8") == content
+
+
+def test_import_metadata_is_redacted_before_truncation(monkeypatch):
+    monkeypatch.setattr(settings, "openai_api_key", "synthetic-configured-value")
+    assert transfer._sanitise_str("Result: synthetic-configured-value", 12) == "Result: [RED"
 
 
 def test_import_interprets_explicit_false_and_rejects_invalid_values():

@@ -1,5 +1,9 @@
 import pytest
+from sqlalchemy import text
+from sqlalchemy.engine import Connection
 
+from src.models.database import engine
+from src.utils import pipeline_lock
 from src.utils.pipeline_lock import (
     PipelineLock,
     PipelineLockLostError,
@@ -69,3 +73,20 @@ def test_continuous_worker_skips_busy_database_and_releases_work_before_sleep(mo
 
     with try_pipeline_lock(PipelineLock.CONTINUOUS) as singleton:
         assert singleton is not None
+
+
+def test_the_lock_is_free_before_its_connection_is_closed(monkeypatch):
+    """PostgreSQL notices a closed connection late; the next job found the lock still taken."""
+    free = []
+
+    def invalidate(connection):
+        with engine.connect() as other:
+            free.append(other.scalar(text("SELECT pg_try_advisory_xact_lock(:space, :key)"),
+                                     {"space": pipeline_lock._NAMESPACE, "key": int(PipelineLock.WORK)}))
+        close(connection)
+
+    close = Connection.invalidate
+    monkeypatch.setattr(Connection, "invalidate", invalidate)
+    with try_pipeline_lock(PipelineLock.WORK) as work:
+        assert work is not None
+    assert free == [True]

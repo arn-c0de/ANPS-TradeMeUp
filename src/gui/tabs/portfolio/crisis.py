@@ -73,7 +73,7 @@ def _sales_view(result: CrisisPlan, base: str, plan: Plan, evidence: dict) -> li
                                "you need would be missing.", color="danger", className="mt-2 mb-0"))
     if plan.failing:
         parts.append(html.P(f"Only {plan.hit_rate:.0%} of {plan.hit_count:,} predictions of a rise or fall that ended in the last "
-                            f"{HIT_RATE_DAYS} days had the right direction. That is no better than a coin toss, so "
+                            f"{HIT_RATE_DAYS} days had the right direction. That is no better than {plan.yardstick}, so "
                             "bad news about single companies are left out here.", className="small text-muted mt-2 mb-0"))
     return parts
 

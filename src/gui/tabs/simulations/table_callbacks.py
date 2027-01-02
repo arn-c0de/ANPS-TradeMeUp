@@ -4,6 +4,8 @@ from dash import ALL, Input, Output, State, html
 from dash.exceptions import PreventUpdate
 
 from src.gui.utils.callbacks import safe_callback
+from src.gui.utils.date_filter import follow_today, keep_preset
+from src.gui.utils.filter_reset import register_filter_reset
 from src.gui.utils.key_figures import NO_FIGURES, clicked_filter
 from src.gui.utils.price_format import currency_prefix
 from src.gui.utils.ticks import active_tab_state, live_callback, require_active_tab, tab_tick
@@ -15,6 +17,11 @@ from .table import get_simulation_table
 
 
 def register_table_callbacks(app) -> None:
+    follow_today(app, "sim-date-filter", "simulations")
+    keep_preset(app, "sim-date-filter")
+    register_filter_reset(app, "sim-reset-filters", "sim-date-filter", 7, {
+        "sim-entity-filter": None, "sim-horizon-filter": "all", "sim-decision-filter": "all"})
+
     @live_callback(
         app,
         Output("sim-entity-filter", "options"),

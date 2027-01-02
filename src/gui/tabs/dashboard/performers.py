@@ -11,24 +11,18 @@ from sqlalchemy.orm import Session, joinedload
 from src.gui.utils.company_logos import company_label
 from src.gui.utils.decision_style import decision_color, risk_color
 from src.gui.utils.icons import icon_text
+from src.gui.utils.price_format import followed_change
 from src.gui.utils.time_format import format_time_ago, format_time_left
 from src.models.predictions import Prediction, PredictionOutcome
 from src.models.trading_simulation import TradingSimulation
+from src.services.event_calendar import horizon_end, running_since
+from src.services.horizon_outcomes import HORIZON_SESSIONS
 from src.utils.cache import cached_query
 
 logger = logging.getLogger(__name__)
 
 
 _TOP_PERFORMERS_TTL = 30
-
-
-# How long a prediction is valid. Horizons count trading sessions, and five of
-# them take a calendar week.
-_HORIZON_VALIDITY = {
-    '1d': timedelta(days=1),
-    '5d': timedelta(days=7),
-    '20d': timedelta(days=28),
-}
 
 
 _TOP_PERFORMER_TIMEFRAMES = {
@@ -61,13 +55,13 @@ def _top_performer_rows(engine, timeframe: str, limit: int) -> list[dict]:
                 func.abs(PredictionOutcome.actual_return) > 0.001,
             ).exists(),
         )
-        # Valid until prediction date + horizon; unknown horizons never expire
+        # Unknown horizons never expire
         still_valid = or_(
-            TradingSimulation.horizon.not_in(_HORIZON_VALIDITY),
+            TradingSimulation.horizon.not_in(HORIZON_SESSIONS),
             *(
                 and_(TradingSimulation.horizon == horizon,
-                     Prediction.created_at >= now - validity)
-                for horizon, validity in _HORIZON_VALIDITY.items()
+                     Prediction.created_at > running_since(horizon, now))
+                for horizon in HORIZON_SESSIONS
             ),
         )
         # Larger expected gain first, lower risk second (no risk score ranks
@@ -154,16 +148,16 @@ def get_top_performers(engine, timeframe='24h', limit=10):
             if sim["evaluated_at"]:
                 time_ago_str = format_time_ago(now - datetime.fromisoformat(sim["evaluated_at"]))
 
-            if sim["predicted_at"] and horizon in _HORIZON_VALIDITY:
-                validity_end = datetime.fromisoformat(sim["predicted_at"]) + _HORIZON_VALIDITY[horizon]
+            if sim["predicted_at"] and horizon in HORIZON_SESSIONS:
+                validity_end = horizon_end(datetime.fromisoformat(sim["predicted_at"]), horizon)
                 # An elapsed horizon produced a nonsensical positive
                 # "N m left" before, because .seconds is never negative.
                 time_left_str = format_time_left(validity_end - now)
             else:
                 time_left_str = "N/A"
 
-            return_color = "text-success" if expected and expected > 0 else "text-danger"
-            actual_color = "text-success" if actual_performance and actual_performance > 0 else "text-danger" if actual_performance and actual_performance < 0 else "text-muted"
+            expected_text, return_color = followed_change(expected, sim["decision"], missing="N/A")
+            actual_text, actual_color = followed_change(actual_performance, sim["decision"])
 
             items.append(html.Div([
                 html.Span(i, className="text-muted"),
@@ -177,7 +171,7 @@ def get_top_performers(engine, timeframe='24h', limit=10):
                     dbc.Badge(sim["decision"].upper(), color=decision_color(sim["decision"]), className="ms-2")
                 ], className="rank-name"),
                 html.Strong(
-                    f"{expected:+.2f}%" if expected is not None else "N/A",
+                    expected_text,
                     className=return_color,
                     title="Expected return"
                 ),
@@ -185,7 +179,7 @@ def get_top_performers(engine, timeframe='24h', limit=10):
                     html.Span([
                         "Actual ",
                         html.Span(
-                            f"{actual_performance:+.2f}%" if actual_performance is not None else "—",
+                            actual_text,
                             className=actual_color
                         ),
                         f" ({time_ago_str})" if time_ago_str else "",

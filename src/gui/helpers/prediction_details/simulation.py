@@ -12,12 +12,13 @@ from src.gui.utils.icons import icon_text
 from src.gui.utils.price_format import (
     currency_of_quote,
     currency_prefix,
+    followed_change,
     format_price,
-    percent_change,
+    usd_rate,
 )
 from src.gui.utils.time_format import local_time
 from src.models.trading_simulation import TradingSimulation
-from src.simulations.risk_calculations import Investment, size_investment
+from src.simulations.risk_calculations import Investment, costs_for_amount, size_investment
 from src.utils.json_helpers import ensure_dict as _ensure_dict
 
 logger = logging.getLogger(__name__)
@@ -157,16 +158,11 @@ def _build_simulation_section(simulation: TradingSimulation | None, portfolio_ca
     shares_multiplier = penny_stock_info.get("shares_multiplier", 1.0)
 
     expected_return = simulation.expected_return_pct or 0
-    expected_color = "success" if expected_return > 0 else "danger" if expected_return < 0 else "secondary"
+    expected_text, expected_color = followed_change(expected_return, simulation.decision)
 
     # Unknown until the first outcome; not the same as a return of 0%
-    actual_return = simulation.actual_return_pct
-    actual_color = (
-        "secondary" if not actual_return else "success" if actual_return > 0 else "danger"
-    )
+    actual_text, actual_color = followed_change(simulation.actual_return_pct, simulation.decision)
 
-    cost_bps = simulation.transaction_cost_bps or 0
-    cost_breakdown = _ensure_dict(simulation.cost_breakdown, {})
     risk_breakdown = _ensure_dict(simulation.risk_breakdown, {})
     sim_metadata = _ensure_dict(simulation.simulation_metadata, {})
 
@@ -179,6 +175,11 @@ def _build_simulation_section(simulation: TradingSimulation | None, portfolio_ca
     currency_symbol = currency_prefix(currency)
     investment = size_investment(position_info.get("position_size_pct", 0), risk_score, position_info,
                                  portfolio_capital, risk_adjustment) or Investment(0, 0, 1.0, 0)
+    # The stored costs belong to the small position the engine assumes, not to this investment
+    cost_bps, cost_breakdown, _ = costs_for_amount(
+        simulation.transaction_cost_bps or 0, _ensure_dict(simulation.cost_breakdown, {}),
+        market_snapshot.get("price_usd") or market_snapshot.get("price"),
+        investment.amount * (usd_rate(currency) or 0))
 
     return dbc.Row([
         dbc.Col([
@@ -212,7 +213,7 @@ def _build_simulation_section(simulation: TradingSimulation | None, portfolio_ca
                         dbc.Col([
                             dbc.Card([
                                 dbc.CardBody([
-                                    html.H5(f"{expected_return:+.2f}%", className=f"text-{expected_color} text-center mb-0"),
+                                    html.H5(expected_text, className=f"{expected_color} text-center mb-0"),
                                     html.Small("Expected Return", className="text-center text-muted d-block")
                                 ], className="py-1 px-2")
                             ], color="light")
@@ -220,7 +221,7 @@ def _build_simulation_section(simulation: TradingSimulation | None, portfolio_ca
                         dbc.Col([
                             dbc.Card([
                                 dbc.CardBody([
-                                    html.H5(percent_change(actual_return)[0], className=f"text-{actual_color} text-center mb-0"),
+                                    html.H5(actual_text, className=f"{actual_color} text-center mb-0"),
                                     html.Small("Actual Return", className="text-center text-muted d-block")
                                 ], className="py-1 px-2")
                             ], color="light")
@@ -255,7 +256,7 @@ def _build_simulation_section(simulation: TradingSimulation | None, portfolio_ca
                                     ], className="mb-2"),
                                     dbc.Row([
                                         _cost_cell("Regulatory (SEC/FINRA)", cost_breakdown.get("regulatory_bps", 0)),
-                                        _detail("Cost Ratio", f"{cost_details.get('cost_ratio', 0):.2f}",
+                                        _detail("Cost ratio at decision", f"{cost_details.get('cost_ratio', 0):.2f}",
                                                 "text-warning" if cost_details.get('cost_ratio', 0) > 0.5 else "",
                                                 width=12, md=4),
                                     ])

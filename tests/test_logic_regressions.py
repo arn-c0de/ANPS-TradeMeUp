@@ -289,15 +289,17 @@ def test_ollama_temperature_is_sent_as_an_option(monkeypatch):
 
     sent = {}
     response = MagicMock()
-    response.is_redirect = False
-    response.json.return_value = {'response': '{}'}
+    response.__enter__.return_value = response
+    response.iter_content.return_value = [b'{"response": "{}"}']
 
-    def post(_url, json, *, allow_redirects, **_):
+    def request(method, _url, json, *, allow_redirects, stream, **_):
+        assert method == "POST"
         assert allow_redirects is False
+        assert stream is True
         sent.update(json)
         return response
 
-    monkeypatch.setattr(module.requests, 'post', post)
+    monkeypatch.setattr(module.requests, 'request', request)
     service = module.LLMService.__new__(module.LLMService)
     service.ollama_base_url, service.model = 'http://x', 'm'
     service._record_usage = lambda *_: None

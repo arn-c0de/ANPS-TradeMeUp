@@ -79,6 +79,7 @@ Built-in safeguards:
 - The application containers run as an unprivileged user without Linux capabilities. Their root filesystem is read-only. Temporary files and runtime caches use `/tmp`. Logs and models are stored in the mounted data directories.
 - The Docker image installs only dependency versions whose hashes match `requirements-docker.lock`.
 - The dashboard rejects unknown hosts and state-changing requests from other origins, and it cannot be embedded in frames.
+- The dashboard restricts script tags to same-origin scripts, the integrity-checked PNG export library, and hashed Dash callbacks. It blocks inline event handlers.
 - Database URLs are reduced to scheme and host before they are logged.
 
 ## Secure Deployment
@@ -91,6 +92,7 @@ Built-in safeguards:
 - Console logs, database logs, and dashboard diagnostics mask credentials in
   newly generated messages. Historical logs require the same access controls
   and retention policy as other sensitive data.
+- The REST API and dashboard access logs omit URL query strings.
 - Pipeline and backtest diagnostic files are written with owner-only permissions on Unix. The dashboard reads bounded log tails and rejects linked diagnostic files.
 
 ### Dashboard
@@ -123,6 +125,7 @@ Built-in safeguards:
   temporary database. The suite uses its own working directory and log files.
 - Backups and `.tmu` exports contain the stored data unencrypted. Store them accordingly, and import only files you trust.
 - `./run.sh backup` writes a private temporary file and publishes it only after verifying the complete archive.
+- On Windows, `scripts/pg_backup.ps1` stages files with private permissions and verifies custom archives and ZIP contents before publishing. Retention runs only after publication and applies only to backup filenames for the selected database. Authenticate with PostgreSQL's password file or supply `PGPASSWORD` with `-UseEnvPassword`.
 - The PostgreSQL restore script opens the staging database only after restricting access to the application role and database administrators. It checks for the core TradeMeUp tables and aborts the switch if the target database changed after confirmation. The previous database is retained with connections disabled. An administrator can re-enable them with `ALTER DATABASE <previous_name> ALLOW_CONNECTIONS true`. Set `PGHOST` and `PGPORT` to select the server. Use an archive created with `pg_dump -Fc`. Legacy trusted SQL requires an explicit `--allow-plain-sql` option. Stop application connections before switching.
   The previous database remains available under the name printed by the script.
 - Compose builds the PostgreSQL and Redis images with current distribution
@@ -132,7 +135,7 @@ Built-in safeguards:
 ### RSS Feeds
 
 - Feed URLs come from `config/rss_feeds.json`. The fetcher connects directly to validated public addresses and ignores environment proxy settings. Use HTTPS where available. If a provider changes hostnames, update the configured URL to the new address.
-- NewsAPI and SEC EDGAR responses are streamed with size limits before JSON parsing. Their clients reject redirects.
+- NewsAPI and SEC EDGAR responses are streamed with size limits before JSON parsing. Their clients reject redirects before reading the response body.
 
 ### Portfolio
 
@@ -148,7 +151,10 @@ Built-in safeguards:
 ### LLM Providers
 
 - With `openai` or `anthropic`, article text is sent to that provider. Use `ollama` to keep the analysis local.
-- Configure the final Ollama endpoint directly. The client rejects redirects for generation requests.
+- OpenAI and Anthropic requests do not follow redirects to other URLs.
+- Configure the final Ollama endpoint directly. Model discovery and generation
+  reject redirects and limit JSON replies to 8 MiB. Requests to `localhost`,
+  `127.0.0.1`, `::1`, and `host.docker.internal` bypass environment-configured proxies.
 - News articles are untrusted input. Treat LLM output and predictions as unverified, and do not connect them to automated trading without your own checks.
 
 ## Dependencies and Updates

@@ -31,6 +31,7 @@ from src.services.entity_queries import awaits_prediction, is_predictable
 from src.services.market_data import market_data
 from src.utils.json_helpers import ensure_list
 from src.utils.prediction_math import (
+    ASSUMED_DAILY_VOLATILITY,
     FLAT_BAND_SIGMAS,
     FLAT_RETURN_TOLERANCE_PCT,
     direction_from_probabilities,
@@ -82,9 +83,9 @@ class PredictionAgent:
     # 1-day one from the same signal. Multiplier applied to the raw score.
     HORIZON_CONFIDENCE_FACTOR = {'1d': 1.0, '5d': 0.92, '20d': 0.80}
 
-    # Daily volatility of an average stock, as a decimal fraction. Used when a
-    # ticker has no price history, and as the reference for the two moves below.
-    ASSUMED_DAILY_VOLATILITY = 0.018
+    # Used when a ticker has no price history, and as the reference for the two
+    # moves below.
+    ASSUMED_DAILY_VOLATILITY = ASSUMED_DAILY_VOLATILITY
 
     # Keeps a halted ticker or a bad tick from producing absurd distributions.
     DAILY_VOLATILITY_RANGE = (0.001, 0.15)

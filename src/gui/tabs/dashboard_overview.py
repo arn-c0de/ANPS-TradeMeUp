@@ -44,6 +44,7 @@ from src.services.portfolio_advice import (
     load_hit_rate,
     load_signals,
     signals_fail,
+    yardstick,
 )
 from src.utils.cache import cached_query
 from src.utils.news_relations import TOPICS
@@ -175,22 +176,23 @@ def _strongest_signals(db_engine, limit: int) -> dict:
         signals = sorted(load_signals(db).values(), key=lambda s: (-abs(s.score), s.entity_id))
         top = signals[:limit]
         latest = _latest_predictions(db, [s.entity_id for s in top])
-        ended, hit_rate = load_hit_rate(db)
+        ended, hit_rate, always_up = load_hit_rate(db)
     directions = Counter(_direction(s.score) for s in signals)
     return {
         **{name: directions[name] for name in ("up", "down", "flat")},
-        "ended": ended, "hit_rate": hit_rate,
+        "ended": ended, "hit_rate": hit_rate, "always_up": always_up,
         "top": [{"id": s.entity_id, "name": s.name, "direction": _direction(s.score),
                  "expected": s.expected_return_pct, "count": s.predictions,
                  "prediction": latest.get(s.entity_id)} for s in top],
     }
 
 
-def _hit_rate_row(ended: int, rate: float | None) -> html.Div:
+def _hit_rate_row(ended: int, rate: float | None, always_up: float | None = None) -> html.Div:
     if ended < MIN_SCORED:
         value = html.Strong(f"too few to judge ({ended})", className="text-muted")
     else:
-        value = html.Strong(f"{rate:.0%} of {ended:,}", className="text-danger" if signals_fail(ended, rate) else "")
+        value = html.Strong(f"{rate:.0%} of {ended:,}", className="text-danger" if signals_fail(ended, rate, always_up) else "",
+                            title=f"Has to beat {yardstick(always_up)}")
     return html.Div([html.Span(f"Right direction, {HIT_RATE_DAYS} days", title="Share of the ended 5- and 20-day predictions of a rise or fall"),
                      value], className="kv-row")
 
@@ -221,7 +223,7 @@ def signals_card(data: dict) -> html.Div:
             html.Span(f"{data['flat']} unclear"),
         ], className="metric-meta mb-1"),
         *rows,
-        _hit_rate_row(data["ended"], data["hit_rate"]),
+        _hit_rate_row(data["ended"], data["hit_rate"], data.get("always_up")),
         html.Small(f"From the 5 and 20 day predictions of the last {SIGNAL_MAX_AGE_DAYS} days",
                    className="text-muted d-block mt-2"),
     ])

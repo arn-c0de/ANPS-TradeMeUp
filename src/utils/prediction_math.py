@@ -6,6 +6,7 @@ means the simulator and the performance service cannot drift apart on what a
 given prediction actually predicts.
 """
 import logging
+import math
 
 from src.utils.json_helpers import ensure_dict
 
@@ -27,6 +28,10 @@ FLAT_BAND_SIGMAS = 0.44
 # The band in percent for predictions that state no distribution, as all did
 # before the band followed the volatility.
 FLAT_RETURN_TOLERANCE_PCT = 1.0
+
+# Daily volatility of an average stock, as a decimal fraction. Stands in for a
+# stock without a price history.
+ASSUMED_DAILY_VOLATILITY = 0.018
 
 # Quantiles of the standard normal distribution
 Z_P75 = 0.674
@@ -167,6 +172,16 @@ def get_return_sigma_pct(prediction) -> float | None:
     """Standard deviation implied by the stored p05-p95 interval, in percent."""
     interval = _return_interval_pct(prediction)
     return None if interval is None else abs(interval[1] - interval[0]) / (2 * Z_P95)
+
+
+def get_daily_volatility(prediction, sessions: int) -> tuple[float, bool] | None:
+    """Daily volatility in percent a prediction was made with, and whether it was only assumed."""
+    stated = ensure_dict(getattr(prediction, "expected_return", None), {})
+    sigma = stated.get("sigma")
+    if not isinstance(sigma, (int, float)) or sigma <= 0 or sessions <= 0:
+        return None
+    daily = sigma / math.sqrt(sessions) * (1 if stated.get("is_percentage") else 100)
+    return daily, math.isclose(daily, ASSUMED_DAILY_VOLATILITY * 100, rel_tol=1e-6)
 
 
 def is_within_return_interval(prediction, actual_return_pct: float) -> bool | None:

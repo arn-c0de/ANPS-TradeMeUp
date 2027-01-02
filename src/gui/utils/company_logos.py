@@ -16,6 +16,7 @@ from urllib.parse import quote
 from dash import html
 
 from src.utils.company_names import plain_name
+from src.utils.local_files import open_local_file
 
 _CONFIG = Path(__file__).resolve().parents[3] / "config"
 OWN_LOGOS = _CONFIG / "logos"
@@ -36,14 +37,25 @@ def _index() -> tuple[dict[str, dict], dict[str, dict]]:
 @lru_cache(maxsize=1)
 def _own_logos() -> dict[str, str]:
     """The user's own images by symbol, read once per start."""
-    if not OWN_LOGOS.is_dir():
+    if OWN_LOGOS.is_symlink():
         return {}
-    return {
-        path.stem.upper(): f"data:{_TYPES[path.suffix.lower()]};base64,"
-                           f"{base64.b64encode(path.read_bytes()).decode()}"
-        for path in sorted(OWN_LOGOS.iterdir())
-        if path.suffix.lower() in _TYPES and path.stat().st_size <= _MAX_BYTES
-    }
+    try:
+        paths = sorted(OWN_LOGOS.iterdir())
+    except OSError:
+        return {}
+    logos = {}
+    for path in paths:
+        media_type = _TYPES.get(path.suffix.lower())
+        if media_type is None:
+            continue
+        try:
+            with open(path, "rb", opener=open_local_file) as file:
+                body = file.read(_MAX_BYTES + 1)
+        except OSError:
+            continue
+        if len(body) <= _MAX_BYTES:
+            logos[path.stem.upper()] = f"data:{media_type};base64,{base64.b64encode(body).decode()}"
+    return logos
 
 
 def _svg(content: str) -> str:

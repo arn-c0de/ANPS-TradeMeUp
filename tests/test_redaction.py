@@ -12,7 +12,7 @@ from src.models import database
 from src.models.system_logs import SystemLog
 from src.utils.activity_logger import ActivityLogger
 from src.utils.db_log_handler import DBLogHandler
-from src.utils.redact import redact_text, redact_url, set_status
+from src.utils.redact import redact_log_details, redact_text, redact_url, set_status
 from src.utils.script_logging import RedactingFormatter
 
 
@@ -43,6 +43,37 @@ def test_redaction_covers_url_authentication_and_encoded_configured_keys(monkeyp
     for secret in ("secret-password", "secret-param", "secret-bearer", "secret-cookie", "other-cookie", "key+with%2Fslash"):
         assert secret not in message
     assert "db.example" in message
+
+
+def test_redaction_covers_unknown_tokens_and_encoded_query_keys():
+    message = redact_text(
+        "https://provider.example/items?%74oken=synthetic-ticket&api%5Fkey=synthetic-key&%70age=2 "
+        "idToken=synthetic-identity reset_token=synthetic-reset "
+        "Authorization: Token synthetic-auth"
+    )
+    assert message == (
+        "https://provider.example/items?%74oken=[REDACTED]&api%5Fkey=[REDACTED]&%70age=2 "
+        "idToken=[REDACTED] reset_token=[REDACTED] Authorization: [REDACTED]"
+    )
+    assert redact_log_details({"idToken": "synthetic-identity", "page": 2}) == {"idToken": "[REDACTED]", "page": 2}
+
+
+def test_access_formatters_keep_request_path_and_status_without_query_values():
+    from uvicorn.logging import AccessFormatter
+
+    formatter = RedactingFormatter(AccessFormatter("%(request_line)s %(status_code)s", use_colors=False))
+    record = logging.LogRecord(
+        "uvicorn.access", logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d',
+        ("127.0.0.1:1234", "GET", "/api/v1/news?search=synthetic-private-filter", "1.1", 200), None,
+    )
+    assert formatter.format(record) == "GET /api/v1/news HTTP/1.1 200 OK"
+    assert record.args[2].endswith("synthetic-private-filter")
+
+    record = logging.LogRecord(
+        "werkzeug", logging.INFO, __file__, 1, '"%s" %s %s',
+        ("\x1b[33mGET /assets/theme.css?v=123 HTTP/1.1\x1b[0m", 404, "-"), None,
+    )
+    assert RedactingFormatter().format(record) == '"\x1b[33mGET /assets/theme.css HTTP/1.1\x1b[0m" 404 -'
 
 
 def test_console_and_database_retry_keep_errors_redacted(monkeypatch):
@@ -87,6 +118,21 @@ def test_activity_logger_masks_details_and_keeps_each_file_event_on_one_line(tmp
         assert "\\n" in text
         assert "fixture-news-token" not in text
     assert save.call_args.args[-1] == {"request": {"Authorization": "[REDACTED]"}}
+
+
+def test_dashboard_activity_redacts_old_lines_in_text_and_tooltip(tmp_path, monkeypatch):
+    from src.gui.tabs.dashboard.data import get_live_agent_activity
+
+    monkeypatch.chdir(tmp_path)
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    (log_dir / "pipeline_activity.log").write_text(
+        "[2027-01-02 02:15:53] ERROR: Provider rejected token=synthetic-old-token\n", encoding="utf-8"
+    )
+
+    message = get_live_agent_activity().children[0].children[-1]
+    assert message.children == "Provider rejected token=[REDACTED]"
+    assert message.title == "[2027-01-02 02:15:53] ERROR: Provider rejected token=[REDACTED]"
 
 
 def test_dashboard_agent_diagnostic_redacts_error_and_traceback(monkeypatch):

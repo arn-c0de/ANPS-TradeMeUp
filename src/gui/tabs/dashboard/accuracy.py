@@ -26,10 +26,14 @@ MIN_ACCURACY_SAMPLES = 30
 
 _ACCURACY_TTL = 60
 
+ACCURACY_DAYS = 30
+# Days before the first one shown that its average of 7 days needs
+_LEAD_DAYS = 7
+
 
 @cached_query(key_prefix="dashboard:daily_accuracy", ttl=_ACCURACY_TTL)
 def _daily_accuracy(db_engine, days: int) -> list[list]:
-    """[ISO day, correct, total] by the day the horizon ended, oldest first."""
+    """[ISO day, correct, total] by the day the horizon ended, oldest first, from 7 days before the period."""
     # text(): as bound parameters, SELECT and GROUP BY would differ for PostgreSQL
     hour = func.date_trunc(text("'hour'"), PredictionOutcome.horizon_resolved_at)
     stmt = select(
@@ -42,14 +46,17 @@ def _daily_accuracy(db_engine, days: int) -> list[list]:
         PredictionOutcome.horizon_correct.is_not(None),
         # Ensembles repeat the predictions they are made of
         Prediction.model_version != ENSEMBLE_MODEL_VERSION,
-        PredictionOutcome.horizon_resolved_at >= datetime.now(UTC) - timedelta(days=days),
+        PredictionOutcome.horizon_resolved_at >= datetime.now(UTC) - timedelta(days=days + _LEAD_DAYS),
     ).group_by(hour)
     with Session(db_engine) as db:
         return [[day.isoformat(), *numbers] for day, *numbers in sum_by_local_time(db.execute(stmt))]
 
 
-def get_daily_accuracy(db_engine, days: int = 30) -> list[tuple] | None:
-    """(day, correct, total) by the day the horizon ended, oldest first; None if that failed."""
+def get_daily_accuracy(db_engine, days: int = ACCURACY_DAYS) -> list[tuple] | None:
+    """(day, correct, total) by the day the horizon ended, oldest first; None if that failed.
+
+    Starts a week early, for the average in :func:`build_accuracy_figure`.
+    """
     try:
         return [(date.fromisoformat(day), *numbers) for day, *numbers in _daily_accuracy(db_engine, days)]
     except Exception as e:
@@ -57,23 +64,25 @@ def get_daily_accuracy(db_engine, days: int = 30) -> list[tuple] | None:
         return None
 
 
-def build_accuracy_figure(daily: list[tuple]) -> go.Figure:
+def build_accuracy_figure(daily: list[tuple], since: date = date.min) -> go.Figure:
     """Accuracy per day, sized by the number of predictions, and over the last 7 days.
 
     A day with two predictions is easily at 0% or 100%. The line weighs every
-    prediction the same, so such days hardly move it.
+    prediction the same, so such days hardly move it. Days before ``since`` are
+    not shown and count only for the line.
     """
-    days = [day for day, _, _ in daily]
+    shown = [entry for entry in daily if entry[0] >= since]
+    days = [day for day, _, _ in shown]
     week = []
     for day in days:
         recent = [(correct, total) for other, correct, total in daily if timedelta(0) <= day - other < timedelta(days=7)]
         week.append(sum(correct for correct, _ in recent) / sum(total for _, total in recent))
-    most = max(total for _, _, total in daily)
+    most = max(total for _, _, total in shown)
     fig = go.Figure([
         go.Scatter(
-            x=days, y=[correct / total for _, correct, total in daily], mode="markers", name="One day",
-            marker={"color": "#929aa1", "opacity": 0.6, "size": [6 + 12 * (total / most) ** 0.5 for _, _, total in daily]},
-            customdata=[(correct, total) for _, correct, total in daily],
+            x=days, y=[correct / total for _, correct, total in shown], mode="markers", name="One day",
+            marker={"color": "#929aa1", "opacity": 0.6, "size": [6 + 12 * (total / most) ** 0.5 for _, _, total in shown]},
+            customdata=[(correct, total) for _, correct, total in shown],
             hovertemplate="%{y:.0%} (%{customdata[0]:,} of %{customdata[1]:,} correct)<extra>Day</extra>",
         ),
         go.Scatter(x=days, y=week, mode="lines+markers", name="Last 7 days", line={"color": ACCENT, "width": 2},

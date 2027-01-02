@@ -1,152 +1,62 @@
-"""Test integration between Predictions and Simulations tabs"""
-import sys
-from pathlib import Path
+"""A prediction with its simulation in the dialog and in the table of the Simulations tab."""
+import uuid
 
-project_root = Path(__file__).parent
-sys.path.insert(0, str(project_root))
+import pytest
+from sqlalchemy import delete
 
-import logging
-
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
-
-
-def test_imports():
-    """Test that all required modules can be imported"""
-    logger.info("\n" + "="*80)
-    logger.info("Testing: Module Imports")
-    logger.info("="*80)
-
-    try:
-        from src.gui.tabs import predictions, simulations  # noqa: F401
-        from src.models.predictions import Prediction  # noqa: F401
-        from src.models.trading_simulation import TradingSimulation  # noqa: F401
-        logger.info("✓ All imports successful")
-        return True
-    except Exception as e:
-        logger.error(f"✗ Import failed: {e}")
-        return False
+from src.gui.helpers.prediction_details import get_prediction_details
+from src.gui.tabs.simulations.table import get_simulation_table
+from src.models.database import SessionLocal, engine, utc_now
+from src.models.entities import Entity
+from src.models.predictions import Prediction
+from src.models.trading_simulation import TradingSimulation
 
 
-def test_prediction_details_with_simulation():
-    """Test that prediction details can load simulation data"""
-    logger.info("\n" + "="*80)
-    logger.info("Testing: Prediction Details with Simulation Data")
-    logger.info("="*80)
-
-    try:
-        from sqlalchemy import select
-
-        from src.gui.helpers.prediction_details import get_prediction_details
-        from src.models.database import get_scoped_session
-        from src.models.predictions import Prediction
-        from src.models.trading_simulation import TradingSimulation
-
-        with get_scoped_session() as db:
-            # Get a prediction that has a simulation
-            prediction = db.scalar(select(Prediction).join(
-                TradingSimulation,
-                Prediction.prediction_id == TradingSimulation.prediction_id
-            ).limit(1))
-
-            if not prediction:
-                logger.warning("⚠ No predictions with simulations found - skipping test")
-                return True
-
-            logger.info(f"Found prediction: {prediction.prediction_id}")
-
-            # Get the database engine
-            from src.models.database import engine
-
-            # Test loading details without performance (fast)
-            title, body, _ = get_prediction_details(engine, prediction.prediction_id, load_performance=False)
-
-            logger.info("✓ Prediction details loaded successfully")
-            logger.info(f"  Title type: {type(title)}")
-            logger.info(f"  Body type: {type(body)}")
-
-            return True
-
-    except Exception as e:
-        logger.error(f"✗ Test failed: {e}", exc_info=True)
-        return False
+@pytest.fixture
+def simulated():
+    """Id of a prediction that has a simulation, and its entity."""
+    run = f"T{uuid.uuid4().hex[:8].upper()}"
+    with SessionLocal() as db:
+        db.add(Entity(entity_id=run, entity_type="company", entity_name=f"Company {run}"))
+        db.flush()
+        prediction = Prediction(
+            entity_id=run, timestamp=utc_now(), horizon="5d", model_version="test", confidence=0.8,
+            direction_probabilities={"up": 0.8, "flat": 0.1, "down": 0.1}, expected_return={"mean": 2.0})
+        db.add(prediction)
+        db.flush()
+        prediction_id = prediction.prediction_id
+        db.add(TradingSimulation(prediction_id=prediction_id, entity_id=run, horizon="5d", decision="buy",
+                                 expected_return_pct=2.0, risk_score=0.2))
+        db.commit()
+    yield prediction_id, run
+    with SessionLocal() as db:
+        for model in (TradingSimulation, Prediction, Entity):
+            db.execute(delete(model).where(model.entity_id == run))
+        db.commit()
 
 
-def test_simulation_table_with_details_button():
-    """Test that simulation table includes details button"""
-    logger.info("\n" + "="*80)
-    logger.info("Testing: Simulation Table with Details Button")
-    logger.info("="*80)
+@pytest.mark.requires_database
+def test_the_dialog_shows_the_simulation_of_a_prediction(simulated):
+    prediction_id, run = simulated
+    title, body, _ = get_prediction_details(engine, prediction_id)
+    assert f"Company {run}" in str(title) and "UP prediction" in str(title)
+    with_simulation = str(body)
 
-    try:
-        from src.gui.tabs.simulations.table import get_simulation_table
-        from src.models.database import engine
-
-        # Get simulation table
-        table = get_simulation_table(engine)
-
-        logger.info("✓ Simulation table generated successfully")
-        logger.info(f"  Table type: {type(table)}")
-
-        # Check if table contains the details button
-        table_str = str(table)
-        if "sim-detail-btn" in table_str:
-            logger.info("✓ Details button found in table")
-            return True
-        else:
-            logger.warning("⚠ Details button not found in table (might be no simulations)")
-            return True
-
-    except Exception as e:
-        logger.error(f"✗ Test failed: {e}", exc_info=True)
-        return False
+    with SessionLocal() as db:
+        db.execute(delete(TradingSimulation).where(TradingSimulation.entity_id == run))
+        db.commit()
+    _, body, _ = get_prediction_details(engine, prediction_id)
+    assert "BUY" in with_simulation and "BUY" not in str(body)
 
 
-def main():
-    """Run all integration tests"""
-    logger.info("\n" + "="*80)
-    logger.info("  Testing Predictions-Simulations Integration")
-    logger.info("="*80)
-
-    results = []
-
-    # Test 1: Imports
-    results.append(("Imports", test_imports()))
-
-    # Test 2: Prediction details with simulation
-    results.append(("Prediction Details", test_prediction_details_with_simulation()))
-
-    # Test 3: Simulation table with details button
-    results.append(("Simulation Table", test_simulation_table_with_details_button()))
-
-    # Summary
-    logger.info("\n" + "="*80)
-    logger.info("Test Results Summary")
-    logger.info("="*80)
-
-    all_passed = True
-    for name, passed in results:
-        status = "✓ PASS" if passed else "✗ FAIL"
-        logger.info(f"{status}: {name}")
-        if not passed:
-            all_passed = False
-
-    logger.info("="*80)
-
-    if all_passed:
-        logger.info("✓ All integration tests passed!")
-        logger.info("\nNext steps:")
-        logger.info("1. Start the GUI: python src/gui/app.py")
-        logger.info("2. Navigate to Predictions tab")
-        logger.info("3. Click 'Details' on a prediction → should show simulation data if available")
-        logger.info("4. Navigate to Simulations tab")
-        logger.info("5. Click '📊' button → should open prediction details modal")
-        logger.info("="*80)
-        return 0
-    else:
-        logger.error("✗ Some tests failed!")
-        return 1
+@pytest.mark.requires_database
+def test_an_unknown_prediction_is_reported():
+    title, body, _ = get_prediction_details(engine, uuid.uuid4())
+    assert title == "Error" and "Prediction not found" in str(body)
 
 
-if __name__ == "__main__":
-    sys.exit(main())
+@pytest.mark.requires_database
+def test_the_simulation_table_opens_the_dialog_of_its_prediction(simulated):
+    prediction_id, run = simulated
+    table = str(get_simulation_table(engine, entity_filter=[run]))
+    assert str({"type": "sim-detail-btn", "index": str(prediction_id)}) in table

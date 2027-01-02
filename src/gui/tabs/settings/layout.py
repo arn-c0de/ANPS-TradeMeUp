@@ -1,11 +1,10 @@
 """Settings tab: layout."""
 
-from datetime import datetime, timedelta
-
 import dash_bootstrap_components as dbc
 from dash import dcc, html
 
 from src.config.settings import settings as _settings
+from src.gui.utils.date_filter import date_range_picker
 from src.gui.utils.icons import icon_text
 
 LLM_MODELS = {
@@ -164,13 +163,7 @@ def create_layout():
                             dbc.Col([
                                 html.Div([
                                     dbc.Label("Custom Date Range", className="small text-muted"),
-                                    dcc.DatePickerRange(
-                                        id="settings-news-custom-dates",
-                                        start_date=(datetime.now() - timedelta(days=7)).date(),
-                                        end_date=datetime.now().date(),
-                                        display_format="YYYY-MM-DD",
-                                        disabled=True
-                                    )
+                                    date_range_picker("settings-news-custom-dates", days=7, clearable=False, disabled=True)
                                 ], id="custom-date-container")
                             ], md=6)
                         ], className="mb-3"),

@@ -26,6 +26,7 @@ from src.services.market_regime import latest_regime
 from src.utils.cache import cached_query
 from src.utils.file_tail import tail_lines
 from src.utils.json_helpers import ensure_dict as _ensure_dict
+from src.utils.redact import redact_text
 from src.utils.urls import public_web_link
 
 logger = logging.getLogger(__name__)
@@ -250,6 +251,8 @@ def get_live_agent_activity():
             # Skip blank messages and "-----" separators
             if not re.search(r"\w", line.split(": ", 1)[-1].rpartition("]")[2]) or line.endswith(":"):
                 continue
+
+            line = redact_text(line)
 
             # Determine status color based on keywords
             if "ERROR" in line or "FAILED" in line:

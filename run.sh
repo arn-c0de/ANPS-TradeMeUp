@@ -14,6 +14,8 @@
 #                       changes nothing in the database
 #   ./run.sh backtest   test and tune the algorithms on past news, in a database
 #                       of its own: ./run.sh backtest --help
+#   ./run.sh resimulate back up the database, then calculate the simulations
+#                       again that still run
 #   ./run.sh status     containers, published ports, venv
 #   ./run.sh smoke      connectivity checks + the full test suite, per test
 #                       (--quick skips the suite)
@@ -252,8 +254,19 @@ update_images() {
     fi
 }
 
+# The containers run the backtest jobs: a restart ends an analysis halfway
+keep_backtest_alive() {
+    [ "${FORCE:-}" != 1 ] || return 0
+    local busy
+    busy=$(pg_query "select count(*) > 0 from pg_locks l join pg_database d on d.oid = l.database
+        where l.locktype = 'advisory' and d.datname like '%\_backtest'" 2>/dev/null) || return 0
+    [ "$busy" != t ] || die "a backtest is fetching or analysing news and would be aborted.
+       Wait until it is done, or go on anyway: FORCE=1 ./run.sh $1"
+}
+
 cmd_start() {
     require_docker
+    keep_backtest_alive start
     include_running_worker
     update_images
     start_stack
@@ -320,6 +333,17 @@ cmd_backtest() {
     docker compose run --rm --no-deps -T "${mounts[@]}" gui python scripts/backtest.py "$@"
 }
 
+cmd_resimulate() {
+    require_docker
+    stack_running || die "the stack is not running - start it first with ./run.sh start"
+    ( cmd_backup ) || die "nothing was calculated, because the backup failed"
+    local mounts=() dir
+    for dir in src scripts config; do
+        mounts+=(-v "$ROOT_DIR/$dir:/app/$dir:ro")
+    done
+    docker compose run --rm --no-deps -T "${mounts[@]}" gui python scripts/resimulate_all.py --open "$@"
+}
+
 cmd_backup() (
     require_docker
     [ -n "$(docker compose ps --status running --quiet postgres 2>/dev/null)" ] \
@@ -362,6 +386,7 @@ cmd_backup() (
 
 cmd_stop() {
     require_docker
+    keep_backtest_alive stop
     include_running_worker
     info "stopping stack"
     docker compose down
@@ -370,6 +395,7 @@ cmd_stop() {
 
 cmd_restart() {
     require_docker
+    keep_backtest_alive restart
     include_running_worker
     update_images  # before stopping, to keep the downtime short
     cmd_stop
@@ -378,6 +404,7 @@ cmd_restart() {
 
 cmd_rebuild() {
     require_docker
+    keep_backtest_alive rebuild
     include_running_worker
     info "rebuilding images without cache"
     docker compose down
@@ -702,6 +729,7 @@ main() {
         maintain) cmd_maintain ;;
         backup)  cmd_backup ;;
         backtest) cmd_backtest "$@" ;;
+        resimulate) cmd_resimulate "$@" ;;
         status)  cmd_status ;;
         smoke)   cmd_smoke "$@" ;;
         test)    cmd_test ;;

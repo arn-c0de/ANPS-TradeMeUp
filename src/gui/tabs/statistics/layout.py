@@ -5,6 +5,7 @@ Statistics Tab - Layout Definition
 import dash_bootstrap_components as dbc
 from dash import dcc, html
 
+from src.gui.utils.date_filter import date_range_picker
 from src.gui.utils.icons import icon_text
 from src.gui.utils.plot_theme import OVERVIEW_CONFIG, loading_figure
 
@@ -66,12 +67,7 @@ def create_layout():
                             ], width=2),
                             dbc.Col([
                                 html.Label("Date Range", htmlFor="stats-date-range", className="field-label"),
-                                dcc.DatePickerRange(
-                                    id="stats-date-range",
-                                    start_date=None,
-                                    end_date=None,
-                                    display_format="YYYY-MM-DD"
-                                )
+                                date_range_picker("stats-date-range")
                             ], width=3),
                             dbc.Col([
                                 html.Small("Quick Select", className="field-label"),

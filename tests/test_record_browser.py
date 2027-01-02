@@ -1,6 +1,8 @@
 """Databases tab: paging through the records, and the limit of the log files."""
 import uuid
 from datetime import UTC, datetime
+from os import name as os_name
+from stat import S_IMODE
 
 import dash
 import pytest
@@ -66,3 +68,25 @@ def test_log_files_stay_limited(tmp_path, monkeypatch):
     assert max(sizes.values()) < 600
     kept = (tmp_path / "dashboard.log.1").read_text() + (tmp_path / "dashboard.log").read_text()
     assert "line 99" in kept and "line 90" in kept
+
+
+@pytest.mark.skipif(os_name != "posix", reason="requires POSIX file permissions and links")
+def test_log_rotation_restricts_old_file_and_keeps_link_target_intact(tmp_path, monkeypatch):
+    monkeypatch.setattr(activity, "MAX_LOG_BYTES", 1)
+    monkeypatch.setattr(activity.ActivityLogger, "_write_to_db", lambda *_: None)
+    logger = activity.ActivityLogger(str(tmp_path))
+    logger.dashboard_log.write_text("historical synthetic diagnostic", encoding="utf-8")
+    logger.dashboard_log.chmod(0o644)
+    target = tmp_path / "other.txt"
+    target.write_text("independent file", encoding="utf-8")
+    logger.activity_log.hardlink_to(target)
+
+    logger.log_activity("next message")
+
+    archive = tmp_path / "dashboard.log.1"
+    assert S_IMODE(archive.stat().st_mode) == 0o600
+    assert archive.read_text(encoding="utf-8") == "historical synthetic diagnostic"
+    assert "next message" in logger.dashboard_log.read_text(encoding="utf-8")
+    assert not (tmp_path / "pipeline_activity.log.1").exists()
+    assert logger.activity_log.samefile(target)
+    assert target.read_text(encoding="utf-8") == "independent file"

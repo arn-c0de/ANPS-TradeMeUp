@@ -16,7 +16,7 @@ from statistics import mean, stdev
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.services.horizon_outcomes import forward_return, normalize_daily_bars
+from src.services.horizon_outcomes import forward_return, naive_utc, normalize_daily_bars
 from src.services.market_data import market_data, period_covering
 from src.services.portfolio_advice import (
     BUY_SCORE,
@@ -42,7 +42,9 @@ def observe(predictions: list, bars: dict, weeks: int, now: datetime) -> dict[da
         results = []
         for entity_id, signal in signals.items():
             history = bars.get(entity_id)
-            outcome = forward_return(history, as_of, SESSIONS, now) if history is not None else None
+            # Without an earlier bar, the history starts late and the entry would be too
+            usable = history is not None and naive_utc(as_of) >= history.index[0]
+            outcome = forward_return(history, as_of, SESSIONS, now) if usable else None
             if outcome:
                 results.append((signal.score, outcome.fraction * 100))
         if len(results) >= MIN_PEERS:

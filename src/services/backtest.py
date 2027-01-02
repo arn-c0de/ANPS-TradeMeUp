@@ -13,7 +13,7 @@ import random
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from statistics import mean
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -36,7 +36,9 @@ from src.models.processed_news import ProcessedNews
 from src.models.raw_news import RawNews
 from src.services.entity_queries import predictable_entity_ids
 from src.services.horizon_outcomes import (
+    BAR_LENGTH,
     HORIZON_SESSIONS,
+    SESSION_CLOSE,
     completed_bars,
     forward_return,
     naive_utc,
@@ -47,6 +49,12 @@ from src.utils.prediction_math import direction_from_probabilities
 _GOOGLE_NEWS_TIME = ZoneInfo("America/Los_Angeles")
 DATABASE_SUFFIX = "_backtest"
 BENCHMARK = "SPY"
+
+# Raise it with every change that alters the result of a test, also in the agents that are
+# replayed. The dashboard then marks the results of earlier versions and can repeat them.
+# 2: market return over the days of the position, articles in the order they became known
+CALCULATION_VERSION = 2
+
 VOLATILITY_INDEX = "^VIX"
 
 # Time from publication to the prediction: feeds and the pipeline take a while
@@ -189,6 +197,25 @@ def load_bars(db: Session) -> dict[str, pd.DataFrame]:
     return bars
 
 
+def closes_by_day(bars: pd.DataFrame, now: datetime) -> pd.Series:
+    """Final closes by calendar day at the exchange."""
+    bars = completed_bars(bars, now)
+    return pd.Series(bars["Close"].to_numpy(), index=(bars.index + SESSION_CLOSE).normalize())
+
+
+def market_return(closes: pd.Series, entry_day: date, exit_day: date) -> float | None:
+    """Return of the market over the days a position was held.
+
+    Counted in sessions of its own, the market had moved for another period whenever
+    only one of the two exchanges had a holiday. None without a close for these days.
+    """
+    entry, last = pd.Timestamp(entry_day), pd.Timestamp(exit_day)
+    if closes.empty or entry < closes.index[0] or last > closes.index[-1]:
+        return None
+    before, after = (float(closes.iloc[closes.index.searchsorted(day, side="right") - 1]) for day in (entry, last))
+    return after / before - 1
+
+
 def known_at(news: RawNews) -> datetime:
     """When an article was public for certain.
 
@@ -226,7 +253,7 @@ def load_samples(
         stmt = stmt.where(RawNews.published_at < end)
 
     bars = load_bars(db)
-    market_bars = bars.get(BENCHMARK)
+    market = closes_by_day(bars[BENCHMARK], now or datetime.now(UTC)) if BENCHMARK in bars else None
     engineer = FeatureEngineer(db)
     engineer._price_history = defaultdict(lambda: None, bars)
     impact_agent = ImpactScoringAgent()
@@ -239,17 +266,20 @@ def load_samples(
         seen.add(mapping.mapping_id)
         as_of = known_at(news) + delay
         history = bars.get(mapping.entity_id)
-        if history is None or market_bars is None or naive_utc(as_of) < history.index[0]:
+        if history is None or market is None or naive_utc(as_of) < history.index[0]:
             left_out["no prices"] += 1
             continue
 
         outcomes = {}
         for horizon, sessions in HORIZON_SESSIONS.items():
             result = forward_return(history, as_of, sessions, now)
-            market = forward_return(market_bars, as_of, sessions, now)
-            if result and market:
+            if result is None:
+                continue
+            exit_day = (naive_utc(result.resolved_at) - BAR_LENGTH + SESSION_CLOSE).date()
+            benchmark = market_return(market, result.entry_day, exit_day)
+            if benchmark is not None:
                 outcomes[horizon] = SimpleNamespace(
-                    realised=result.fraction, market=market.fraction, resolved_at=result.resolved_at,
+                    realised=result.fraction, market=benchmark, resolved_at=result.resolved_at,
                     day=result.entry_day.isoformat())
         if not outcomes:
             left_out["horizon still open"] += 1
@@ -269,6 +299,8 @@ def load_samples(
             as_of=as_of,
             outcomes=outcomes,
         ))
+    # Some articles count from later than their date, see known_at()
+    samples.sort(key=lambda sample: sample.as_of)
     return samples, dict(left_out)
 
 

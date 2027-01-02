@@ -36,9 +36,13 @@ def counted(number: int, noun: str) -> str:
     return f"{number:,} {noun}{'' if number == 1 else 's'}"
 
 
-def chance_of(judged: int, calls: int) -> float:
-    """Share of right predictions by chance, if ``calls`` of them name a rise or fall and the others "flat"."""
-    return (calls / 2 + (judged - calls) / 3) / judged if judged else 0.5
+def chance_of(judged: int, calls: int, rising: float | None = None) -> float:
+    """Share of right predictions without any skill, if ``calls`` of them name a rise or fall and the others "flat".
+
+    ``rising`` is the share of the calls after which the price rose. Above one half,
+    calling a rise every time beats a coin toss, and is what the calls have to beat.
+    """
+    return (calls * max(0.5, rising or 0.0) + (judged - calls) / 3) / judged if judged else 0.5
 
 
 def share_figure(hits: int, total: int, chance: float = 0.5) -> tuple[str, str, str]:

@@ -9,6 +9,9 @@
     python scripts/backtest.py run --set threshold=0.5  score past predictions
     python scripts/backtest.py tune --grid threshold=0.4,0.5,0.6
     python scripts/backtest.py verify --set threshold=0.5
+    python scripts/backtest.py signals                  what the strategies would trade next
+    python scripts/backtest.py strategies               trading strategies, alone and with news
+    python scripts/backtest.py portfolios --year 2026  compare listed strategy ETFs with benchmarks
 
 The live database is only read, by ``import``. Only ``analyze`` costs tokens.
 ``--json`` prints one JSON document on stdout. Exit codes: 0 done, 1 failed,
@@ -178,7 +181,11 @@ def cmd_init(args, live: URL, target: URL) -> dict:
 
 
 def cmd_import(args, live: URL, target: URL) -> dict:
-    """Copy articles with what was derived from them; known ones are kept."""
+    """Copy articles with what was derived from them; known ones are kept.
+
+    A fetched article has another id than the same one in the live database. Its
+    analysis stays as well: the live one belongs to an id that is not copied.
+    """
     from sqlalchemy.dialects.postgresql import insert
 
     from src.agents.entity_mapping_agent import _ATTEMPTS_KEY
@@ -192,15 +199,19 @@ def cmd_import(args, live: URL, target: URL) -> dict:
     )
     from src.models.database import engine
 
-    source = create_engine(live, connect_args={"options": "-c default_transaction_read_only=on"})
+    # One snapshot: the running pipeline could add rows that belong to ones not read
+    source = create_engine(live, isolation_level="REPEATABLE READ",
+                           connect_args={"options": "-c default_transaction_read_only=on"})
     copied = {}
     try:
         with source.connect() as reader, engine.begin() as writer:
             window = [RawNews.published_at >= args.start]
             if args.end:
                 window.append(RawNews.published_at < args.end)
-            ids = list(reader.scalars(select(RawNews.news_id).where(*window)))
+            # As a query: a list of more than 65,535 ids exceeds what one statement can take
+            ids = select(RawNews.news_id).where(*window)
             entities = select(NewsEntityMapping.entity_id).where(NewsEntityMapping.news_id.in_(ids))
+            stored_as = {}  # id in the live database: id of the same article here
             steps = [
                 (RawNews.__table__, RawNews.news_id.in_(ids)),
                 (Entity.__table__, Entity.entity_id.in_(entities)),
@@ -209,19 +220,39 @@ def cmd_import(args, live: URL, target: URL) -> dict:
             ]
             for table, criterion in steps:
                 rows = [dict(row) for row in reader.execute(select(table).where(criterion)).mappings()]
+                if "news_id" in table.c and table is not RawNews.__table__:
+                    rows = [row for row in rows if stored_as.get(row["news_id"]) == row["news_id"]]
                 for row in rows:
                     if table is ProcessedNews.__table__ and row.get("llm_metadata"):
                         row["llm_metadata"].pop(_ATTEMPTS_KEY, None)  # the limit is for the live one
-                    if table is DataQualityScore.__table__ and row.get("duplicate_of") not in ids:
-                        row["duplicate_of"] = None
+                    if table is DataQualityScore.__table__:
+                        row["duplicate_of"] = stored_as.get(row["duplicate_of"])
                 size = select(func.count()).select_from(table)
                 before = writer.scalar(size)
                 if rows:
                     writer.execute(insert(table).on_conflict_do_nothing(), rows)
                 copied[table.name] = writer.scalar(size) - before
+                if table is RawNews.__table__:
+                    stored_as = _stored_ids(writer, rows)
     finally:
         source.dispose()
-    return {"articles_in_window": len(ids), "copied": copied}
+    other_id = sum(news_id != stored for news_id, stored in stored_as.items())
+    return {"articles_in_window": len(stored_as), "known_under_another_id": other_id, "copied": copied}
+
+
+def _stored_ids(connection, articles: list[dict]) -> dict:
+    """Id under which each article is stored here; the address and the content are unique."""
+    from src.models import RawNews
+
+    by_id, by_url, by_content = set(), {}, {}
+    for news_id, url, content in connection.execute(
+            select(RawNews.news_id, RawNews.url, RawNews.content_hash)):
+        by_id.add(news_id)
+        by_url[url] = news_id
+        if content:
+            by_content[content] = news_id
+    return {row["news_id"]: row["news_id"] if row["news_id"] in by_id
+            else by_url.get(row["url"]) or by_content[row["content_hash"]] for row in articles}
 
 
 def cmd_fetch(args, live: URL, target: URL) -> dict:
@@ -621,6 +652,112 @@ def cmd_verify(args, live: URL, target: URL) -> dict:
             "parameters": parameters, "earlier_holdout_checks": earlier, "horizons": result}
 
 
+def _missing_database() -> str | None:
+    """Select the backtest database; the reason if there is none."""
+    try:
+        target = use_backtest_database(live_url())
+        if not _reachable(target):
+            return "there is no backtest database yet - fetch or import news first"
+        require_backtest_database()
+    except UsageError as error:
+        return str(error)
+    return None
+
+
+def _news_trades(args, border: datetime):
+    """Trades of the live parameters before the holdout, as a table, or the reason why there are none."""
+    import pandas as pd
+
+    from src.services.backtest import before_holdout, replay
+
+    try:
+        samples, _ = _load(args.start, min(args.end or border, border), args.delay)
+    except UsageError as error:
+        return None, str(error)
+    trades = [trade for trade in before_holdout(replay(samples, {}, args.delay), border)
+              if trade.horizon == args.horizon]
+    if not trades:
+        return None, "the news of this period led to no trade"
+    table = pd.DataFrame([{"symbol": trade.entity_id, "day": pd.Timestamp(trade.day), "sign": trade.sign,
+                           "gross": trade.sign * trade.realised, "net": trade.net(args.cost / 10_000)}
+                          for trade in trades])
+    table["day"] = table["day"].astype("datetime64[ns]")
+    return table, None
+
+
+def cmd_strategies(args, live, target) -> dict:
+    """Known strategies alone over years, and together with the news. Needs no database for the first part."""
+    reason = _missing_database()  # first: the imports below open the database
+
+    import pandas as pd
+
+    from src.services.backtest import holdout_start
+    from src.services.horizon_outcomes import HORIZON_SESSIONS
+    from src.services.price_archive import MAX_DOWNLOADS, load_bars
+    from src.strategies.catalog import testable
+    from src.strategies.comparison import MARKET, evaluate_alone, evaluate_with_news
+    from src.strategies.universe import large_us_stocks
+
+    chosen = args.only.split(",") if args.only else testable()
+    if unknown := set(chosen) - set(testable()):
+        raise UsageError(f"no rule for {', '.join(sorted(unknown))}")
+    chosen = [name for name in testable() if name in chosen]  # the same order every time
+    border = holdout_start(args.holdout_days)
+    end = pd.Timestamp(border.date())
+    market = load_bars([MARKET], "max").get(MARKET)
+    if market is None:
+        raise UsageError("the prices of the S&P 500 fund could not be loaded - try again later")
+    stocks = load_bars(large_us_stocks())
+    if not stocks:
+        raise UsageError("no prices could be loaded - try again later")
+    alone = evaluate_alone(chosen, stocks, market, args.cost, end)
+
+    trades = None
+    if reason is None:
+        trades, reason = _news_trades(args, border)
+    if trades is None:
+        news = {"reason": reason}
+    else:
+        named = trades["symbol"].value_counts().index[:MAX_DOWNLOADS]  # the ones with the most trades
+        news = evaluate_with_news(chosen, trades, load_bars(named), market[market.index < end],
+                                  HORIZON_SESSIONS[args.horizon], args.cost)
+    _record("strategies", strategies=chosen, horizon=args.horizon,
+            verdict={name: row["verdict"] for name, row in news.get("rows", {}).items()})
+    return {"horizon": args.horizon, "cost_bps": args.cost, "strategies": chosen, "alone": alone, "news": news}
+
+
+def cmd_portfolios(args, live, target) -> dict:
+    """Compare listed strategy ETFs over one complete calendar year."""
+    from src.services.market_hours import EXCHANGES, last_session_day
+    from src.services.price_archive import load_bars
+    from src.strategies.portfolio_comparison import ETF_PAIRS, compare_etfs, year_bounds
+
+    last = last_session_day(next(exchange for exchange in EXCHANGES if exchange.code == "NYC"), datetime.now(UTC))
+    if args.year > last.year or year_bounds(args.year)[1].date() > last:
+        raise UsageError("choose a completed trading year")
+    symbols = {symbol for pair in ETF_PAIRS.values() for symbol in pair}
+    result = compare_etfs(load_bars(symbols, "max", until=last), args.year)
+    if all("reason" in row for row in result["rows"].values()):
+        raise UsageError(f"no ETF pair has a complete price history for {args.year}")
+    return result
+
+
+def cmd_signals(args, live, target) -> dict:
+    """What the strategies would trade at the next open of New York. Needs no database."""
+    from datetime import UTC
+
+    from src.services.market_hours import EXCHANGES, last_session_day
+    from src.services.price_archive import load_bars
+    from src.strategies.outlook import current_signals
+    from src.strategies.universe import large_us_stocks
+
+    last = last_session_day(next(exchange for exchange in EXCHANGES if exchange.code == "NYC"), datetime.now(UTC))
+    signals = current_signals(load_bars(large_us_stocks(), "5y", until=last), last)
+    if not signals["stocks"]:
+        raise UsageError("no prices of the last session could be loaded - try again later")
+    return signals
+
+
 def cmd_params(args, live, target) -> dict:
     from src.services.backtest import PARAMETERS, default_parameters
 
@@ -668,8 +805,36 @@ def show(command: str, result: dict) -> None:
             print(f"         {row['verdict']}", *(
                 [f"({row['difference_bps']:+.1f} bp a day, {row['difference_low']:+.0f} .. "
                  f"{row['difference_high']:+.0f})"] if "difference_bps" in row else []))
+    elif command == "strategies":
+        alone, news = result["alone"], result["news"]
+        print(f"alone: {alone['stocks']} stocks, {alone['from']} to {alone['to']}, beyond their average after costs")
+        for name, card in alone["rows"].items():
+            print(f"  {name:36}", _short_card(card))
+        if "reason" in news:
+            print("with news: not possible,", news["reason"])
+            return
+        print(f"news alone, {news['from']} to {news['to']}, {result['horizon']}: {_short_card(news['news'])}")
+        for name, row in news["rows"].items():
+            print(f"  {name:36} alone {_short_card(row['alone'])}")
+            print(f"  {'':36} both  {_short_card(row['together'])}  -> {row['verdict']}")
+    elif command == "portfolios":
+        print(f"USD total returns, {result['from']} to {result['to']}")
+        for name, row in result["rows"].items():
+            label = f"{name:28} {row['fund']}/{row['benchmark']}"
+            if "reason" in row:
+                print(f"{label}: {row['reason']}")
+                continue
+            print(f"{label}: {row['fund_return']:+.2%} vs {row['benchmark_return']:+.2%}"
+                  f"  ({100 * row['excess_return']:+.2f} pp)")
     else:
         print(json.dumps(result, indent=2, ensure_ascii=False))
+
+
+def _short_card(card: dict) -> str:
+    if not card["trades"]:
+        return "no trades"
+    return (f"{card['trades']:6d} trades  hit {card['hit_rate']:5.1%}  net {card['net_bps']:+7.1f} bp "
+            f"[{card['net_bps_low']:+.0f} .. {card['net_bps_high']:+.0f}]  {card['verdict']}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -715,6 +880,14 @@ def build_parser() -> argparse.ArgumentParser:
     tuning.add_argument("--grid", action="append", required=True, metavar="NAME=V1,V2")
     tuning.add_argument("--horizon", choices=("1d", "5d", "20d"), default="1d")
     tuning.add_argument("--top", type=positive, default=10)
+    strategies = add("strategies", cmd_strategies, "known trading strategies, alone and with the news",
+                     window=True, evaluation=True)
+    strategies.add_argument("--only", metavar="ID,ID", help="strategies to test (default: all with a rule)")
+    strategies.add_argument("--horizon", choices=("1d", "5d", "20d"), default="5d",
+                            help="of the news trades (default 5d)")
+    add("portfolios", cmd_portfolios, "calendar-year comparisons of listed strategy ETFs").add_argument(
+        "--year", type=int, required=True, help="completed calendar year")
+    add("signals", cmd_signals, "what the strategies would trade at the next open")
     verify = add("verify", cmd_verify, "final check on the newest days", evaluation=True)
     verify.add_argument("--set", action="append", metavar="NAME=VALUE")
     return parser
@@ -726,7 +899,7 @@ def main(argv: list[str] | None = None) -> int:
     logger.setLevel(logging.INFO)
     try:
         live = target = None
-        if args.command != "params":
+        if args.command not in ("params", "signals", "strategies", "portfolios"):
             live = live_url()
             target = use_backtest_database(live)
             if args.command != "init":

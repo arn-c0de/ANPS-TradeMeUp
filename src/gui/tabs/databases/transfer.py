@@ -19,6 +19,7 @@ from src.gui.access import MAX_IMPORT_BYTES
 from src.gui.utils.time_format import day_end, day_start
 from src.models.database import engine as _engine
 from src.models.news_fingerprint import NewsFingerprint
+from src.utils.redact import redact_text
 
 from .history import _load_history, _record_event
 from .records import _invalidate_db_stats
@@ -202,7 +203,7 @@ def _validate_import(obj: object) -> tuple[dict | None, str | None]:
         return None, "Invalid file: not a TradeMeUp export (.tmu)."
     if obj.get("format_version") != EXPORT_FORMAT_VERSION:
         return None, (
-            f"Unsupported format version '{obj.get('format_version')}'. "
+            f"Unsupported format version '{_sanitise_str(obj.get('format_version'), 32)}'. "
             f"Expected '{EXPORT_FORMAT_VERSION}'."
         )
 
@@ -230,8 +231,9 @@ def _validate_import(obj: object) -> tuple[dict | None, str | None]:
 
 
 def _sanitise_str(val: Any, max_len: int = 200) -> str:
-    """Return a safe printable string, truncated to max_len."""
-    return str(val)[:max_len].encode("ascii", errors="replace").decode("ascii")
+    """Redact credentials before shortening metadata for display or storage."""
+    text = redact_text(str(val))
+    return "".join(char if " " <= char <= "~" else "?" for char in text[:max_len])
 
 
 def _coerce_row(row_dict: dict, tbl: str) -> dict:

@@ -1,8 +1,12 @@
-"""Shared query for comparing predictions with their realised outcomes."""
-from sqlalchemy import Row, and_, case, func, select
+"""Shared queries for comparing predictions with their realised outcomes."""
+from datetime import UTC, datetime
+
+from sqlalchemy import Row, and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from src.models.predictions import Prediction, PredictionOutcome
+from src.services.event_calendar import running_since
+from src.services.horizon_outcomes import HORIZON_SESSIONS
 
 
 def followed_position():
@@ -15,6 +19,19 @@ def followed_position():
 
     up, flat, down = probability("up"), probability("flat"), probability("down")
     return case((and_(up > down, up > flat), 1), (and_(down > up, down > flat), -1))
+
+
+def still_running(now: datetime | None = None):
+    """Condition for predictions whose horizon has not ended."""
+    now = now or datetime.now(UTC)
+    return and_(
+        or_(*(and_(Prediction.horizon == horizon, Prediction.created_at > running_since(horizon, now))
+              for horizon in HORIZON_SESSIONS)),
+        ~select(PredictionOutcome.outcome_id).where(
+            PredictionOutcome.prediction_id == Prediction.prediction_id,
+            PredictionOutcome.horizon_return.is_not(None),
+        ).exists(),
+    )
 
 
 def recent_model_versions(db: Session, limit: int) -> list[str]:

@@ -6,7 +6,7 @@ from dash import ALL, Input, Output, State, html
 from dash.exceptions import PreventUpdate
 from sqlalchemy import select
 
-from src.gui.utils.callbacks import safe_callback
+from src.gui.utils.callbacks import handle_private_callback_error, safe_callback
 from src.gui.utils.icons import icon
 from src.gui.utils.ticks import live_callback, tab_tick
 from src.models.database import get_scoped_session
@@ -60,6 +60,7 @@ def register_overview_callbacks(app) -> None:
          Output("portfolio-broker-names", "children"), Output("portfolio-highlights", "children")],
         [*_REFRESH, *_FILTERS, Input("portfolio-combine", "value"), Input("portfolio-sort", "value")],
         prevent_initial_call=True,
+        on_error=handle_private_callback_error,
     )
     @serve_stale()
     def update_overview(_tick, _changed, base, brokers, sectors, text, combine, sort_by):
@@ -89,7 +90,11 @@ def register_overview_callbacks(app) -> None:
             _highlights(holdings),
         )
 
-    @live_callback(app, Output("portfolio-news", "children"), [*_REFRESH, *_FILTERS], prevent_initial_call=True)
+    @live_callback(
+        app, Output("portfolio-news", "children"), [*_REFRESH, *_FILTERS],
+        prevent_initial_call=True,
+        on_error=handle_private_callback_error,
+    )
     @serve_stale()
     def update_news(_tick, _changed, base, brokers, sectors, text):
         return holdings_news(_filter(load_portfolio(base).holdings, brokers, sectors, text))
@@ -98,6 +103,7 @@ def register_overview_callbacks(app) -> None:
         app, [Output("portfolio-history", "figure"), Output("portfolio-history-note", "children"),
               Output("portfolio-splits", "children")],
         [*_REFRESH, *_FILTERS, Input("portfolio-period", "value")], prevent_initial_call=True,
+        on_error=handle_private_callback_error,
     )
     @serve_stale()
     def update_history(_tick, _changed, base, brokers, sectors, text, period):
@@ -158,6 +164,7 @@ def register_advice_callbacks(app) -> None:
          Input("portfolio-fee-order", "value"), Input("portfolio-whole-shares", "value"),
          Input("portfolio-emergency-mode", "value")],
         prevent_initial_call=True,
+        on_error=handle_private_callback_error,
     )
     @serve_stale()
     def update_advice(_tick, _changed, base, budget, *settings):
@@ -171,6 +178,7 @@ def register_advice_callbacks(app) -> None:
          Input("portfolio-limit-risk", "value"), Input("portfolio-fee-order", "value"),
          Input("portfolio-whole-shares", "value")],
         prevent_initial_call=True,
+        on_error=handle_private_callback_error,
     )
     @serve_stale()
     def update_emergency(_tick, _changed, base, mode, needed, *settings):
@@ -188,7 +196,7 @@ def register_advice_callbacks(app) -> None:
         running=[(Output("prediction-portfolio", "style"), {"visibility": "hidden"}, {})],
         prevent_initial_call=True,
     )
-    @safe_callback(default_return=None)
+    @safe_callback(default_return=None, log_traceback=False)
     @serve_stale()
     def show_in_prediction(shown, base, budget, *settings):
         if not shown or not shown.get("prediction_id"):
@@ -214,7 +222,7 @@ def register_advice_callbacks(app) -> None:
         [State("pred-entity-filter", "value"), State("pred-entity-filter", "options")],
         prevent_initial_call=True,
     )
-    @safe_callback()
+    @safe_callback(log_traceback=False)
     @serve_stale()
     def filter_predictions(clicks, chosen, options):
         """Limit the predictions to the user's holdings; a second click shows all again."""

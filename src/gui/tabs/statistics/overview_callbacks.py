@@ -197,6 +197,16 @@ def register_filter_callbacks(app) -> None:
         kept = _filter_after_date_change(start_date, end_date, active_filter)
         return dash.no_update if kept == active_filter else kept
 
+    # Another choice empties the field, so that the same hours can be entered again
+    app.clientside_callback(
+        """function(active) {
+            return (active || '').startsWith('custom-') ? window.dash_clientside.no_update : null;
+        }""",
+        Output("custom-hours-input", "value"),
+        Input("active-filter-store", "data"),
+        prevent_initial_call=True,
+    )
+
     @app.callback(
         [Output("quick-1h", "outline"),
          Output("quick-12h", "outline"),

@@ -1,5 +1,6 @@
 """Logos of securities: the right company, or initials, and no request that names it."""
 import json
+import os
 import re
 
 import pytest
@@ -54,6 +55,21 @@ def test_own_images_come_first(no_own_logos):
     (no_own_logos / "MSFT.png").write_bytes(b"x" * (logos._MAX_BYTES + 1))
     assert logos.find_logo("AAPL") == "data:image/png;base64,cG5n"
     assert set(logos._own_logos()) == {"AAPL"}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX links")
+@pytest.mark.parametrize("method", ["symlink_to", "hardlink_to"])
+def test_linked_files_are_not_embedded_as_logos(no_own_logos, monkeypatch, method):
+    directory = no_own_logos / "logos"
+    directory.mkdir()
+    monkeypatch.setattr(logos, "OWN_LOGOS", directory)
+    target = no_own_logos / "fixture.txt"
+    target.write_bytes(b"synthetic fixture")
+    getattr(directory / "CUSTOM.png", method)(target)
+    (directory / "aapl.png").write_bytes(b"png")
+
+    assert logos.find_logo("CUSTOM") is None
+    assert logos.find_logo("AAPL") == "data:image/png;base64,cG5n"
 
 
 def test_label_falls_back_to_the_symbol():

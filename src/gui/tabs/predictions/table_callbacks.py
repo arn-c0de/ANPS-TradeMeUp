@@ -8,6 +8,8 @@ from dash import ALL, Input, Output, State, html
 from dash.exceptions import PreventUpdate
 
 from src.gui.utils.callbacks import safe_callback
+from src.gui.utils.date_filter import follow_today, keep_preset
+from src.gui.utils.filter_reset import register_filter_reset
 from src.gui.utils.key_figures import NO_FIGURES
 from src.gui.utils.task_queue import TaskStatus, get_task_queue
 from src.gui.utils.ticks import (
@@ -29,6 +31,17 @@ logger = logging.getLogger(__name__)
 
 
 def register_table_callbacks(app) -> None:
+    follow_today(app, "pred-date-filter", "predictions")
+    keep_preset(app, "pred-date-filter")
+    register_filter_reset(app, "pred-reset-filters", "pred-date-filter", 7, {
+        "pred-entity-filter": None, "pred-horizon-filter": "5d", "pred-surprise-filter": "all",
+        "pred-confidence-filter": 0})
+    app.clientside_callback(
+        "function(value) { return value ? `Min Confidence: ${value}%` : 'Min Confidence'; }",
+        Output("pred-confidence-label", "children"),
+        Input("pred-confidence-filter", "value"),
+    )
+
     @live_callback(
         app,
         Output("pred-entity-filter", "options"),

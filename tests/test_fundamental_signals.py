@@ -1,9 +1,11 @@
 """Figures from company reports must count only once filed, in the version filed then."""
 import json
+from unittest.mock import Mock
 
 import numpy as np
 import pandas as pd
 import pytest
+import requests
 
 from src.ml import fundamental_signals as fs
 from src.services import sec_edgar
@@ -104,8 +106,9 @@ class Response:
 def test_reports_are_downloaded_once_and_without_personal_details(monkeypatch, tmp_path):
     calls = []
 
-    def get(url, headers, timeout, *, allow_redirects, stream):
+    def get(url, headers, timeout, *, allow_redirects, stream, hooks):
         assert allow_redirects is False and stream is True
+        assert callable(hooks["response"])
         calls.append((url, headers["User-Agent"]))
         if url == sec_edgar.TICKERS_URL:
             return Response(200, {"0": {"cik_str": 7, "ticker": "BRK-B"}})
@@ -130,11 +133,30 @@ def test_the_list_of_companies_has_one_share_each_and_no_funds(monkeypatch, tmp_
     assert sec_edgar.EdgarClient(cache_dir=tmp_path).largest_companies(9) == ["GOOGL", "AAA", "BBB"]
 
 
-@pytest.mark.parametrize("status", [302, 403, 429])
+@pytest.mark.parametrize("status", [403, 429])
 def test_a_refusal_stops_instead_of_asking_again(monkeypatch, tmp_path, status):
     monkeypatch.setattr(sec_edgar.requests, "get", lambda *_, **__: Response(status))
     with pytest.raises(sec_edgar.EdgarRefusedError):
         sec_edgar.EdgarClient(cache_dir=tmp_path).company_facts("AAPL")
+    assert not list(tmp_path.iterdir())
+
+
+def test_edgar_closes_redirect_before_reading_the_body(monkeypatch, tmp_path):
+    response = requests.Response()
+    response.status_code = 302
+    response.headers["Location"] = "https://redirect.test/company_tickers.json"
+    response.raw = Mock()
+    send = Mock(return_value=response)
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+
+    with pytest.raises(sec_edgar.EdgarRefusedError, match="302"):
+        sec_edgar.EdgarClient(cache_dir=tmp_path).company_facts("AAPL")
+
+    send.assert_called_once()
+    assert send.call_args.args[0].url == sec_edgar.TICKERS_URL
+    response.raw.read.assert_not_called()
+    response.raw.stream.assert_not_called()
+    response.raw.close.assert_called_once()
     assert not list(tmp_path.iterdir())
 
 

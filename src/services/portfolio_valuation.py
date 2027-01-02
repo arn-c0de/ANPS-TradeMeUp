@@ -8,6 +8,7 @@ from datetime import date, timedelta
 import pandas as pd
 from sqlalchemy import select
 
+from src.ml.fundamental_signals import paid_prices
 from src.models.database import get_scoped_session
 from src.models.portfolio import PortfolioAsset, PortfolioCash, PortfolioTransaction
 from src.services.market_data import MINOR_UNITS, market_data, period_covering
@@ -31,12 +32,15 @@ def quote_price(quote: dict | None) -> tuple[float, str] | None:
     return quote["price"], currency
 
 
-def daily_closes(symbol: str, period: str) -> pd.Series | None:
-    """Closing prices by calendar day at the exchange."""
+def daily_closes(symbol: str, period: str, as_paid: bool = False) -> pd.Series | None:
+    """Closing prices by calendar day at the exchange.
+
+    Yahoo lowers past prices by later dividends; ``as_paid`` undoes that.
+    """
     bars = market_data.get_historical_data(symbol, period=period, interval="1d")
     if bars is None or "Close" not in bars:
         return None
-    closes = bars["Close"].dropna()
+    closes = paid_prices(bars.dropna(subset=["Close"])) if as_paid else bars["Close"].dropna()
     closes.index = pd.DatetimeIndex(closes.index).tz_localize(None).normalize().as_unit("ns")
     closes = closes[~closes.index.duplicated(keep="last")].sort_index()
     return closes if not closes.empty else None
@@ -427,7 +431,7 @@ def unrecorded_splits(portfolio: Portfolio) -> list[tuple[str, str, date, float]
         period = period_covering(min(days, MAX_HISTORY_DAYS) + 7)
         bars = market_data.get_historical_data(symbol, period=period, interval="1d")
         quote = market_data.get_live_price(symbol)
-        priced, closes = quote_price(quote), daily_closes(symbol, period)
+        priced, closes = quote_price(quote), daily_closes(symbol, period, as_paid=True)
         if bars is None or "Stock Splits" not in bars or not priced or closes is None:
             continue
         native = portfolio.fx.rate(priced[1])

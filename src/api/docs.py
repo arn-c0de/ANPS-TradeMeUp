@@ -1,4 +1,10 @@
 """OpenAPI documentation served with integrity-checked browser assets."""
+import re
+from base64 import b64encode
+from hashlib import sha256
+from html import escape
+from urllib.parse import quote
+
 from fastapi import APIRouter, Request
 from fastapi.openapi.docs import (
     get_redoc_html,
@@ -19,41 +25,55 @@ _INTEGRITY = {
     _REDOC_JS: "sha384-TMQPFDjH2gQ6dm60e/+0G7pDvP0PcU4gm/CezzXOY2oUOn/JCugXuduWXQnMkYqJ",
 }
 _OAUTH_REDIRECT = "/docs/oauth2-redirect"
+_INLINE_SCRIPT = re.compile(r"<script>(.*?)</script>", re.DOTALL)
 
 
-def _with_integrity(page: HTMLResponse) -> HTMLResponse:
+def _docs_path(request: Request, path: str) -> str:
+    # FastAPI places these URLs in both HTML attributes and JavaScript strings.
+    prefix = request.scope.get("root_path", "").strip("/")
+    parts = (prefix, path.lstrip("/"))
+    return quote("/" + "/".join(part for part in parts if part), safe="/%")
+
+
+def _secure_docs(page: HTMLResponse, *, script_url: str | None = None) -> HTMLResponse:
     html = page.body.decode("utf-8")
     for url, digest in _INTEGRITY.items():
         html = html.replace(f'"{url}"', f'"{url}" integrity="{digest}" crossorigin="anonymous"')
-    return HTMLResponse(html)
+    scripts = [script_url] if script_url else []
+    for script in _INLINE_SCRIPT.findall(html):
+        digest = b64encode(sha256(script.encode("utf-8")).digest()).decode("ascii")
+        scripts.append(f"'sha256-{digest}'")
+    sources = " ".join(scripts) or "'none'"
+    csp = f"base-uri 'none'; frame-ancestors 'none'; object-src 'none'; script-src-elem {sources}; script-src-attr 'none'"
+    return HTMLResponse(html, headers={"Content-Security-Policy": csp})
 
 
 @router.get("/docs", response_class=HTMLResponse)
 def swagger_docs(request: Request) -> HTMLResponse:
-    prefix = request.scope.get("root_path", "").rstrip("/")
-    return _with_integrity(get_swagger_ui_html(
-        openapi_url=f"{prefix}{request.app.openapi_url}",
-        title=f"{request.app.title} - Swagger UI",
+    page = get_swagger_ui_html(
+        openapi_url=_docs_path(request, request.app.openapi_url),
+        title=escape(f"{request.app.title} - Swagger UI"),
         swagger_js_url=_SWAGGER_JS,
         swagger_css_url=_SWAGGER_CSS,
         swagger_favicon_url="data:,",
-        oauth2_redirect_url=f"{prefix}{_OAUTH_REDIRECT}",
+        oauth2_redirect_url=_docs_path(request, _OAUTH_REDIRECT),
         swagger_ui_parameters={"validatorUrl": None},
-    ))
+    )
+    return _secure_docs(page, script_url=_SWAGGER_JS)
 
 
 @router.get(_OAUTH_REDIRECT, response_class=HTMLResponse)
 def swagger_oauth_redirect() -> HTMLResponse:
-    return get_swagger_ui_oauth2_redirect_html()
+    return _secure_docs(get_swagger_ui_oauth2_redirect_html())
 
 
 @router.get("/redoc", response_class=HTMLResponse)
 def redoc_docs(request: Request) -> HTMLResponse:
-    prefix = request.scope.get("root_path", "").rstrip("/")
-    return _with_integrity(get_redoc_html(
-        openapi_url=f"{prefix}{request.app.openapi_url}",
-        title=f"{request.app.title} - ReDoc",
+    page = get_redoc_html(
+        openapi_url=_docs_path(request, request.app.openapi_url),
+        title=escape(f"{request.app.title} - ReDoc"),
         redoc_js_url=_REDOC_JS,
         redoc_favicon_url="data:,",
         with_google_fonts=False,
-    ))
+    )
+    return _secure_docs(page, script_url=_REDOC_JS)

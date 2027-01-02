@@ -7,7 +7,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from src.gui.utils.plot_theme import message_figure
-from src.gui.utils.time_format import sum_by_local_time
+from src.gui.utils.time_format import local_time, sum_by_local_time
 from src.models.analysis import ImpactScore
 from src.models.data_quality import DataQualityScore
 from src.models.processed_news import ProcessedNews, sentiment_overall_sql
@@ -213,7 +213,8 @@ def get_news_volume_chart(engine, date_range=None):
         if not volume_data:
             return message_figure("No data available yet<br>Run the pipeline to ingest news")
 
-        return news_volume_figure(sum_by_local_time(volume_data, hourly=hourly), hourly)
+        return news_volume_figure(sum_by_local_time(volume_data, hourly=hourly), hourly,
+                                  today=local_time(datetime.now(UTC)).date())
     except Exception as e:
         logger.error(f"Error creating news volume chart: {e}", exc_info=True)
         return message_figure(LOAD_FAILED)

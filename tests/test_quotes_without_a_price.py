@@ -3,6 +3,7 @@
 import sys
 from datetime import timedelta
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import requests
@@ -59,16 +60,34 @@ def test_a_stored_trade_survives_an_answer_without_a_price(provider, monkeypatch
 
 @pytest.mark.parametrize("status, outage", [(400, False), (401, True), (404, True), (429, True), (500, True)])
 def test_a_missing_model_is_a_failure_of_the_provider(status, outage):
-    error = RuntimeError("refused")
-    error.status_code = status
+    response = requests.Response()
+    response.status_code = status
+    error = requests.HTTPError("refused", response=response)
     assert is_provider_failure(error) is outage
 
 
 def test_a_redirect_is_no_reply_to_an_article(monkeypatch):
     service = LLMService.__new__(LLMService)
     service.ollama_base_url, service.model = "http://localhost:11434", "m"
-    reply = SimpleNamespace(raise_for_status=lambda: None, is_redirect=True)
-    monkeypatch.setattr(requests, "post", lambda *args, **kwargs: reply)
+    reply = requests.Response()
+    reply.status_code = 307
+    reply.headers["Location"] = "https://provider.test/new-path"
+    reply.raw = Mock()
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.test:3128")
+    monkeypatch.setenv("ALL_PROXY", "http://proxy.test:3128")
+    monkeypatch.setenv("NO_PROXY", "")
+    monkeypatch.delenv("no_proxy", raising=False)
+    sent = Mock(return_value=reply)
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", sent)
+
     with pytest.raises(requests.RequestException) as caught:
         service._generate_ollama("p", None, 0.1, 10)
+
     assert is_provider_failure(caught.value) and not isinstance(caught.value, ValueError)
+    sent.assert_called_once()
+    request = sent.call_args.args[0]
+    assert request.url == "http://localhost:11434/api/generate"
+    assert not requests.utils.select_proxy(request.url, sent.call_args.kwargs["proxies"])
+    reply.raw.stream.assert_not_called()
+    reply.raw.read.assert_not_called()
+    reply.raw.close.assert_called_once()

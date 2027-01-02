@@ -38,6 +38,8 @@ env/
 .env.*
 *.env
 !*.env.example
+.pgpass
+pgpass.conf
 
 # Database (never commit database files)
 trademeup.db
@@ -92,6 +94,11 @@ temp/
 *.tmp
 *.bak
 *.backup
+*.dump
+*.tmu
+*_backup_*.sql
+*_backup_*.zip
+.trademeup-partial.*
 backups/
 # Exported trades and broker statements are private
 *.csv

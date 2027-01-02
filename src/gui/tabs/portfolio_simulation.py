@@ -247,7 +247,7 @@ def _notes(result: SimulationResult) -> list:
         html.P(f"{held}Orders are executed at the next opening price after the decision. Prices include dividends. "
                "Taxes on gains not yet realized are not deducted from any line. Securities that are no longer "
                "listed have no prices and are never bought, which makes the result look slightly better. "
-               "The Portfolio tab suggests no amounts while the predictions are no better than a coin toss; "
+               "The Portfolio tab suggests no amounts while the predictions are no better than a coin toss or buying everything; "
                "the simulation trades anyway.", className="text-muted small"),
     ]
 
@@ -385,7 +385,10 @@ def register_callbacks(app):
         [Input("portfolio-sim-own-capital", "value"), Input("portfolio-currency-dropdown", "value"),
          tab_opened("simulations")],
     )
-    @safe_callback(default_return=(no_update, False, "Your portfolio could not be read. The entered amount is used."))
+    @safe_callback(
+        default_return=(no_update, False, "Your portfolio could not be read. The entered amount is used."),
+        log_traceback=False,
+    )
     @serve_stale()
     def fill_capital(own, currency, _opened):
         if not own:
@@ -411,8 +414,10 @@ def register_callbacks(app):
                  (Output("portfolio-sim-result", "style"), {"opacity": 0.4}, {})],
         prevent_initial_call=True,
     )
-    @safe_callback(default_return=dbc.Alert(
-        "The portfolio could not be simulated. Details are in the server log.", color="danger"))
+    @safe_callback(
+        default_return=dbc.Alert("The portfolio could not be simulated.", color="danger"),
+        log_traceback=False,
+    )
     def run_simulation(clicks, *values):
         if not clicks:
             raise PreventUpdate

@@ -84,7 +84,10 @@ def create_layout():
             ),
             dbc.Col(
                 dbc.Card([
-                    dbc.CardHeader(html.H5(icon_text("calendar", "Coming Up"))),
+                    dbc.CardHeader([
+                        html.H5(icon_text("calendar", "Coming Up")),
+                        html.A(["Calendar", icon("arrow-right", "ms-1")], href="#calendar", className="card-link small"),
+                    ]),
                     dbc.CardBody(html.Div(id="overview-calendar", className="load-area"), className="py-2"),
                 ], className="h-100"),
                 id="calendar-card", lg=4,

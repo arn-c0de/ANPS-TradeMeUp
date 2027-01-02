@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from functools import lru_cache
 from types import SimpleNamespace
+from typing import NamedTuple
 
 from sqlalchemy import Integer, cast, func, select
 from sqlalchemy.orm import Session
@@ -146,10 +147,15 @@ class Plan:
     limits: Limits
     rules: OrderRules
     paused: bool = False  # no purchases while the emergency mode is on
+    always_up: float | None = None  # how often buying all of them would have been right
 
     @property
     def failing(self) -> bool:
-        return signals_fail(self.hit_count, self.hit_rate)
+        return signals_fail(self.hit_count, self.hit_rate, self.always_up)
+
+    @property
+    def yardstick(self) -> str:
+        return yardstick(self.always_up)
 
     @property
     def spent(self) -> float:
@@ -163,7 +169,7 @@ class Plan:
     def obstacle(self, idea: Candidate) -> str:
         """Why no amount is suggested for an idea."""
         if self.failing:
-            return "the predictions were recently no better than a coin toss"
+            return f"the predictions were recently no better than {self.yardstick}"
         if self.paused:
             return "purchases are paused by the emergency mode"
         if self.budget <= 0:
@@ -329,14 +335,22 @@ def load_evidence(db: Session, signals: Iterable[Signal]) -> dict[str, list[dict
         key=lambda article: article["published_at"], reverse=True) for entity, news_ids in wanted.items()}
 
 
-def load_hit_rate(db: Session) -> tuple[int, float | None]:
-    """Number of recently ended predictions of a rise or fall, and the share that was right.
+class HitRate(NamedTuple):
+    """Recently ended predictions of a rise or fall, the share that was right, and that of rising prices."""
+    count: int
+    rate: float | None
+    always_up: float | None = None
+
+
+def load_hit_rate(db: Session) -> HitRate:
+    """How often recent predictions of a rise or fall were right, and buying all of them would have been.
 
     "Flat" is right in about a third of the cases by chance, and gives no signal.
     Counted as well, it pulled good signals below the 50% of a coin toss.
     """
-    count, rate = db.execute(
-        select(func.count(), func.avg(cast(PredictionOutcome.horizon_correct, Integer)))
+    count, rate, always_up = db.execute(
+        select(func.count(), func.avg(cast(PredictionOutcome.horizon_correct, Integer)),
+               func.avg(cast(PredictionOutcome.horizon_return > 0, Integer)))
         .join(Prediction, Prediction.prediction_id == PredictionOutcome.prediction_id)
         .where(
             PredictionOutcome.horizon_correct.is_not(None),
@@ -346,7 +360,7 @@ def load_hit_rate(db: Session) -> tuple[int, float | None]:
             followed_position().is_not(None),
         )
     ).one()
-    return count, None if rate is None else float(rate)
+    return HitRate(count, *(None if share is None else float(share) for share in (rate, always_up)))
 
 
 def load_activity(db: Session) -> tuple[int, datetime | None]:
@@ -361,9 +375,23 @@ def load_activity(db: Session) -> tuple[int, datetime | None]:
     )).one()
 
 
-def signals_fail(count: int, rate: float | None) -> bool:
-    """Whether enough predictions have ended to see that they are no better than chance."""
-    return count >= MIN_SCORED and rate is not None and rate <= 0.5
+def signals_fail(count: int, rate: float | None, always_up: float | None = None) -> bool:
+    """Whether enough predictions have ended to see that they are of no use.
+
+    They have to beat a coin toss, and buying the same securities without any news:
+    while most prices rise, calls of a rise are right more often than not by themselves.
+    """
+    return count >= MIN_SCORED and rate is not None and rate <= max(0.5, always_up or 0.0)
+
+
+def may_be_luck(count: int, rate: float, always_up: float | None = None) -> bool:
+    """Whether the lead is less than two standard errors. Calls of one day move together, so it is a lower limit."""
+    return rate - max(0.5, always_up or 0.0) < 2 * (0.25 / count) ** 0.5
+
+
+def yardstick(always_up: float | None) -> str:
+    """What the hit rate has to beat, in words."""
+    return f"buying all of them ({always_up:.0%})" if (always_up or 0.0) > 0.5 else "a coin toss"
 
 
 def sector_values(holdings: Iterable[Holding], estimate: bool = False) -> dict[str, float]:
@@ -422,6 +450,11 @@ def allocate(
         amount = min(max(left * weight / remaining - fee, smallest), left - fee,
                      room(candidate, total, sectors, limits))
         amount = _tradable(amount, candidate.price, rules)
+        if amount < smallest and rules.whole_shares:
+            # Its part of the money buys no whole share, but the money may
+            amount = _tradable(math.ceil(smallest / candidate.price - 1e-9) * candidate.price, candidate.price, rules)
+            if amount > min(left - fee, room(candidate, total, sectors, limits)) + 1e-9:
+                amount = 0.0
         remaining -= weight
         if amount < smallest:
             continue
@@ -533,14 +566,14 @@ def make_plan(base: str, budget: float | None, limits: Limits, rules: OrderRules
     budget = max(cash if budget is None else budget, 0.0)
     with get_scoped_session() as db:
         signals = load_signals(db)
-        hit_count, hit_rate = load_hit_rate(db)
+        hits = HitRate(*load_hit_rate(db))
     holdings = link_news(combine_brokers(portfolio.holdings), signals)
     ideas = find_ideas(signals, holdings, portfolio.fx)
     # Cash that is not to be invested is still part of what the user owns
     capital = sum(holding.worth for holding in holdings) + max(budget, cash)
-    failing = signals_fail(hit_count, hit_rate)
+    failing = signals_fail(*hits)
     if paused or failing:
         budget = 0.0
     advice, orders = advise(holdings, signals, ideas, budget, limits, rules, capital, not failing)
-    return Plan(portfolio, holdings, signals, ideas, advice, orders, budget, cash, hit_count, hit_rate,
-                capital, limits, rules, paused)
+    return Plan(portfolio, holdings, signals, ideas, advice, orders, budget, cash, hits.count, hits.rate,
+                capital, limits, rules, paused, hits.always_up)

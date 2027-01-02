@@ -1,0 +1,291 @@
+{
+  "category": "Mean reversion",
+  "researched": "2027-01-02",
+  "strategies": [
+    {
+      "id": "rsi_2_pullback",
+      "name": "RSI(2) Pullback",
+      "aliases": [
+        "Connors RSI(2) Strategy",
+        "Two-Day RSI Mean Reversion"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "Buy a sharp short-term pullback while a stock or equity ETF is still in a longer-term uptrend. Sell when the price recovers above its short moving average.",
+      "entry": "While flat, buy at the next session's open if the current close is above its 200-session simple moving average and Wilder's 2-session RSI is below 10. A common stricter threshold is 5.",
+      "exit": "Sell at the next session's open after the first close above the 5-session simple moving average following entry.",
+      "steps": [
+        "Choose liquid stocks or equity ETFs with at least 200 sessions of history.",
+        "Calculate Wilder's RSI(2) and the 5- and 200-session averages after every close.",
+        "Buy at the next open when both entry conditions qualify.",
+        "Check the 5-session exit each evening and include opening slippage in the test."
+      ],
+      "risks": [
+        "The selloff can turn into a trend reversal.",
+        "Overnight gaps can erase the apparent entry advantage.",
+        "A few large losses can outweigh many small rebounds."
+      ],
+      "holding": "Usually a few sessions, with no fixed maximum under this rule.",
+      "data_needed": "daily",
+      "difficulty": "beginner",
+      "evidence": "weak",
+      "evidence_note": "Connors reported favorable historical results and a later SPY test found smaller average trades with next-open fills, leaving broad independent evidence after realistic costs limited.",
+      "sources": [
+        {
+          "title": "StockCharts ChartSchool — RSI(2)",
+          "url": "https://chartschool.stockcharts.com/table-of-contents/trading-strategies-and-models/trading-strategies/rsi-2"
+        },
+        {
+          "title": "Past Performance Lab — Connors RSI(2) Backtest",
+          "url": "https://www.pastperformancelab.com/p/connors-rsi-2-backtest-vs-buy-and-hold"
+        }
+      ]
+    },
+    {
+      "id": "bollinger_band_reentry",
+      "name": "Bollinger Band Re-entry",
+      "aliases": [
+        "Bollinger Band Fade",
+        "Bollinger Band Mean Reversion"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "Buy after a close outside the lower Bollinger Band is followed by a close back inside. The middle band serves as the recovery target.",
+      "entry": "Use a 20-session simple moving average and bands two population standard deviations above and below it. While flat, buy at the next open if yesterday closed below yesterday's lower band and today closes at or above today's lower band but below today's middle band.",
+      "exit": "Sell at the next open after a close at or above the middle band or a close below the lower band, whichever occurs first. These are explicit choices for the re-entry variant.",
+      "steps": [
+        "Calculate the three bands from the latest 20 closes.",
+        "Compare each close with the bands calculated for its own session.",
+        "Buy after the re-entry signal at the next open.",
+        "Check both closing-price exits daily and include spread and slippage."
+      ],
+      "risks": [
+        "Prices can keep falling along the lower band in a downtrend.",
+        "An overnight gap can overshoot the failure exit.",
+        "Results can be sensitive to the band width and market regime."
+      ],
+      "holding": "Several sessions to a few weeks.",
+      "data_needed": "daily",
+      "difficulty": "beginner",
+      "evidence": "weak",
+      "evidence_note": "Published tests of related Bollinger Band rules generally failed to beat buy-and-hold after costs, and the specific re-entry and middle-band exit lack broad validation.",
+      "sources": [
+        {
+          "title": "John Bollinger — Bollinger Band Rules",
+          "url": "https://www.bollingerbands.com/bollinger-band-rules"
+        },
+        {
+          "title": "Fidelity — Bollinger Bands",
+          "url": "https://www.fidelity.com/learning-center/trading-investing/technical-analysis/technical-indicator-guide/bollinger-bands?cxd=d83cu4"
+        },
+        {
+          "title": "Lento, Gradojevic and Wright — Investment Information Content in Bollinger Bands?",
+          "url": "https://ideas.repec.org/a/taf/raflxx/v3y2007i4p263-267.html"
+        }
+      ]
+    },
+    {
+      "id": "weekly_short_term_reversal",
+      "name": "Weekly Short-Term Reversal",
+      "aliases": [
+        "Weekly Loser–Winner Reversal",
+        "Cross-Sectional Short-Term Reversal"
+      ],
+      "style": "swing",
+      "direction": "neutral",
+      "summary": "Buy the stocks that fell most relative to their peers over the past week and short the strongest performers. The strategy tests whether some of those relative moves unwind over the following week.",
+      "entry": "At the last close of each trading week, rank a predefined liquid stock universe by its trailing five-session total return. At the next open, go long the bottom quintile and short the top quintile, equal-weighted within each side and with equal dollars on each side.",
+      "exit": "At the next weekly rebalance open, close positions outside the new qualifying quintiles and resize retained positions to the new equal weights.",
+      "steps": [
+        "Use a historical stock universe that includes delistings and select liquid names using information known at the time.",
+        "Compute and rank five-session returns.",
+        "Build equal-dollar long and short baskets at the next open.",
+        "Rebalance weekly and charge spreads, market impact and stock borrow."
+      ],
+      "risks": [
+        "Turnover can absorb much of the gross return.",
+        "Some losers are repricing on material news and keep falling.",
+        "Equal dollars can still leave market, sector and short-squeeze exposure."
+      ],
+      "holding": "One week per ranking cycle.",
+      "data_needed": "daily",
+      "difficulty": "advanced",
+      "evidence": "supported",
+      "evidence_note": "Academic studies replicated short-horizon reversal, but de Groot, Huij and Zhou found that net results depended heavily on liquidity and turnover, especially when small caps were included.",
+      "sources": [
+        {
+          "title": "Lehmann — Fads, Martingales, and Market Efficiency",
+          "url": "https://www.nber.org/papers/w2533"
+        },
+        {
+          "title": "de Groot, Huij and Zhou — Another Look at Trading Costs and Short-Term Reversal Profits",
+          "url": "https://www.sciencedirect.com/science/article/abs/pii/S0378426611002263"
+        }
+      ]
+    },
+    {
+      "id": "internal_bar_strength",
+      "name": "Internal Bar Strength Reversal",
+      "aliases": [
+        "IBS",
+        "Daily Close Location Reversal"
+      ],
+      "style": "swing",
+      "direction": "both",
+      "summary": "Use the close's position within the day's range to flag a potential one-session reversal in equity ETFs. A close near the low signals a long and a close near the high signals a short.",
+      "entry": "Compute IBS as (close minus low) divided by (high minus low). Skip zero-range sessions. Go long at IBS of 0.20 or less and short at IBS of 0.80 or more. The published test uses signal-close to next-close returns. To trade from completed daily bars, use the next open and measure that change separately.",
+      "exit": "For the published measurement, close at the following session's close. For the next-open implementation, exit at the close of the session in which the position was opened.",
+      "steps": [
+        "Select liquid equity index ETFs.",
+        "Compute IBS for each completed daily bar.",
+        "Apply the thresholds and record the price at which each signal could actually be executed.",
+        "Close on schedule and compare next-open results with the published close-to-close benchmark after costs."
+      ],
+      "risks": [
+        "Final daily highs, lows and closes can change after the closing order cutoff.",
+        "The overnight move can account for part of the published effect.",
+        "Frequent trades amplify spreads, slippage and borrow costs."
+      ],
+      "holding": "One close-to-close session in the study, or one open-to-close session with next-open execution.",
+      "data_needed": "daily",
+      "difficulty": "intermediate",
+      "evidence": "mixed",
+      "evidence_note": "Pagonidis found a close-to-close effect in many U.S.-listed equity ETFs but a weaker or reversed effect in several local funds, making fill timing and frequent trading costs important.",
+      "sources": [
+        {
+          "title": "Pagonidis — The IBS Effect: Mean Reversion in Equity ETFs",
+          "url": "https://www.naaim.org/wp-content/uploads/2014/04/00V_Alexander_Pagonidis_The-IBS-Effect-Mean-Reversion-in-Equity-ETFs-1.pdf"
+        },
+        {
+          "title": "Cesar Alvarez — Internal Bar Strength for Mean Reversion",
+          "url": "https://alvarezquanttrading.com/blog/internal-bar-strength-for-mean-reversion/"
+        }
+      ]
+    },
+    {
+      "id": "multiple_down_days",
+      "name": "Multiple Down Days Dip Buy",
+      "aliases": [
+        "Connors Multiple Days Down",
+        "Four Down Days in Five"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "Buy several lower closes clustered within an established uptrend. This version counts down days in a five-session window and allows a pause in the decline.",
+      "entry": "While flat, buy an equity ETF at the next open if its close is above the 200-session simple moving average, below the 5-session simple moving average, and lower than the preceding close on at least four of the latest five sessions.",
+      "exit": "Sell at the next open after the ETF first closes above its 5-session simple moving average following entry.",
+      "steps": [
+        "Select liquid, unleveraged equity ETFs.",
+        "Compare each of the latest five closes with its own preceding close and count strict declines.",
+        "Check both moving-average filters and enter one position at the next open.",
+        "Review the exit each evening and account for overnight gaps."
+      ],
+      "risks": [
+        "A cluster of declines can be the start of a larger selloff.",
+        "Several equity ETFs can trigger together and concentrate market exposure.",
+        "Next-open prices can differ materially from signal closes."
+      ],
+      "holding": "Typically several sessions, with no fixed maximum under this rule.",
+      "data_needed": "daily",
+      "difficulty": "beginner",
+      "evidence": "weak",
+      "evidence_note": "Published practitioner tests include a short post-publication walk-forward and show why changing execution from the close to the open matters, while broad independent results after costs remain limited.",
+      "sources": [
+        {
+          "title": "High Probability ETF Trading For All — Walk-Forward Tests of Connors and Alvarez Rules",
+          "url": "https://hpetff.s3.amazonaws.com/High_Probability_ETF_Trading_For_All_2.6.pdf"
+        },
+        {
+          "title": "StockFetcher — Multiple Days Down Rule Transcription",
+          "url": "https://www.stockfetcher.com/forums/Filter-Exchange/HIGH-PROBABILITY-ETF-TRADING-BY-LARRY-CONNORS-GET-YOUR-FILTERS-HERE/93830"
+        }
+      ]
+    },
+    {
+      "id": "high_volume_panic_reversal",
+      "name": "High-Volume Panic Reversal",
+      "aliases": [
+        "Capitulation Bounce",
+        "Volume-Confirmed Selloff Fade"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "Buy after a large one-day decline accompanied by unusually high turnover. The trade targets a rebound when urgent selling has pushed the price down faster than buyers can absorb it.",
+      "entry": "For a fixed test variant, require an adjusted close-to-close loss of at least 8% and event-day volume at least two standard deviations above its mean over the previous 250 sessions, excluding the signal day. Buy at the next open if flat.",
+      "exit": "Sell at the close of the fifth trading session after the signal, counting the entry session as day one. The volume cutoff and five-session exit are test choices.",
+      "steps": [
+        "Select liquid stocks with 250 prior sessions of usable volume data.",
+        "Account for splits before comparing current volume with its history.",
+        "Flag stocks that pass both the return and volume thresholds.",
+        "Enter at the next open and record five-session results after spreads, slippage and any trading halts."
+      ],
+      "risks": [
+        "Earnings shocks, financing problems and insolvency can justify lasting repricing.",
+        "After sharp declines, bid-ask bounce can overstate backtested reversals.",
+        "Wide spreads and halts can make event-period fills unreliable."
+      ],
+      "holding": "Five sessions in this variant.",
+      "data_needed": "daily",
+      "difficulty": "intermediate",
+      "evidence": "mixed",
+      "evidence_note": "Kudryavtsev found reversals after large moves on abnormal volume, but Cox and Peterson found that liquidity and bid-ask bounce explained much of the reversal after large declines, leaving executable returns uncertain.",
+      "sources": [
+        {
+          "title": "Kudryavtsev — The Effect of Trading Volumes on Stock Returns Following Large Price Moves",
+          "url": "https://pdfs.semanticscholar.org/7cb7/10fa75179d9e4a1914b405f01156cde50ddc.pdf"
+        },
+        {
+          "title": "Cox and Peterson — Stock Returns Following Large One-Day Declines",
+          "url": "https://onlinelibrary.wiley.com/doi/10.1111/j.1540-6261.1994.tb04428.x"
+        },
+        {
+          "title": "Campbell, Grossman and Wang — Trading Volume and Serial Correlation in Stock Returns",
+          "url": "https://www.nber.org/papers/w4193"
+        }
+      ]
+    },
+    {
+      "id": "distance_pairs_trading",
+      "name": "Distance-Based Pairs Trading",
+      "aliases": [
+        "Gatev Pairs Trading",
+        "Minimum-Distance Pairs"
+      ],
+      "style": "swing",
+      "direction": "neutral",
+      "summary": "Match stocks with similar historical price paths. When one pulls far ahead of the other, buy the laggard and short the leader to trade a possible convergence.",
+      "entry": "Use 12 months of daily total-return prices, each rebased to 1 at the start. Rank pairs by the sum of squared differences and select the 20 closest. During the next six months, enter at the following open when a flat pair closes with an absolute spread above twice its formation-period standard deviation. Buy the lower normalized-price leg and short the higher leg for equal dollar amounts.",
+      "exit": "Close both legs at the next open after the normalized paths meet or cross. Close any remaining trades on the final session of the six-month window and handle delistings using the available delisting return or last tradable price. A pair may trade again after a later qualifying divergence.",
+      "steps": [
+        "Build synchronized total-return series for liquid stocks.",
+        "Rank candidate pairs by formation-period distance and store each pair's spread volatility.",
+        "Monitor the selected pairs for divergence and confirm borrow before entering.",
+        "Close both legs on convergence or at the deadline and charge costs on both sides."
+      ],
+      "risks": [
+        "A takeover, earnings shock or structural change can break the relationship.",
+        "Borrow can be expensive or recalled.",
+        "Two-leg slippage and overlapping exposure can consume the spread."
+      ],
+      "holding": "Often several weeks, bounded by the remaining six-month trading window.",
+      "data_needed": "pairs",
+      "difficulty": "advanced",
+      "evidence": "mixed",
+      "evidence_note": "Gatev and international follow-up work documented abnormal returns, while Do and Faff found traditional pairs trading largely unprofitable after 2002 in their U.S. sample once realistic costs were included.",
+      "sources": [
+        {
+          "title": "Gatev, Goetzmann and Rouwenhorst — Pairs Trading: Performance of a Relative-Value Arbitrage Rule",
+          "url": "https://depot.som.yale.edu/icf/papers/fileuploads/2573/original/08-03.pdf"
+        },
+        {
+          "title": "Do and Faff — Are Pairs Trading Profits Robust to Trading Costs?",
+          "url": "https://onlinelibrary.wiley.com/doi/abs/10.1111/j.1475-6803.2012.01317.x"
+        },
+        {
+          "title": "Jacobs and Weber — On the Determinants of Pairs Trading Profitability",
+          "url": "https://www.sciencedirect.com/science/article/abs/pii/S1386418114000809"
+        }
+      ]
+    }
+  ]
+}

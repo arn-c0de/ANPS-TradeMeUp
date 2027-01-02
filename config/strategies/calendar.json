@@ -1,0 +1,361 @@
+{
+  "category": "Calendar and expiry",
+  "researched": "2027-01-02",
+  "strategies": [
+    {
+      "id": "triple_witching",
+      "name": "Triple witching week",
+      "aliases": [
+        "Hexensabbat",
+        "Heiße Hexen",
+        "Hexentag",
+        "Quadruple witching"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "Stock options, index options and index futures expire together on the third Friday of March, June, September and December. The strategy holds large US stocks in the week before; many traders only use the day to expect heavy volume at the close.",
+      "entry": "Buy an S&P 500 or S&P 100 ETF at the close of the last session before the week of the quarterly expiration.",
+      "exit": "Sell at the close of the last equity trading session on or before that expiration, normally the third Friday. Stay in cash between windows.",
+      "steps": [
+        "Mark the third Friday of March, June, September and December; if the exchange is closed, the session before.",
+        "Decide before the week whether to take part. There are only four chances a year.",
+        "Buy at the close of the last session before that week, with a position you can hold for five sessions.",
+        "On the day itself, avoid market orders in the last hour: volume and swings are largest in the closing auction.",
+        "Sell at the close of the expiration day."
+      ],
+      "risks": [
+        "The historical return result may depend on the options market structure of the sample period.",
+        "Expiration and index rebalancing can coincide, making attribution difficult.",
+        "Closing auction prices can move sharply despite high volume."
+      ],
+      "holding": "Usually five trading sessions.",
+      "data_needed": "daily",
+      "difficulty": "beginner",
+      "evidence": "weak",
+      "evidence_note": "The paper measures all monthly expiration weeks from 1988 to 2010, not the quarterly ones alone; Nasdaq documents the high auction volume, which says nothing about the direction.",
+      "sources": [
+        {
+          "title": "Stivers and Sun, Returns and Option Activity over the Option-Expiration Week for S&P 100 Stocks",
+          "url": "https://www.sciencedirect.com/science/article/abs/pii/S0378426613003051"
+        },
+        {
+          "title": "Nasdaq, The Powerful Impact of Triple Witching",
+          "url": "https://www.nasdaq.com/articles/the-powerful-impact-of-triple-witching-2021-06-10"
+        }
+      ]
+    },
+    {
+      "id": "options_expiration_week",
+      "name": "Options expiration week",
+      "aliases": [
+        "Monthly OpEx week"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "The strategy holds U.S. mega-cap stocks during the standard monthly options expiration week. Triple witching is the quarterly subset in March, June, September and December, when stock options, index options and index futures expire together.",
+      "entry": "Buy an S&P 100 ETF at the close of the last trading session before the calendar week containing the standard monthly equity-options expiration.",
+      "exit": "Sell at the close of the last equity trading session on or before that expiration, normally the third Friday. Stay in cash between windows.",
+      "steps": [
+        "Mark the third Friday of each month and move expiration to the preceding trading session if Friday is an exchange holiday.",
+        "Flag March, June, September and December separately.",
+        "Use the same S&P 100 ETF and closing-price convention for every trade.",
+        "Compare both the full monthly sample and the quarterly subset with other weeks after trading costs."
+      ],
+      "risks": [
+        "The historical return result may depend on the options market structure of the sample period.",
+        "Expiration and index rebalancing can coincide, making attribution difficult.",
+        "Closing auction prices can move sharply despite high volume."
+      ],
+      "holding": "Usually five trading sessions.",
+      "data_needed": "daily",
+      "difficulty": "beginner",
+      "evidence": "weak",
+      "evidence_note": "Stivers and Sun found higher S&P 100 returns in monthly expiration weeks in 1988–2010, while Nasdaq documents elevated quarterly auction volume and modern net-of-cost directional evidence remains limited.",
+      "sources": [
+        {
+          "title": "Stivers and Sun, Returns and Option Activity over the Option-Expiration Week for S&P 100 Stocks",
+          "url": "https://www.sciencedirect.com/science/article/abs/pii/S0378426613003051"
+        },
+        {
+          "title": "Nasdaq, The Powerful Impact of Triple Witching",
+          "url": "https://www.nasdaq.com/articles/the-powerful-impact-of-triple-witching-2021-06-10"
+        }
+      ]
+    },
+    {
+      "id": "turn_of_the_month",
+      "name": "Turn of the month",
+      "aliases": [
+        "Month-end effect",
+        "TOM effect"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "This strategy concentrates broad equity exposure in the last trading session of a month and the first three sessions of the next month.",
+      "entry": "Buy a broad U.S. equity ETF at the close of the second-to-last trading session of each month.",
+      "exit": "Sell at the close of the third trading session of the next month. Stay in cash until the next entry.",
+      "steps": [
+        "Identify month boundaries from the ETF's trading sessions.",
+        "Mark the final session of the old month and sessions one through three of the new month.",
+        "Calculate the four close-to-close returns captured by each trade.",
+        "Compare the results with other four-session windows and split the sample around 2001."
+      ],
+      "risks": [
+        "The U.S. premium can vary sharply by period.",
+        "Two trades each month create recurring execution costs.",
+        "Year-end trades overlap the Santa Claus window."
+      ],
+      "holding": "Four trading sessions.",
+      "data_needed": "daily",
+      "difficulty": "beginner",
+      "evidence": "mixed",
+      "evidence_note": "McConnell and Xu found a broad historical four-day premium, while a later U.S. study found it insignificant in 2001–2020 and linked the change to lower marketwide trading costs.",
+      "sources": [
+        {
+          "title": "McConnell and Xu, Equity Returns at the Turn of the Month",
+          "url": "https://rpc.cfainstitute.org/research/financial-analysts-journal/2008/equity-returns-at-the-turn-of-the-month"
+        },
+        {
+          "title": "The Disappearing Turn-of-Month Effect",
+          "url": "https://www.sciencedirect.com/science/article/abs/pii/S1544612324014909"
+        }
+      ]
+    },
+    {
+      "id": "pre_holiday_effect",
+      "name": "Pre-holiday effect",
+      "aliases": [
+        "Pre-holiday premium",
+        "Holiday eve effect"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "U.S. equities historically had unusually high average returns on the session immediately before a market holiday. Later research found the residual effect concentrated in small companies.",
+      "entry": "Buy a broad U.S. stock ETF at the close of the session immediately preceding the pre-holiday session. The pre-holiday session is the last exchange session before a scheduled full-day holiday closure.",
+      "exit": "Sell at the official close of the pre-holiday session, using the shortened-session close where applicable.",
+      "steps": [
+        "Mark scheduled full-day exchange holidays and their observed dates.",
+        "Find the last trading session before each closure and the session immediately before it.",
+        "Measure the close-to-close trade for each holiday.",
+        "Test a small-cap ETF separately and compare both series with ordinary sessions on the same weekdays."
+      ],
+      "risks": [
+        "There are few observations per year and results can hinge on individual holidays.",
+        "Small-cap spreads can erode the remaining premium.",
+        "Year-end holidays overlap other seasonal windows."
+      ],
+      "holding": "One close-to-close trading session.",
+      "data_needed": "daily",
+      "difficulty": "beginner",
+      "evidence": "mixed",
+      "evidence_note": "Ariel found a strong historical U.S. premium, but an out-of-sample study through 2019 found it persisted only among small firms, where trading costs are more consequential.",
+      "sources": [
+        {
+          "title": "Ariel, High Stock Returns before Holidays",
+          "url": "https://onlinelibrary.wiley.com/doi/10.1111/j.1540-6261.1990.tb03731.x"
+        },
+        {
+          "title": "The Pre-Holiday Premium of Ariel (1990) Has Largely Become a Small-Firm Effect Out of Sample",
+          "url": "https://www.emerald.com/cfr/article-abstract/13/3-4/531/1326451/The-Pre-Holiday-Premium-of-Ariel-1990-Has-Largely?redirectedFrom=fulltext"
+        }
+      ]
+    },
+    {
+      "id": "santa_claus_rally",
+      "name": "Santa Claus rally",
+      "aliases": [
+        "Santa rally",
+        "Seven-session year-end rally"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "The traditional Santa Claus rally covers the final five exchange sessions of December and the first two of January. The trade takes broad U.S. equity exposure for that seven-session window.",
+      "entry": "Buy an S&P 500 ETF at the close of December's sixth-to-last trading session.",
+      "exit": "Sell at the close of January's second trading session.",
+      "steps": [
+        "Count back five trading sessions from the final December close, including that final session in the count.",
+        "Enter at the preceding session's close and hold through the second January close.",
+        "Use the official close on any shortened session.",
+        "Compare each window with ordinary seven-session returns after trading costs."
+      ],
+      "risks": [
+        "One observation per year makes the average sensitive to outliers.",
+        "Holiday liquidity can worsen execution.",
+        "The window overlaps pre-holiday, month-end and early-January effects."
+      ],
+      "holding": "Seven trading sessions.",
+      "data_needed": "daily",
+      "difficulty": "beginner",
+      "evidence": "mixed",
+      "evidence_note": "Long-history summaries report above-average returns, while a study of the S&P 500 and Nasdaq found no statistically significant premium in 2000–2021 even before trading costs.",
+      "sources": [
+        {
+          "title": "LPL Research, Historical Insight Into the Santa Claus Rally",
+          "url": "https://www.lpl.com/research/blog/will-santa-claus-deliver-for-investors.html"
+        },
+        {
+          "title": "The Santa Claus Rally in U.S. Stock Market Returns",
+          "url": "https://articlegateway.com/journals/index.php/JAF/article/download/5943/5634/10433#page=1"
+        }
+      ]
+    },
+    {
+      "id": "january_small_cap_effect",
+      "name": "January small-cap effect",
+      "aliases": [
+        "January effect",
+        "January size effect"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "The January effect describes unusually strong January returns in small U.S. stocks, especially among the smallest companies. A small-cap ETF provides a simple proxy for testing the seasonal trade.",
+      "entry": "Buy a U.S. small-cap ETF at the close of the last trading session in December.",
+      "exit": "Sell at the close of the last trading session in January. Stay in cash until the next annual entry.",
+      "steps": [
+        "Choose a consistent small-cap ETF and a large-cap ETF benchmark.",
+        "Apply the same year-end and January closing dates to both series.",
+        "Measure January small-cap returns and the spread over large caps.",
+        "Report the first five January sessions separately to measure how much of the monthly result arrives early."
+      ],
+      "risks": [
+        "A liquid ETF can dilute an effect concentrated in microcaps.",
+        "Direct trading in the smallest shares incurs wider spreads and greater market impact.",
+        "Size exposure can underperform regardless of the calendar."
+      ],
+      "holding": "One calendar month, usually about 20 trading sessions.",
+      "data_needed": "daily",
+      "difficulty": "beginner",
+      "evidence": "supported",
+      "evidence_note": "Keim and Haug and Hirschey document the historical January small-stock premium in separate samples, with the strongest early findings concentrated in tiny shares where execution costs are greatest.",
+      "sources": [
+        {
+          "title": "Keim, Size-Related Anomalies and Stock Return Seasonality",
+          "url": "https://faculty.wharton.upenn.edu/wp-content/uploads/2014/03/Keim-JFE1983_1.pdf#page=17"
+        },
+        {
+          "title": "Haug and Hirschey, The January Effect",
+          "url": "https://rpc.cfainstitute.org/research/financial-analysts-journal/2006/the-january-effect"
+        }
+      ]
+    },
+    {
+      "id": "sell_in_may",
+      "name": "Sell in May and go away",
+      "aliases": [
+        "Halloween indicator",
+        "November–April strategy",
+        "Best six months"
+      ],
+      "style": "position",
+      "direction": "long",
+      "summary": "The strategy owns broad equities from November through April and moves to cash from May through October. It tests the historical difference in returns between the two half-years.",
+      "entry": "Buy a broad stock-market ETF at the close of the last trading session in October.",
+      "exit": "Sell at the close of the last trading session in April. Hold cash until the next October entry.",
+      "steps": [
+        "Mark the final trading sessions of April and October.",
+        "Calculate the equity leg with distribution-adjusted prices.",
+        "For a daily-price-only test, assign zero return to uninvested cash.",
+        "Compare with buy-and-hold using the same instrument, including trading costs and time in the market."
+      ],
+      "risks": [
+        "The strategy misses gains during strong May–October markets.",
+        "The size and reliability of the seasonal difference vary by market and sample.",
+        "Cash yields and taxes can materially change the comparison with buy-and-hold."
+      ],
+      "holding": "About six months in equities and six months in cash.",
+      "data_needed": "daily",
+      "difficulty": "beginner",
+      "evidence": "supported",
+      "evidence_note": "Bouman and Jacobsen found a widespread November–April advantage, and Andrade and colleagues replicated the seasonal spread out of sample, with realized strategy performance still dependent on implementation costs and cash returns.",
+      "sources": [
+        {
+          "title": "Bouman and Jacobsen, The Halloween Indicator, Sell in May and Go Away",
+          "url": "https://www.aeaweb.org/articles?id=10.1257/000282802762024683"
+        },
+        {
+          "title": "Andrade, Chhaochharia and Fuerst, Sell in May and Go Away Just Won’t Go Away",
+          "url": "https://rpc.cfainstitute.org/research/financial-analysts-journal/2013/sell-in-may-and-go-away-just-wont-go-away"
+        }
+      ]
+    },
+    {
+      "id": "overnight_effect",
+      "name": "Overnight equity effect",
+      "aliases": [
+        "Close-to-open effect",
+        "Overnight equity premium"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "This strategy captures the return from one regular-session close to the next regular-session open. Research has found that overnight returns can account for a substantial share of total equity returns.",
+      "entry": "Buy a liquid broad-market equity ETF in the closing auction of each regular trading session, including the last session before a weekend or holiday.",
+      "exit": "Sell in the opening auction of the next trading session. Stay flat until that session's close.",
+      "steps": [
+        "Use regular-session opening and closing auction prices on a consistent adjustment basis.",
+        "Account for distributions on ex-dividend mornings.",
+        "Charge execution costs at both auctions.",
+        "Compare close-to-open returns with open-to-close and buy-and-hold returns, reporting weekend gaps separately."
+      ],
+      "risks": [
+        "News can create large gaps while the regular market is closed.",
+        "Daily turnover can erase a small gross premium.",
+        "Backtest opening prices can overstate achievable fills when auction execution is unavailable."
+      ],
+      "holding": "One market closure, including weekends and holidays when applicable.",
+      "data_needed": "daily",
+      "difficulty": "intermediate",
+      "evidence": "supported",
+      "evidence_note": "Lou, Polk and Skouras and Berkman and coauthors document overnight return patterns in U.S. equities, while opening-price pressure and twice-daily execution costs can materially affect net results.",
+      "sources": [
+        {
+          "title": "Lou, Polk and Skouras, A Tug of War: Overnight versus Intraday Expected Returns",
+          "url": "https://personal.lse.ac.uk/polk/research/TugOfWar.pdf#page=4"
+        },
+        {
+          "title": "Berkman and coauthors, Paying Attention: Overnight Returns and the Hidden Cost of Buying at the Open",
+          "url": "https://fileserver-az.core.ac.uk/download/pdf/213400926.pdf#page=1"
+        }
+      ]
+    },
+    {
+      "id": "monday_weekend_effect",
+      "name": "Monday weekend effect",
+      "aliases": [
+        "Monday effect",
+        "Day-of-the-week effect",
+        "Weekend effect"
+      ],
+      "style": "swing",
+      "direction": "short",
+      "summary": "Early studies found unusually weak U.S. stock returns from Friday's close to Monday's close. The directional version shorts a broad equity ETF over that interval.",
+      "entry": "Short an S&P 500 ETF at the Friday close when both that Friday and the following Monday are scheduled exchange sessions and shares are available to borrow.",
+      "exit": "Cover at the following Monday's close. Stay flat during the rest of the week and skip holiday-shifted weekends.",
+      "steps": [
+        "Identify consecutive Friday and Monday trading sessions.",
+        "Calculate each Friday-close to Monday-close return with dividends handled consistently.",
+        "Subtract short borrow, execution costs and any distributions owed from the short trade.",
+        "Report returns by decade to show whether the Monday pattern changes sign."
+      ],
+      "risks": [
+        "A positive Monday return or a weekend gap can create a loss.",
+        "The historical effect has weakened and sometimes reversed.",
+        "Borrow costs and dividend obligations reduce short-side returns."
+      ],
+      "holding": "Friday close to Monday close, typically three calendar days.",
+      "data_needed": "daily",
+      "difficulty": "intermediate",
+      "evidence": "mixed",
+      "evidence_note": "French found consistently negative Monday returns in the original sample, while later U.S. research found that the effect declined after discovery and periodically reappeared or reversed.",
+      "sources": [
+        {
+          "title": "French, Stock Returns and the Weekend Effect",
+          "url": "https://www.sciencedirect.com/science/article/abs/pii/0304405X80900215"
+        },
+        {
+          "title": "The Evolution of the Weekend Effect in US Markets",
+          "url": "https://www.sciencedirect.com/science/article/abs/pii/S106297691500006X"
+        }
+      ]
+    }
+  ]
+}

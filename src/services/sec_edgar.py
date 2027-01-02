@@ -14,7 +14,7 @@ from tempfile import NamedTemporaryFile
 import requests
 
 from src.services.market_data import yahoo_symbol
-from src.utils.http_json import read_json_object
+from src.utils.http_json import read_json_object, reject_redirect
 
 logger = logging.getLogger(__name__)
 
@@ -60,13 +60,19 @@ class EdgarClient:
 
         time.sleep(max(0.0, self._last_request + REQUEST_INTERVAL - time.monotonic()))
         self._last_request = time.monotonic()
-        with requests.get(url, headers=self._headers, timeout=(5, 10), allow_redirects=False, stream=True) as response:
-            if response.status_code == 404:
-                return None
-            if response.status_code in (403, 429) or 300 <= response.status_code < 400:
-                raise EdgarRefusedError(f"SEC EDGAR answered {response.status_code}")
-            response.raise_for_status()
-            content = read_json_object(response, max_bytes=MAX_JSON_BYTES, deadline=self._last_request + TIMEOUT)
+        try:
+            with requests.get(
+                url, headers=self._headers, timeout=(5, 10), allow_redirects=False, stream=True,
+                hooks={"response": reject_redirect},
+            ) as response:
+                if response.status_code == 404:
+                    return None
+                if response.status_code in (403, 429):
+                    raise EdgarRefusedError(f"SEC EDGAR answered {response.status_code}")
+                response.raise_for_status()
+                content = read_json_object(response, max_bytes=MAX_JSON_BYTES, deadline=self._last_request + TIMEOUT)
+        except requests.TooManyRedirects as exc:
+            raise EdgarRefusedError(f"SEC EDGAR answered {exc.response.status_code}") from None
 
         self._cache_dir.mkdir(parents=True, exist_ok=True)
         with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self._cache_dir, delete=False) as file:

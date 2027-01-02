@@ -37,16 +37,17 @@ def test_undecided_predictions_do_not_block_working_signals():
             db.flush()
 
         try:
-            count, rate = load_hit_rate(db)
+            count, rate, _ = load_hit_rate(db)
             hits = count * (rate or 0.0)
             add(UP, 36, 24)
             add(DOWN, 30, 20, horizon="20d")
             add(FLAT, 34, 66)
             add(UP, 0, 10, model=ENSEMBLE_MODEL_VERSION)
             add(UP, 0, 10, horizon="1d")
-            new_count, new_rate = load_hit_rate(db)
+            new_count, new_rate, always_up = load_hit_rate(db)
             added, right = new_count - count, new_count * new_rate - hits
             assert (added, right) == (110, pytest.approx(66))
             assert not signals_fail(added, right / added)
+            assert 0 < always_up <= 1
         finally:
             db.rollback()

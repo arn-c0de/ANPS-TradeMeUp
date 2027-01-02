@@ -6,6 +6,7 @@ import pytest
 from src.services import market_indices
 from src.services.market_hours import (
     EXCHANGES,
+    _yearly_lists,
     easter_sunday,
     last_close,
     market_schedule,
@@ -104,3 +105,19 @@ def test_a_final_index_quote_is_loaded_once(monkeypatch):
     assert len(calls) == len(EXCHANGES)
     market_indices.index_quotes(datetime(2026, 10, 6, 8, tzinfo=UTC))  # Frankfurt trades
     assert calls.count("^GDAXI") == 2
+
+
+def test_lunar_holidays_come_from_the_lists_of_the_exchanges():
+    hong_kong, shanghai = (next(e for e in EXCHANGES if e.code == code) for code in ("HKG", "SHA"))
+    assert phases_of(hong_kong, date(2027, 2, 5)) == [("open", "09:30", "12:00")]
+    assert phases_of(shanghai, date(2027, 2, 5)) == phases_of(hong_kong, date(2027, 2, 8)) == []
+    assert phases_of(hong_kong, date(2027, 2, 10)) and not phases_of(shanghai, date(2027, 2, 12))
+    closed = sorted(f"{day:%m-%d}" for day in hong_kong.holidays(2027) if day.weekday() < 5)
+    assert closed == ["01-01", "02-08", "02-09", "03-26", "03-29", "04-05", "05-13", "06-09", "07-01", "09-16",
+                      "10-01", "10-08", "12-27"]  # as in the circular of the exchange
+    assert "until 2027" in hong_kong.note
+    assert shanghai.holidays(2035)  # a year without a list keeps the holidays that follow rules
+    for exchange in (hong_kong, shanghai):
+        listed = _yearly_lists()[exchange.code]["years"]
+        assert all(day[:4] == year and date.fromisoformat(day).weekday() < 5
+                   for year, entry in listed.items() for day in (*entry["closed"], *entry.get("early", {})))

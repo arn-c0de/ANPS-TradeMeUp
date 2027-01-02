@@ -11,7 +11,13 @@ from src.models.database import get_scoped_session
 from src.models.entities import Entity
 from src.models.portfolio import PortfolioAsset
 from src.services.market_data import market_data
-from src.services.portfolio_ledger import PortfolioInputError, normalize_symbol, plain_number
+from src.services.portfolio_csv import trade_numbers
+from src.services.portfolio_ledger import (
+    PortfolioInputError,
+    complete_amounts,
+    normalize_symbol,
+    plain_number,
+)
 from src.services.portfolio_paste import from_gain_and_value, same_name
 from src.services.portfolio_valuation import CurrencyConverter, quote_price, unusual_price
 
@@ -36,6 +42,18 @@ def _dates_rows(trades: list, assets: dict) -> html.Table | html.Div:
             html.Td(format_money(float(t.price), t.currency) if t.kind != "split" else "", className="text-end"),
         ]) for t in sorted(trades, key=lambda t: (t.traded_on, t.created_at), reverse=True)]),
     ], className="table table-sm align-middle mb-0")
+
+
+def _trade_total(kind: str, quantity, price, amount, currency: str) -> html.Span | None:
+    """What the numbers of the trade dialog mean, before they are saved."""
+    if kind not in ("buy", "sell") or sum(value not in (None, "") for value in (quantity, price, amount)) < 2:
+        return None
+    try:
+        quantity, price = complete_amounts(**trade_numbers(quantity=quantity, price=price, amount=amount))
+    except PortfolioInputError as error:
+        return html.Span(str(error), className="text-warning")
+    return html.Span(f"{plain_number(quantity)} × {plain_number(price)} {currency} = "
+                     f"{format_money(float(quantity * price), currency)}", className="text-muted")
 
 
 def _find_symbol(text: str | None) -> tuple[str, dict | None]:

@@ -1,21 +1,37 @@
 import json
 import os
 import re
-from urllib.parse import quote, quote_plus, unquote, urlparse
+from urllib.parse import quote, quote_plus, unquote, unquote_plus, urlparse
 
 from src.config.settings import settings
 
 _MASK = "[REDACTED]"
 _URL_ESCAPE = re.compile(r"%[0-9A-F]{2}")
 _URL_USERINFO = re.compile(r"""(\b[a-z][a-z0-9+.-]*://)[^/@\s<>"']+@""", re.IGNORECASE)
-_AUTH_HEADER = re.compile(r"""(\b(?:proxy[-_]?)?authorization["']?\s*[:=]\s*)["']?(?:bearer|basic)\s+[^\s"',;}\]]+""", re.IGNORECASE)
+_AUTH_HEADER = re.compile(
+    r"""(\b(?:proxy[-_]?)?authorization["']?\s*[:=]\s*)["']?"""
+    r"""(?:bearer|basic|token|apikey|negotiate|ntlm)\s+[^\s"',;}\]]+""",
+    re.IGNORECASE,
+)
 _COOKIE_HEADER = re.compile(r"""(\b(?:set[-_])?cookie["']?[ \t]*:[ \t]*)[^\r\n]+""", re.IGNORECASE)
+_CREDENTIAL_NAME = (
+    r"(?:[a-z][a-z0-9]*[-_])?(?:api[-_]?key|password|passwd|secret(?:[-_]?key)?|"
+    r"(?:(?:access|refresh|reset|session|id)[-_]?)?token|client[-_]?secret|authorization|cookie|set[-_]cookie)"
+)
+_CREDENTIAL_KEY = re.compile(_CREDENTIAL_NAME, re.IGNORECASE)
 _CREDENTIAL = re.compile(
-    r"""(\b(?:[a-z][a-z0-9]*[-_])?(?:api[-_]?key|password|passwd|secret(?:[-_]?key)?|access[-_]?token|"""
-    r"""refresh[-_]?token|client[-_]?secret|authorization|cookie|set[-_]cookie)["']?\s*[:=]\s*)"""
+    rf"""(\b{_CREDENTIAL_NAME}["']?\s*[:=]\s*)"""
     r"""(?:\[REDACTED\]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&}\]]+)""",
     re.IGNORECASE,
 )
+_ENCODED_QUERY_FIELD = re.compile(r"""([?&;])([a-z0-9_+%-]*%[a-z0-9_+%-]*)=[^&#;\s"'<>]*""", re.IGNORECASE)
+
+
+def _redact_encoded_query_field(match: re.Match[str]) -> str:
+    separator, name = match.groups()
+    if _CREDENTIAL_KEY.fullmatch(unquote_plus(name)):
+        return f"{separator}{name}={_MASK}"
+    return match[0]
 
 
 def _configured_secrets() -> set[str]:
@@ -58,6 +74,7 @@ def redact_text(value: str) -> str:
     value = _URL_USERINFO.sub(r"\1" + _MASK + "@", value)
     value = _AUTH_HEADER.sub(r"\1" + _MASK, value)
     value = _COOKIE_HEADER.sub(r"\1" + _MASK, value)
+    value = _ENCODED_QUERY_FIELD.sub(_redact_encoded_query_field, value)
     return _CREDENTIAL.sub(r"\1" + _MASK, value).replace("\x00", "\\x00")
 
 
@@ -74,7 +91,7 @@ def redact_log_details(value, *, depth: int = 0):
             normalized = name.lower().replace("-", "_")
             sensitive = normalized in {"token", "authorization", "cookie", "set_cookie"} or normalized.endswith(
                 ("_token", "_password", "_secret", "_key")
-            ) or _CREDENTIAL.match(f"{name}=placeholder")
+            ) or _CREDENTIAL_KEY.fullmatch(name)
             details[redact_text(name)] = _MASK if sensitive else redact_log_details(item, depth=depth + 1)
         return details
     if isinstance(value, (list, tuple)):

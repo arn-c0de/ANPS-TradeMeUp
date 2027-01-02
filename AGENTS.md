@@ -31,6 +31,9 @@ Kinds: `route`, `table`, `api`, `env`, `def`, `mod`, `id` (Dash component ids), 
 | Prediction performance, outcomes | `src/services/prediction_performance_service.py` | Batch processing: `src/services/auto_prediction_processor.py` |
 | Backtest, tuning of weights and thresholds on past news | `scripts/backtest.py` | Core: `src/services/backtest.py`; own database; read [docs/technical/BACKTESTING.md](docs/technical/BACKTESTING.md) before you change a parameter |
 | Backtest in the dashboard (Simulations > Backtest) | `src/gui/tabs/backtest.py` | Background processes, arguments and results: `src/services/backtest_jobs.py` |
+| Trading strategies: list, instructions, sources | `config/strategies/` | One entry per strategy, read by `src/strategies/catalog.py`; tab: `src/gui/tabs/strategies.py`. A rule with the same id in `src/strategies/rules/` makes it testable; its docstring tells the user what is tested |
+| Signals of the strategies for the next session, days of calendar effects | `src/strategies/outlook.py` | Command: `scripts/backtest.py signals` |
+| Strategies alone and together with news | `src/strategies/comparison.py` | Command: `scripts/backtest.py strategies`; page Simulations > Strategies and news: `src/gui/tabs/strategy_comparison.py`; prices: `src/services/price_archive.py`. Not used by the predictions |
 | Dashboard and backtest database permissions | `scripts/db/prepare_backtest_database.py` | Compose gives the dashboard row permissions in the live database and ownership of the separate backtest database. |
 | Trading simulation, risk, position size | `src/simulations/trading_simulator.py` | Costs: `src/simulations/transaction_costs.py`; stop loss and take profit: `src/simulations/exit_strategy.py`; table and actions of the tab: `src/gui/tabs/simulations/` |
 | Prediction details dialog | `src/gui/helpers/prediction_details/` | `popup.py` puts it together; sections: `performance.py`, `simulation.py` |
@@ -43,12 +46,14 @@ Kinds: `route`, `table`, `api`, `env`, `def`, `mod`, `id` (Dash component ids), 
 | API and worker database permissions | `scripts/db/configure_runtime_roles.py` | Compose runs it after migrations in `db-init`. Keep the table allowlists in sync with the REST routes and pipeline phases. |
 | GUI tab, layout, callbacks | `src/gui/tabs/` | Each tab has `create_layout()` and `register_callbacks(app)`; wired up in `src/gui/app.py` |
 | Dashboard tab, cards that sum up other tabs | `src/gui/tabs/dashboard/` | Cards: `src/gui/tabs/dashboard_overview.py`; portfolio card: `src/gui/tabs/dashboard_portfolio.py`, whose figures must not reach a log or `cached_query` (Redis); coming events: `src/gui/tabs/dashboard_calendar.py` |
+| Calendar tab: events, filters, views | `src/gui/tabs/calendar/` | Events without a database: `src/services/event_calendar.py`; kinds and their icons: `kinds.py`; earnings, news, predictions, filters: `data.py`; file for other calendars: `export.py`. Dates of central banks and US data: `config/economic_calendar.json`, to be renewed every year from the sources named there |
 | Live charts, overlays, panels | `src/gui/tabs/charts/` | Figure: `price_figure.py`; panel: `panel.py`; settings: `chart_options.py`; indicators: `indicators.py`; keys: `SHORTCUTS` in `layout.py`; browser part: `src/gui/assets/price_charts.js`; callbacks by topic in `callbacks/` |
 | Relationship graph, influence between companies, topics | `src/services/relationship_graph.py` | Tab: `src/gui/tabs/graph.py`; 3D view: `src/gui/assets/relationship_graph.js`; relation types and topics: `src/utils/news_relations.py`, also named in `config/prompts/content_understanding.txt`; older articles: `scripts/backfill_relations.py`; 3D library: rebuild with `scripts/dev/build_graph_vendor.sh` |
 | REST endpoint | `src/api/routers/` | App setup: `src/api/main.py` |
-| Trading hours and holidays of exchanges, clock in the top bar | `src/services/market_hours.py` | Index levels: `src/services/market_indices.py`; browser part: `src/gui/assets/market_clock.js`; markup: `create_navbar()` in `src/gui/components.py` |
+| Trading hours and holidays of exchanges, clock in the top bar | `src/services/market_hours.py` | Lunar holidays, once a year: `config/exchange_holidays.json`. Index levels: `src/services/market_indices.py`; browser part: `src/gui/assets/market_clock.js`; markup: `create_navbar()` in `src/gui/components.py` |
 | Settings, environment variables | `src/config/settings.py` | Document new variables in `.env.example` |
 | Docker, start, stop, logs, smoke test | `run.sh` | Compose file: `docker-compose.yml` |
+| Desktop icon, start menu entry | `scripts/desktop/` | `install.sh` creates both, `launcher.sh` calls `run.sh` in a terminal |
 
 ## Reuse before writing
 
@@ -66,12 +71,18 @@ Kinds: `route`, `table`, `api`, `env`, `def`, `mod`, `id` (Dash component ids), 
 | Placeholder while a container loads | CSS class `load-area` on the empty container |
 | Filters inside a card, actions in its header | CSS classes `filter-bar`, `card-tools` |
 | Show a stored time, limits of a date filter | `local_time()`, `day_start()`, `day_end()`, per day: `sum_by_local_time()` in `src/gui/utils/time_format.py`; the database returns UTC |
-| Color class of a gain or loss | `gain_class()`, or `percent_change()` with its text, in `src/gui/utils/price_format.py` |
+| Color class of a gain or loss | `gain_class()`, or `percent_change()` with its text, or `followed_change()` for the result of a buy or sell, in `src/gui/utils/price_format.py` |
 | Current market regime, or the one at a past time | `latest_regime()` in `src/services/market_regime.py`; the newest row can be a placeholder after a failed download |
+| Company name without its legal form | `short_name()` to show it, `plain_name()` to compare, in `src/utils/company_names.py` |
 | Color of a decision or a risk score | `decision_color()`, `risk_color()` in `src/gui/utils/decision_style.py` |
 | Limit for positive and negative news | `SENTIMENT_THRESHOLD` in `src/models/processed_news.py` |
+| Costs of a simulation for another amount, exchange rate to USD | `costs_for_amount()` in `src/simulations/risk_calculations.py`, `usd_rate()` in `src/gui/utils/price_format.py` |
+| Sentiment of an article for one company | `NewsEntityMapping.sentiment`, and only if that is empty `sentiment_overall_sql()` in `src/models/processed_news.py` |
 | Suggested amount for a simulation | `size_investment()` in `src/simulations/risk_calculations.py`; the stored size is already reduced by the risk |
 | Number of articles without a given analysis | `count_missing()` in `src/services/news_records.py` |
+| Field for a range of dates | `date_range_picker()` in `src/gui/utils/date_filter.py`, never a bare `dcc.DatePickerRange`; quick choices in its calendar: `src/gui/assets/date_fields.js` |
+| Number typed into a form with money | text field, `trade_numbers()` and `form_number()` in `src/services/portfolio_csv.py`; a number field of an English browser made 125 of 12,5. Comma in all other number fields: `src/gui/assets/number_fields.js` |
+| Button that resets the filters of a tab | `reset_button()`, `register_filter_reset()` in `src/gui/utils/filter_reset.py` |
 | Date filter of a tab as a condition | `in_date_range()` in `src/gui/utils/date_filter.py` |
 | Dropdown options, prices, time spans | `options.py`, `price_format.py`, `time_format.py` in `src/gui/utils/` |
 | Callback refreshing on a tab's tick | `live_callback` and `tab_tick` in `src/gui/utils/ticks.py`; sends only changed content. Dashboard cards that seldom change: `calm_tick` |
@@ -82,6 +93,7 @@ Kinds: `route`, `table`, `api`, `env`, `def`, `mod`, `id` (Dash component ids), 
 | Icons (never emojis) | `icon()`, `icon_text()` in `src/gui/utils/icons.py`; SVGs in `src/gui/assets/icons.css` |
 | Logo or initials of a company | `company_logo()`, `company_label()` in `src/gui/utils/company_logos.py`; icons in `config/company_logos.json`, refreshed by `scripts/dev/update_company_logos.py`; own images in `config/logos/` stay out of Git |
 | Row of key figures above a table, gray for few results | `key_figure_row()`, `share_figure()`, `return_figure()` in `src/gui/utils/key_figures.py`; cards per tab: `figures.py` in its package, `src/gui/tabs/news_figures.py` |
+| Predictions whose horizon still runs, in SQL | `still_running()` in `src/services/outcome_queries.py` |
 | Return of following a prediction, in SQL | `followed_position()` in `src/services/outcome_queries.py`; stored returns are moves of the market |
 | Key figure that filters the list below when clicked | `figure_filter()`, `clicked_filter()` in `src/gui/utils/key_figures.py` |
 | List of the latest articles about some companies | `articles_about()`, `article_row()` in `src/gui/utils/article_list.py` |

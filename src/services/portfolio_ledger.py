@@ -78,6 +78,9 @@ def replay(transactions: Iterable[PortfolioTransaction]) -> Ledger:
         PortfolioInputError: If more is sold than was held on that day.
     """
     lots: dict[tuple[str, str], list[Lot]] = defaultdict(list)
+    # Share of a position that the rounding of its split ratios can add or take away:
+    # 1:3 is stored as 0.3333333333, which leaves 99.99999999 of 300 shares
+    inexact: dict[tuple[str, str], Decimal] = defaultdict(Decimal)
     sales, dividends = [], []
     for item in sorted(transactions, key=lambda t: (t.traded_on, _DAY_ORDER[t.kind], t.created_at)):
         account = lots[item.symbol, item.broker]
@@ -94,13 +97,16 @@ def replay(transactions: Iterable[PortfolioTransaction]) -> Ledger:
                 raise PortfolioInputError(
                     f"{item.traded_on}: split of {item.symbol}, but none held at {item.broker} on that day.")
             account[:] = [_split(lot, item.quantity) for lot in account]
+            inexact[item.symbol, item.broker] += SMALLEST_UNIT / item.quantity
             continue
         held = sum((lot.quantity for lot in account), Decimal(0))
-        if item.quantity > held:
+        tolerance = held * inexact[item.symbol, item.broker]
+        if item.quantity > held + tolerance:
             raise PortfolioInputError(
                 f"{item.traded_on}: sale of {plain_number(item.quantity)} {item.symbol}, but only "
                 f"{plain_number(held)} held at {item.broker} on that day.")
-        consumed, missing = [], item.quantity
+        sells_all = abs(held - item.quantity) <= tolerance
+        consumed, missing = [], held if sells_all else item.quantity
         while missing > 0:
             lot = account.pop(0)
             used = min(lot.quantity, missing)
@@ -210,13 +216,14 @@ def save_transaction(
         raise PortfolioInputError("Enter the date of the trade.") from None
     if traded_on > date.today():
         raise PortfolioInputError("The date of the trade is in the future.")
-    fee = _decimal(fee, "Fee") or Decimal(0)
+    # Rounded as the database does, or an import would not recognize its own trades
+    fee = (_decimal(fee, "Fee") or Decimal(0)).quantize(SMALLEST_UNIT)
     if kind == "dividend":
-        quantity, price = Decimal(1), _decimal(amount, "Amount")
+        quantity, price = Decimal(1), (_decimal(amount, "Amount") or Decimal(0)).quantize(SMALLEST_UNIT)
         if not price or fee > price:
             raise PortfolioInputError("Enter the amount of the dividend before tax.")
     elif kind == "split":
-        quantity, price, fee = _decimal(quantity, "Ratio"), Decimal(0), Decimal(0)
+        quantity, price, fee = (_decimal(quantity, "Ratio") or Decimal(0)).quantize(SMALLEST_UNIT), Decimal(0), Decimal(0)
         if not quantity or quantity == 1:
             raise PortfolioInputError("Enter the new shares for each old one, e.g. 4 for a 4:1 split.")
     else:

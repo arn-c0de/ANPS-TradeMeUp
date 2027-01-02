@@ -2,7 +2,8 @@
 
 Every job is a process of its own that runs ``scripts/backtest.py``: the backtest
 needs another database than the dashboard, and both ways give the same numbers.
-Jobs live in ``logs/backtest/jobs``. One data job and one test job may run at a time.
+Jobs live in ``logs/backtest/jobs``. One data job, one test job, one
+comparison of strategies and one check of their signals may run at a time.
 """
 import json
 import logging
@@ -15,7 +16,8 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from src.services.backtest import expand_grid, parse_parameter
+from src.services.backtest import CALCULATION_VERSION, expand_grid, parse_parameter
+from src.strategies.catalog import testable
 from src.utils.file_tail import tail_lines
 from src.utils.local_files import open_local_file
 from src.utils.redact import redact_text
@@ -26,9 +28,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = PROJECT_ROOT / "scripts" / "backtest.py"
 JOB_DIR = PROJECT_ROOT / "logs" / "backtest" / "jobs"
 
-DATA, TEST = "data", "test"
+DATA, TEST, STRATEGIES, SIGNALS = "data", "test", "strategies", "signals"
 KINDS = {"import": DATA, "fetch": DATA, "analyze": DATA, "prices": DATA,
-         "run": TEST, "tune": TEST, "verify": TEST}
+         "run": TEST, "tune": TEST, "verify": TEST,
+         "strategies": STRATEGIES, "signals": SIGNALS}
 HORIZONS = ("1d", "5d", "20d")
 MAX_FETCH_DAYS = 100  # about 25 minutes
 MAX_TOKENS = 5_000_000
@@ -43,6 +46,7 @@ _LOG_LINE = re.compile(r"^\S+ \S+ - (?P<name>\S+) - (?P<level>[A-Z]+) - (?P<mess
 
 _lock = threading.Lock()
 _running: dict[str, tuple[subprocess.Popen, dict]] = {}  # kind -> process and its job
+_waiting: list[list[str]] = []  # arguments of the tests to repeat, one after the other
 
 
 class JobError(Exception):
@@ -50,7 +54,8 @@ class JobError(Exception):
 
 
 def build_arguments(command: str, start: str | None = None, end: str | None = None, *,
-                    max_tokens=None, horizon: str = "1d", values: dict[str, str] | None = None) -> list[str]:
+                    max_tokens=None, horizon: str = "1d", values: dict[str, str] | None = None,
+                    only: list[str] | None = None) -> list[str]:
     """Checked arguments of the command line tool. ``end`` is the last day included."""
     if command not in KINDS:
         raise JobError(f"unknown command {command!r}")
@@ -78,6 +83,12 @@ def build_arguments(command: str, start: str | None = None, end: str | None = No
         arguments.append(f"--max-tokens={max_tokens}")
     if KINDS[command] == TEST:
         arguments += _test_arguments(command, horizon, values or {})
+    if command == "strategies":
+        if horizon not in HORIZONS:
+            raise JobError("unknown horizon")
+        if not set(only or ()) <= set(testable()):
+            raise JobError("unknown strategy")
+        arguments += [f"--horizon={horizon}", *([f"--only={','.join(only)}"] if only else [])]
     return arguments
 
 
@@ -107,35 +118,40 @@ def _test_arguments(command: str, horizon: str, values: dict[str, str]) -> list[
 def start(command: str, *args, **options) -> dict:
     """Run a command in the background and return its job."""
     arguments = build_arguments(command, *args, **options)
-    kind = KINDS[command]
     with _lock:
-        if kind in _running:
-            raise JobError("another job of this kind is still running")
-        JOB_DIR.mkdir(parents=True, exist_ok=True)
-        _forget_old_jobs()
-        now = datetime.now(UTC)
-        job = {"id": f"{now:%Y%m%d-%H%M%S-%f}", "command": command, "kind": kind, "arguments": arguments,
-               "state": "running", "started": now.isoformat()}
-        created = []
-        try:
-            _save(job)
-            created.append(_path(job["id"], "json"))
-            with ExitStack() as handles:
-                out_path, log_path = (_path(job["id"], suffix) for suffix in ("out", "log"))
-                out = handles.enter_context(open(out_path, "x", opener=open_local_file))
-                created.append(out_path)
-                log = handles.enter_context(open(log_path, "x", opener=open_local_file))
-                created.append(log_path)
-                process = subprocess.Popen(
-                    [sys.executable, str(SCRIPT), "--json", *arguments],
-                    cwd=PROJECT_ROOT, stdin=subprocess.DEVNULL, stdout=out, stderr=log,
-                )
-        except OSError as error:
-            for path in created:
-                with suppress(OSError):
-                    path.unlink(missing_ok=True)
-            raise JobError(f"the job could not be started ({type(error).__name__})") from None
-        _running[kind] = (process, job)
+        return _launch(arguments)
+
+
+def _launch(arguments: list[str]) -> dict:
+    """Start the process of a job. The caller holds the lock."""
+    command, kind = arguments[0], KINDS[arguments[0]]
+    if kind in _running:
+        raise JobError("another job of this kind is still running")
+    JOB_DIR.mkdir(parents=True, exist_ok=True)
+    _forget_old_jobs()
+    now = datetime.now(UTC)
+    job = {"id": f"{now:%Y%m%d-%H%M%S-%f}", "command": command, "kind": kind, "arguments": arguments,
+           "state": "running", "started": now.isoformat(), "calculation": CALCULATION_VERSION}
+    created = []
+    try:
+        _save(job)
+        created.append(_path(job["id"], "json"))
+        with ExitStack() as handles:
+            out_path, log_path = (_path(job["id"], suffix) for suffix in ("out", "log"))
+            out = handles.enter_context(open(out_path, "x", opener=open_local_file))
+            created.append(out_path)
+            log = handles.enter_context(open(log_path, "x", opener=open_local_file))
+            created.append(log_path)
+            process = subprocess.Popen(
+                [sys.executable, str(SCRIPT), "--json", *arguments],
+                cwd=PROJECT_ROOT, stdin=subprocess.DEVNULL, stdout=out, stderr=log,
+            )
+    except OSError as error:
+        for path in created:
+            with suppress(OSError):
+                path.unlink(missing_ok=True)
+        raise JobError(f"the job could not be started ({type(error).__name__})") from None
+    _running[kind] = (process, job)
     threading.Thread(target=_wait, args=(kind, process, job), name=f"backtest-{kind}", daemon=True).start()
     return job
 
@@ -152,11 +168,69 @@ def _wait(kind: str, process: subprocess.Popen, job: dict) -> None:
         except OSError as error:
             logger.warning("The result of a backtest job could not be saved (%s)", type(error).__name__)
         _running.pop(kind, None)
+        if kind == TEST and _waiting:
+            try:
+                _launch(_waiting[0])
+                del _waiting[0]
+            except JobError as error:
+                logger.warning("The outdated tests are not repeated: %s", error)
+                _waiting.clear()
+
+
+def is_outdated(job: dict) -> bool:
+    """Whether the result of a test comes from an earlier version of the calculation."""
+    return job["kind"] == TEST and job.get("calculation") != CALCULATION_VERSION
+
+
+def _can_repeat(job: dict) -> bool:
+    """A final check is not repeated: it looks at other days by now, and every look makes it weaker."""
+    return job["command"] in ("run", "tune") and job["arguments"][:1] == [job["command"]]
+
+
+def outdated_tests() -> list[dict]:
+    """Outdated tests worth repeating, newest first: each once, and none that was repeated already."""
+    found, known = [], []
+    for job_id in _job_ids():
+        try:
+            job = _read_job(job_id)
+        except (OSError, ValueError, RecursionError):
+            continue
+        if job["kind"] != TEST or job["state"] != "done" or not _can_repeat(job) or job["arguments"] in known:
+            continue
+        known.append(job["arguments"])  # the newest one with these arguments decides
+        if is_outdated(job):
+            found.append(job)
+    return found
+
+
+def repeat(job_id: str | None = None) -> dict:
+    """Run a test again with its old arguments, or all outdated ones one after the other.
+
+    The old results stay. Returns the first job.
+    """
+    if job_id is None:
+        repeated = outdated_tests()
+    else:
+        job = get(job_id)
+        repeated = [job] if job and _can_repeat(job) else []
+    if not repeated:
+        raise JobError("there is no test to repeat")
+    with _lock:
+        first = _launch(repeated[0]["arguments"])
+        _waiting[:] = [job["arguments"] for job in repeated[1:]]
+        return first
+
+
+def waiting() -> int:
+    """Number of tests that are repeated after the running one."""
+    return len(_waiting)
 
 
 def stop(kind: str) -> bool:
     """End the running job. What it has stored stays; it can be continued."""
     with _lock:
+        if kind == TEST:
+            _waiting.clear()
         if kind not in _running:
             return False
         process, job = _running[kind]
@@ -192,9 +266,9 @@ def latest(kind: str) -> dict | None:
     return next((job for job in map(get, _job_ids()) if job and job["kind"] == kind), None)
 
 
-def finished_tests(limit: int = 30) -> list[dict]:
+def finished_tests(limit: int = 30, kind: str = TEST) -> list[dict]:
     """Tests with a result, newest first."""
-    jobs = (job for job in map(get, _job_ids()) if job and job["kind"] == TEST and job["state"] == "done")
+    jobs = (job for job in map(get, _job_ids()) if job and job["kind"] == kind and job["state"] == "done")
     return [job for job, _ in zip(jobs, range(limit), strict=False)]
 
 
@@ -284,6 +358,8 @@ def _read_log(job: dict) -> dict:
         return {}
     options = dict(argument[2:].split("=", 1) for argument in job["arguments"] if argument.startswith("--"))
     share = None
+    if job["command"] == "strategies" and (place := re.search(r"(\d+) of (\d+)$", message)):
+        share = int(place[1]) / max(int(place[2]), 1) / 2 + (0.5 if message.startswith("Comparing") else 0)
     if job["command"] == "analyze" and (used := re.search(r"(\d+) tokens", message)):
         share = int(used[1]) / int(options["max-tokens"])
     elif job["command"] == "fetch" and (day := re.match(r"(\d{4}-\d\d-\d\d):", message)):

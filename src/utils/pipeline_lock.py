@@ -1,6 +1,6 @@
 """Database-scoped coordination for the application pipelines."""
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from enum import IntEnum
 
 from sqlalchemy import func, select, text
@@ -25,11 +25,17 @@ class PipelineLockLostError(RuntimeError):
 def try_pipeline_lock(key: PipelineLock) -> Iterator[Connection | None]:
     """Hold a PostgreSQL session lock without leaving a database transaction open."""
     with engine.connect() as connection:
+        acquired = False
         try:
             connection.execution_options(isolation_level="AUTOCOMMIT")
             acquired = connection.scalar(select(func.pg_try_advisory_lock(_NAMESPACE, int(key))))
             yield connection if acquired else None
         finally:
+            # PostgreSQL notices a closed connection only a moment later, and the next
+            # job would still find the lock taken
+            if acquired and not connection.invalidated:
+                with suppress(SQLAlchemyError):
+                    connection.scalar(select(func.pg_advisory_unlock(_NAMESPACE, int(key))))
             # Returning the physical connection to the pool could keep the lock
             # alive, especially if interrupted while PostgreSQL acquires it.
             connection.invalidate()

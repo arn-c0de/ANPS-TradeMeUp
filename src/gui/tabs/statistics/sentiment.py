@@ -1,6 +1,5 @@
 """Statistics tab: sentiment per entity."""
 
-import json
 from datetime import datetime, timedelta
 
 from sqlalchemy import func, select
@@ -14,22 +13,6 @@ from src.utils.cache import cached_query
 
 # Seconds the sentiment per entity is reused; the tab refreshes every 30
 _SENTIMENT_TTL = 30
-
-
-
-# Shared helpers
-
-def _parse_sentiment_overall(sentiment_value):
-    """Extract the 'overall' score from a sentiment dict/JSON string, or None."""
-    if not sentiment_value:
-        return None
-    try:
-        parsed = sentiment_value if isinstance(sentiment_value, dict) else json.loads(sentiment_value)
-        if 'overall' in parsed:
-            return parsed['overall']
-    except (TypeError, ValueError):
-        pass
-    return None
 
 
 def _classify_sentiment(score: float) -> str:
@@ -57,7 +40,8 @@ def _query_entity_sentiment_stats(db: Session, start_date, end_date) -> dict:
         Dict entity_name -> {symbol, positive, neutral, negative, total, avg}, in name
         order so that ties rank the same on every refresh.
     """
-    score = sentiment_overall_sql()
+    # What the article means for the company; the mood of the article only stands in for it
+    score = func.coalesce(NewsEntityMapping.sentiment, sentiment_overall_sql())
     positive, neutral, negative = _sentiment_bucket_counts(score)
     stmt = select(
         Entity.entity_name,

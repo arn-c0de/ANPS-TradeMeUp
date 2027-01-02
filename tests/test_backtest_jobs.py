@@ -139,22 +139,77 @@ def test_results_are_readable():
            "horizon": "1d", "horizons": {"1d": CARD, "20d": EMPTY},
            "by_day": [{"day": "2026-10-01", "trades": 3, "net_bps": -12.0}],
            "by_event_type": {"m_and_a": {"trades": 3, "hit_rate": 0.3, "net_bps": -12.0}}}
-    shown = text_of(tab.render_result({"id": "x", "command": "run", "result": run}))
+    shown = text_of(tab.render_result({"id": "x", "kind": "test", "command": "run", "result": run}))
     assert "+0.24%" in shown and "no evidence of an edge" in shown and "1 no prices" in shown
 
     tune = {"combinations": 4, "horizon": "1d", "live": CARD, "recommended": None,
             "results": [{"parameters": {"threshold": 0.5}, "thirds_better": 2, **CARD}]}
-    shown = text_of(tab.render_result({"id": "x", "command": "tune", "result": tune}))
+    shown = text_of(tab.render_result({"id": "x", "kind": "test", "command": "tune", "result": tune}))
     assert "Keep the live parameters" in shown and "bt-adopt" not in shown
     tune["recommended"] = {"threshold": 0.5}
-    assert "bt-adopt" in text_of(tab.render_result({"id": "x", "command": "tune", "result": tune}))
+    assert "bt-adopt" in text_of(tab.render_result({"id": "x", "kind": "test", "command": "tune", "result": tune}))
 
     verify = {"parameters": {"threshold": 0.5}, "holdout_from": "2026-12-03", "earlier_holdout_checks": 2,
               "horizons": {"1d": {"live": CARD, "changed": EMPTY, "verdict": "too little data"}}}
     assert "already checked 2 times" in text_of(
-        tab.render_result({"id": "x", "command": "verify", "result": verify}))
+        tab.render_result({"id": "x", "kind": "test", "command": "verify", "result": verify}))
 
 
 def test_entered_values_survive_another_parameter():
     shown = text_of(tab.parameter_inputs(["threshold", "min_confidence", "gone"], {"threshold": "0.3, 0.4"}))
     assert "0.3, 0.4" in shown and "Minimum confidence" in shown and "gone" not in shown
+
+
+def _store(number, state="done", **changes):
+    """A test of the time before results had a version."""
+    job = {"id": f"20260101-10000{number}-000000", "command": "run", "kind": "test", "state": state,
+           "arguments": ["run", "--horizon=1d"], "started": "2026-01-01T10:00:00+00:00", **changes}
+    jobs._save(job)
+    jobs._path(job["id"], "out").write_text("{}")
+    return job
+
+
+def test_outdated_tests_are_repeated_once_one_after_the_other(script):
+    script("print(json.dumps({'arguments': sys.argv[2:]}))")
+    jobs.JOB_DIR.mkdir()
+    five = ["run", "--horizon=5d"]
+    _store(1)
+    newest = _store(2)  # the same test again
+    _store(3, arguments=five)
+    _store(4, command="verify", arguments=["verify", "--set=threshold=0.5"])
+    _store(5, state="failed", arguments=["run", "--horizon=20d"])
+    assert [job["arguments"] for job in jobs.outdated_tests()] == [five, newest["arguments"]]
+    assert "outdated" in tab._history_option(newest)["label"]
+
+    jobs.repeat()
+    for _ in range(200):
+        if not jobs.waiting() and not jobs._running_ids():
+            break
+        time.sleep(0.05)
+    repeated = [job for job in jobs.finished_tests() if not jobs.is_outdated(job)]
+    assert [job["result"]["arguments"] for job in repeated] == [newest["arguments"], five]
+    assert jobs.outdated_tests() == [] and len(jobs.finished_tests()) == 6  # the old ones stay
+    assert "outdated" not in tab._history_option(repeated[0])["label"]
+    with pytest.raises(jobs.JobError, match="no test to repeat"):
+        jobs.repeat()
+    with pytest.raises(jobs.JobError, match="no test to repeat"):
+        jobs.repeat("20260101-100004-000000")  # a final check
+
+
+def test_stopping_ends_the_repetition(script):
+    script("time.sleep(30)")
+    jobs.JOB_DIR.mkdir()
+    _store(1)
+    _store(2, arguments=["run", "--horizon=5d"])
+    job = jobs.repeat()
+    assert jobs.waiting() == 1 and "1 more to repeat" in text_of(tab.render_job(jobs.get(job["id"])))
+    jobs.stop(jobs.TEST)
+    assert wait_for(job, lambda current: current["state"] != "running")["state"] == "stopped"
+    assert jobs.waiting() == 0 and not jobs._running_ids()
+
+
+@pytest.mark.parametrize("command, outdated, buttons", [("run", 1, 1), ("run", 3, 2), ("verify", 3, 0)])
+def test_an_outdated_result_says_so(command, outdated, buttons):
+    job = {"id": "x", "kind": "test", "command": command}
+    assert text_of(tab._outdated_note(job, outdated)).count("bt-repeat") == buttons
+    assert tab._outdated_note({**job, "calculation": jobs.CALCULATION_VERSION}, outdated) is None

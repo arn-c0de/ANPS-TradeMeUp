@@ -1,5 +1,6 @@
 """Activity Logger — real-time agent activity tracking and central DB log store."""
 
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -25,9 +26,14 @@ MAX_LOG_BYTES = 10 * 1024 * 1024  # a larger file is set aside as <name>.1, repl
 
 
 def _set_aside(path: Path) -> None:
-    """Start a new file once this one is full. Never raises: logging goes on in the old one."""
+    """Keep the previous log once it reaches the size limit."""
     try:
-        if path.stat().st_size >= MAX_LOG_BYTES:
+        if path.lstat().st_size < MAX_LOG_BYTES:
+            return
+        # The opener checks for links and restricts permissions before rotation.
+        with open(path, "rb+", opener=open_local_file) as file:
+            info = os.fstat(file.fileno())
+        if info.st_size >= MAX_LOG_BYTES and os.path.samestat(info, path.lstat()):
             path.replace(path.with_name(path.name + ".1"))
     except OSError:
         pass
@@ -60,15 +66,13 @@ class ActivityLogger:
         log_entry = f"[{timestamp}] {level}: {line}\n"
 
         # ── file writes (always, non-blocking) ───────────────────────────────
-        _set_aside(self.activity_log)
-        _set_aside(self.dashboard_log)
-        try:
-            with open(self.activity_log, "a", encoding="utf-8", opener=open_local_file) as f:
-                f.write(log_entry)
-            with open(self.dashboard_log, "a", encoding="utf-8", opener=open_local_file) as f:
-                f.write(log_entry)
-        except OSError:
-            pass
+        for path in (self.activity_log, self.dashboard_log):
+            _set_aside(path)
+            try:
+                with open(path, "a", encoding="utf-8", opener=open_local_file) as f:
+                    f.write(log_entry)
+            except OSError:
+                pass
 
         print(log_entry.strip())
 

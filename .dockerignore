@@ -35,21 +35,35 @@ ENV/
 **/*~
 
 # Database files
-*.db
-*.db-journal
-*.sqlite
-*.sqlite3
+**/*.db
+**/*.db-journal
+**/*.db-shm
+**/*.db-wal
+**/*.sqlite
+**/*.sqlite3
+**/*.sqlite-journal
 
 # Logs
-*.log
-logs/
+**/*.log
+**/logs/
 
 # Environment
 **/.env
 **/.env.*
 **/*.env
 !.env.example
-.aws
+**/.aws
+**/.pgpass
+**/pgpass.conf
+**/secrets/
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
+**/*.token
+**/*.secret
+**/credentials.json
+**/service-account*.json
 .agents
 .codex
 
@@ -67,8 +81,15 @@ models/*.h5
 
 # Data
 data/
-backups/
-*.csv
+**/pgdata/
+**/backups/
+**/*.backup
+**/*.dump
+**/*.tmu
+**/*_backup_*.sql
+**/*_backup_*.zip
+**/.trademeup-partial.*
+**/*.csv
 
 # Git
 .git/

@@ -5,6 +5,7 @@ from dash import dcc, html
 
 from src.gui.access import MAX_IMPORT_BYTES
 from src.gui.helpers.record_browser import delete_modal
+from src.gui.utils.date_filter import date_range_picker
 from src.gui.utils.icons import icon, icon_text
 from src.gui.utils.options import EXPORT_TIMERANGE_OPTIONS
 
@@ -85,12 +86,7 @@ def create_layout() -> dbc.Container:
                                         ], md=6),
                                         dbc.Col([
                                             html.Div(id="db-export-custom-dates-wrap", children=[
-                                                dcc.DatePickerRange(
-                                                    id="db-export-custom-dates",
-                                                    display_format="YYYY-MM-DD",
-                                                    start_date=None,
-                                                    end_date=None,
-                                                )
+                                                date_range_picker("db-export-custom-dates")
                                             ], style={"display": "none"}),
                                         ], md=6),
                                     ], className="mb-3"),
@@ -169,10 +165,7 @@ def create_layout() -> dbc.Container:
                                             ], md=6),
                                             dbc.Col([
                                                 html.Div(id="db-import-custom-dates-wrap", children=[
-                                                    dcc.DatePickerRange(
-                                                        id="db-import-custom-dates",
-                                                        display_format="YYYY-MM-DD",
-                                                    )
+                                                    date_range_picker("db-import-custom-dates")
                                                 ], style={"display": "none"}),
                                             ], md=6),
                                         ], className="mb-3"),

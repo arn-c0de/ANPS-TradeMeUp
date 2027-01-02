@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from threading import Lock, local
+from time import monotonic
 from urllib.parse import urlparse
 
 import requests
@@ -18,6 +19,7 @@ from tenacity import (
 )
 
 from src.config.settings import settings
+from src.utils.http_json import read_json_object, reject_redirect
 from src.utils.redact import redact_url
 from src.utils.urls import public_web_link
 
@@ -25,9 +27,11 @@ from src.utils.urls import public_web_link
 # @retry wrapper never fires because the call simply never returns.
 OLLAMA_PROBE_TIMEOUT = 10        # seconds, connection test only
 OLLAMA_GENERATE_TIMEOUT = 300    # seconds, local generation can be slow
+MAX_OLLAMA_JSON_BYTES = 8 * 1024 * 1024
 
 logger = logging.getLogger(__name__)
 DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
+_LOCAL_PROVIDER_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "host.docker.internal"})
 
 # Rough characters-per-token ratio used for prompt budgeting.
 CHARS_PER_TOKEN = 4
@@ -119,7 +123,7 @@ def normalize_openai_base_url(base_url: str | None) -> str:
     if not public_web_link(normalized):
         raise ValueError("OPENAI_BASE_URL must be an HTTP(S) URL without embedded credentials")
     parsed = urlparse(normalized)
-    if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1", "::1", "host.docker.internal"}:
+    if parsed.scheme == "http" and parsed.hostname not in _LOCAL_PROVIDER_HOSTS:
         raise ValueError("OPENAI_BASE_URL requires HTTPS for remote endpoints")
     if parsed.query or parsed.fragment:
         raise ValueError("OPENAI_BASE_URL must not contain a query or fragment")
@@ -127,14 +131,17 @@ def normalize_openai_base_url(base_url: str | None) -> str:
     return normalized
 
 
-def _is_worth_retrying(exc: BaseException) -> bool:
-    """False for requests the provider will reject again, such as a bad API key."""
+def _http_status(exc: BaseException) -> int | None:
     status = getattr(exc, "status_code", None)
     if status is None:
         status = getattr(getattr(exc, "response", None), "status_code", None)
-    if not isinstance(status, int):
-        return True
-    return not 400 <= status < 500 or status in RETRYABLE_CLIENT_ERRORS
+    return status if isinstance(status, int) else None
+
+
+def _is_worth_retrying(exc: BaseException) -> bool:
+    """False for requests the provider will reject again, such as a bad API key."""
+    status = _http_status(exc)
+    return status is None or not 400 <= status < 500 or status in RETRYABLE_CLIENT_ERRORS
 
 
 # Current Claude models think before they answer, and that counts towards
@@ -237,12 +244,10 @@ class LLMService:
                             redact_url(http_proxy), redact_url(https_proxy),
                         )
 
-                # Configure httpx client - disable proxy if invalid, otherwise trust_env
-                if use_proxy:
-                    client_kwargs["http_client"] = httpx.Client(timeout=60.0, trust_env=True)
-                else:
-                    # Explicitly disable proxy by setting trust_env=False
-                    client_kwargs["http_client"] = httpx.Client(timeout=60.0, trust_env=False)
+                client_kwargs["http_client"] = httpx.Client(
+                    timeout=60.0, trust_env=use_proxy, follow_redirects=False,
+                )
+                if not use_proxy:
                     logger.info("Proxy disabled due to invalid configuration")
 
                 self.openai_client = OpenAI(**client_kwargs)
@@ -257,9 +262,13 @@ class LLMService:
 
         elif self.provider == "anthropic":
             try:
-                from anthropic import Anthropic
+                from anthropic import Anthropic, DefaultHttpxClient
+
+                # The SDK normally follows redirects. Only send prompts and keys to the configured endpoint.
                 self.anthropic_client = Anthropic(
-                    api_key=settings.anthropic_api_key, timeout=ANTHROPIC_TIMEOUT
+                    api_key=settings.anthropic_api_key,
+                    timeout=ANTHROPIC_TIMEOUT,
+                    http_client=DefaultHttpxClient(timeout=ANTHROPIC_TIMEOUT, follow_redirects=False),
                 )
                 self.model = settings.anthropic_model
             except ImportError:
@@ -337,17 +346,27 @@ class LLMService:
             self.last_usage = None
         return previous
 
+    def _ollama_json(self, method: str, path: str, timeout: int, payload: dict | None = None) -> dict:
+        url = f"{self.ollama_base_url.rstrip('/')}{path}"
+        # Keep prompts sent to local servers off environment-configured proxies.
+        local_endpoint = urlparse(url).hostname in _LOCAL_PROVIDER_HOSTS
+        proxies = {"http": "", "https": "", "all": ""} if local_endpoint else None
+        deadline = monotonic() + timeout
+        with requests.request(
+            method, url, json=payload, timeout=timeout, allow_redirects=False, stream=True,
+            proxies=proxies, hooks={"response": reject_redirect},
+        ) as response:
+            response.raise_for_status()
+            try:
+                return read_json_object(response, max_bytes=MAX_OLLAMA_JSON_BYTES, deadline=deadline)
+            except (ValueError, RecursionError):
+                raise requests.RequestException("Ollama returned invalid or oversized JSON.") from None
+
     def _test_ollama_connection(self):
         """Test connection to Ollama server."""
         try:
-            response = requests.get(
-                f"{self.ollama_base_url}/api/tags", timeout=OLLAMA_PROBE_TIMEOUT, allow_redirects=False,
-            )
-            if response.status_code == 200:
-                models = response.json().get("models", [])
-                logger.info(f"Connected to Ollama. Available models: {[m['name'] for m in models]}")
-            else:
-                logger.warning("Ollama server responded but may not be fully ready")
+            models = self._ollama_json("GET", "/api/tags", OLLAMA_PROBE_TIMEOUT).get("models", [])
+            logger.info(f"Connected to Ollama. Available models: {[m['name'] for m in models]}")
         except Exception as e:
             logger.error("Failed to connect to Ollama at %s (%s)", redact_url(self.ollama_base_url), type(e).__name__)
             logger.error("Make sure Ollama is running: ollama serve")
@@ -410,8 +429,6 @@ class LLMService:
         json_mode: bool = False,
     ) -> str:
         """Generate text using Ollama."""
-        url = f"{self.ollama_base_url}/api/generate"
-
         # Build the full prompt
         full_prompt = prompt
         if system_prompt:
@@ -433,13 +450,7 @@ class LLMService:
             # repair the response with regular expressions afterwards.
             payload["format"] = "json"
 
-        response = requests.post(url, json=payload, timeout=OLLAMA_GENERATE_TIMEOUT, allow_redirects=False)
-        response.raise_for_status()
-        if response.is_redirect:
-            # Not a ValueError: that would count as an unusable reply to this article
-            raise requests.RequestException("Ollama returned a redirect. Configure the final endpoint.")
-
-        result = response.json()
+        result = self._ollama_json("POST", "/api/generate", OLLAMA_GENERATE_TIMEOUT, payload)
         self._record_usage(
             result.get("prompt_eval_count", 0), result.get("eval_count", 0)
         )
@@ -721,8 +732,8 @@ def is_provider_failure(exc: BaseException) -> bool:
 
     A rejected request (400) or an unusable reply concerns one article only.
     """
-    status = getattr(exc, "status_code", None)
-    if isinstance(status, int):
+    status = _http_status(exc)
+    if status is not None:
         # 404: the configured model does not exist (any more)
         return status in {401, 403, 404} or _is_worth_retrying(exc)
     return isinstance(exc, (ConnectionError, TimeoutError, requests.RequestException)) or (

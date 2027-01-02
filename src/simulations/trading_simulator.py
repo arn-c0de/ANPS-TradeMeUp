@@ -30,7 +30,7 @@ from src.simulations.risk_calculations import (
     risk_position_factor,
 )
 from src.simulations.transaction_costs import TransactionCostModel
-from src.utils.json_helpers import clean_numpy_types, ensure_list, to_python_type
+from src.utils.json_helpers import clean_numpy_types, ensure_dict, ensure_list, to_python_type
 from src.utils.prediction_math import (
     get_actual_direction,
     get_expected_return_pct,
@@ -421,6 +421,9 @@ class TradingSimulationEngine(TransactionCostModel):
             if actual_return_pct is not None and existing.expected_return_pct is not None:
                 existing.divergence_pct = existing.expected_return_pct - actual_return_pct
             return existing
+        opened = self._opening_quote(existing)
+        if opened and market_snapshot:
+            market_snapshot = {**market_snapshot, **opened}
 
         price = (market_snapshot.get("price") or 0.0) if market_snapshot else 0.0
         # Today's volume grows during the session. Minutes after the open it
@@ -569,8 +572,23 @@ class TradingSimulationEngine(TransactionCostModel):
             "risk_breakdown": clean_numpy_types(risk_result["components"]),
             **self._exit_columns(exit_strategy),
             "simulation_metadata": clean_numpy_types(simulation_payload),
-            "created_at": datetime.now(UTC),
+            "created_at": existing.created_at if opened else datetime.now(UTC),
         })
+
+    @staticmethod
+    def _opening_quote(existing: TradingSimulation | None) -> dict | None:
+        """Price and time at which a stored trade was opened, or None if there is none.
+
+        Its result counts from the prediction. Simulated again at today's price, a
+        running trade got an entry and exit levels that do not belong to that result.
+        """
+        if existing is None or not existing.decision or not existing.created_at:
+            return None
+        stored = ensure_dict(existing.simulation_metadata, {}).get("market_snapshot") or {}
+        if not stored.get("price") or not stored.get("timestamp"):
+            return None
+        return {"price": stored["price"], "change_percent": stored.get("change_percent"),
+                "timestamp": datetime.fromisoformat(stored["timestamp"])}
 
     @staticmethod
     def _finish_simulation(existing: TradingSimulation, actual_return_pct, divergence_pct) -> TradingSimulation:

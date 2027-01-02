@@ -1,5 +1,6 @@
 """Request guards for the administrative dashboard."""
 import os
+from collections.abc import Sequence
 from hmac import compare_digest
 from urllib.parse import urlsplit
 
@@ -9,9 +10,10 @@ from werkzeug.datastructures import WWWAuthenticate
 LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "[::1]")
 MAX_IMPORT_BYTES = 200 * 1024 * 1024
 MAX_DASHBOARD_REQUEST_BYTES = ((MAX_IMPORT_BYTES + 2) // 3) * 4 + 1024 * 1024
+_EXPORT_SCRIPT = "https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"
 
 
-def protect_dashboard(server):
+def protect_dashboard(server, *, inline_script_hashes: Sequence[str] = ()):
     """Allow local access and require credentials for configured remote origins."""
     origins = frozenset(os.getenv("DASH_ALLOWED_ORIGINS", "").split())
     password = os.getenv("DASH_PASSWORD", "")
@@ -33,6 +35,10 @@ def protect_dashboard(server):
 
     server.config["TRUSTED_HOSTS"] = trusted_hosts
     server.config["MAX_CONTENT_LENGTH"] = MAX_DASHBOARD_REQUEST_BYTES
+    csp = "base-uri 'none'; frame-ancestors 'none'; form-action 'self'; object-src 'none'"
+    # The plotting libraries compile functions at runtime. Restrict script elements and event attributes.
+    script_sources = " ".join(("'self'", _EXPORT_SCRIPT, *inline_script_hashes))
+    html_csp = f"{csp}; script-src-elem {script_sources}; script-src-attr 'none'"
 
     @server.after_request
     def set_security_headers(response):
@@ -40,9 +46,7 @@ def protect_dashboard(server):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"
         response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
-        response.headers["Content-Security-Policy"] = (
-            "base-uri 'none'; frame-ancestors 'none'; form-action 'self'; object-src 'none'"
-        )
+        response.headers["Content-Security-Policy"] = html_csp if response.mimetype == "text/html" else csp
         static_asset = request.path.startswith(("/assets/", "/_dash-component-suites/"))
         if not static_asset or response.status_code not in (200, 206, 304):
             response.headers["Cache-Control"] = "no-store"

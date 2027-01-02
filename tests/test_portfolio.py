@@ -457,10 +457,21 @@ def test_csv_with_german_headers():
     (b"date,type\n", "no column"), (b"date,type,symbol,broker\n", "no trades"),
     (b"date,type,symbol,broker\n2026-01-01,gift,A,B\n", "Line 2"),
     (b"date,type,symbol,broker\n01/02/2026,buy,A,B\n", "Line 2"),
+    (b"date,type,symbol,ticker,broker\n", "duplicate columns for: symbol"),
+    (b"date,type,symbol,broker,fee,Gebuehr\n", "duplicate columns for: fee"),
+    (b"date,type,symbol,broker\n2026-01-01,buy,A,B,extra\n", "Line 2: a value has no matching column"),
+    (b'date,type,symbol,broker\n2026-01-01,buy,A,"unfinished', "Line 2: invalid CSV format"),
 ])
 def test_unreadable_files_name_the_problem(content, message):
     with pytest.raises(PortfolioInputError, match=message):
         portfolio_csv.read_rows(content)
+
+
+def test_csv_accepts_missing_optional_fields_and_empty_padding():
+    content = b"date,type,symbol,broker,quantity,price,fee\r2026-01-01,buy,A,B,1,10\r2026-01-02,buy,A,B,2,11,,\r"
+    first, second = portfolio_csv.read_rows(content)
+    assert (first[1]["quantity"], second[1]["quantity"]) == ("1", "2")
+    assert first[1]["fee"] is second[1]["fee"] is None
 
 
 def test_portfolio_csv_checks_size_before_parsing(monkeypatch):

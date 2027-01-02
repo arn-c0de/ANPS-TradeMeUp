@@ -12,6 +12,7 @@ import plotly.graph_objects as go
 from dash import ALL, Input, Output, State, dcc, html
 from dash.exceptions import PreventUpdate
 
+from src.gui.utils.date_filter import date_range_picker
 from src.gui.utils.event_names import event_name
 from src.gui.utils.icons import icon_text
 from src.gui.utils.options import HORIZON_FILTER_OPTIONS
@@ -37,7 +38,8 @@ TOKENS_PER_ARTICLE = 2_500
 DEFAULT_TOKENS = 500_000
 
 _COMMAND_NAMES = {"fetch": "Fetch headlines", "import": "Copy from live database", "analyze": "Analysis",
-                  "prices": "Load prices", "run": "Test", "tune": "Comparison", "verify": "Final check"}
+                  "prices": "Load prices", "run": "Test", "tune": "Comparison", "verify": "Final check",
+                  "strategies": "Comparison of strategies", "signals": "Check of the signals"}
 _PARAMETER_NAMES = {
     "threshold": "Impact threshold", "min_confidence": "Minimum confidence",
     "sentiment_tilt": "Weight of sentiment", "surprise_tilt": "Weight of surprise",
@@ -62,9 +64,7 @@ def _button(icon_name: str, label: str, button_id: str, *, color: str = "primary
 def _period(picker_id: str, label: str, start: date | None = None, end: date | None = None) -> html.Div:
     return html.Div([
         html.Label(label, htmlFor=picker_id, className="field-label"),
-        dcc.DatePickerRange(id=picker_id, start_date=start, end_date=end, clearable=True,
-                            max_date_allowed=date.today(), display_format="YYYY-MM-DD",
-                            persistence=True, persistence_type="session"),
+        date_range_picker(picker_id, start=start, end=end, persistence=True, persistence_type="session"),
     ])
 
 
@@ -230,6 +230,8 @@ def render_job(job: dict | None) -> html.Div | None:
     started = datetime.fromisoformat(job["started"])
     if job["state"] == "running":
         elapsed = format_duration(datetime.now(UTC) - started)
+        if job["kind"] == jobs.TEST and (waiting := jobs.waiting()):
+            elapsed += f", {waiting} more to repeat"
         share = job.get("share")
         return html.Div([
             html.Div([
@@ -247,7 +249,7 @@ def render_job(job: dict | None) -> html.Div | None:
     if job["state"] in ("stopped", "interrupted"):
         return dbc.Alert(f"{name} of {when} was {job['state']}. What it had stored is kept; start it again to "
                          "continue.", color="warning", className="my-2 py-2")
-    if job["kind"] == jobs.TEST:
+    if job["kind"] != jobs.DATA:
         return None
     return dbc.Alert(f"{name} of {when} is done. {_data_result(job['command'], job['result'])}",
                      color="success", className="my-2 py-2")
@@ -294,11 +296,30 @@ def _day_figure(days: list[dict]) -> go.Figure:
     return figure.update_yaxes(ticksuffix="%", zeroline=True).update_xaxes(type="date", showgrid=False)
 
 
-def render_result(job: dict) -> html.Div:
-    """Outcome of a finished test."""
+def _outdated_note(job: dict, outdated: int) -> dbc.Alert | None:
+    """Says that the calculation has changed since, and offers to repeat the test and all others like it."""
+    if not jobs.is_outdated(job):
+        return None
+    text = "This result comes from an earlier version of the calculation. Do not compare it with newer ones."
+    if job["command"] == "verify":
+        return dbc.Alert(f"{text} The days it looked at cannot be checked again in the same way.",
+                         color="warning", className="py-2")
+    return dbc.Alert([
+        html.Div(text),
+        html.Div([
+            dbc.Button(icon_text("refresh-cw", label), id={"type": "bt-repeat", "index": index}, size="sm",
+                       color="warning", outline=True)
+            for label, index in (("Calculate again", job["id"]), (f"All {outdated} outdated tests", "all"))
+            if index != "all" or outdated > 1
+        ], className="card-tools mt-2"),
+    ], color="warning", className="py-2")
+
+
+def render_result(job: dict, outdated: int = 0) -> html.Div:
+    """Outcome of a finished test. ``outdated`` is the number of tests that could be repeated."""
     result, command = job["result"], job["command"]
     body = {"run": _run_result, "tune": _tune_result, "verify": _verify_result}[command](result, job["id"])
-    return html.Div([*body, html.Div(_EXPLANATION, className="text-muted small mt-3")])
+    return html.Div([_outdated_note(job, outdated), *body, html.Div(_EXPLANATION, className="text-muted small mt-3")])
 
 
 def _run_result(result: dict, job_id: str) -> list:
@@ -370,7 +391,8 @@ def _history_option(job: dict) -> dict:
     period = [argument.split("=", 1)[1] for argument in job["arguments"] if argument.startswith("--from=")]
     text = f"{local_time(datetime.fromisoformat(job['started'])):%m-%d %H:%M}  {_COMMAND_NAMES[job['command']]}"
     values = [argument.split("=", 1)[1] for argument in job["arguments"] if argument.startswith(("--set", "--grid"))]
-    return {"value": job["id"], "label": ", ".join([text, *(f"from {day}" for day in period), *values])}
+    return {"value": job["id"], "label": ", ".join([text, *(f"from {day}" for day in period), *values,
+                                                        *(["outdated"] if jobs.is_outdated(job) else [])])}
 
 
 def parameter_inputs(names: list[str], known: dict[str, str]) -> html.Div | None:
@@ -490,7 +512,7 @@ def register_callbacks(app) -> None:
         if newest in known or newest is None:
             history, newest = dash.no_update, dash.no_update  # keep the result the user looks at
         loaded = data["id"] if data and data["state"] != "running" else "opened"
-        return (render_job(data), render_job(test), not running, history, newest,
+        return (render_job(data), render_job(test), not running and not jobs.waiting(), history, newest,
                 # A new database state; a job that has just started changes nothing yet
                 dash.no_update if loaded == version or (version and loaded == "opened") else loaded)
 
@@ -511,7 +533,22 @@ def register_callbacks(app) -> None:
         job = jobs.get(job_id)
         if not job or job["kind"] != jobs.TEST or job["state"] != "done":
             raise PreventUpdate
-        return render_result(job), ""
+        return render_result(job, len(jobs.outdated_tests()) if jobs.is_outdated(job) else 0), ""
+
+    @app.callback(
+        Output("bt-test-message", "children", allow_duplicate=True),
+        Output("bt-test-started", "data", allow_duplicate=True),
+        Input({"type": "bt-repeat", "index": ALL}, "n_clicks"),
+        prevent_initial_call=True,
+    )
+    def repeat_tests(clicks):
+        if not any(clicks) or not dash.ctx.triggered_id:
+            raise PreventUpdate
+        index = dash.ctx.triggered_id["index"]
+        try:
+            return None, jobs.repeat(None if index == "all" else index)["id"]
+        except jobs.JobError as error:
+            return _error(error), dash.no_update
 
     @app.callback(
         Output("bt-parameters", "value"), Output("bt-preset", "data"),

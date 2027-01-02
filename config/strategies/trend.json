@@ -1,0 +1,505 @@
+{
+  "category": "Trend and breakout",
+  "researched": "2027-01-02",
+  "strategies": [
+    {
+      "id": "donchian_turtle_system_2",
+      "name": "Donchian Breakout / Turtle System 2",
+      "aliases": [
+        "55/20 channel breakout",
+        "Turtle System 2"
+      ],
+      "style": "position",
+      "direction": "both",
+      "summary": "Enter when price breaks a 55-session extreme and use a shorter 20-session channel to exit when the trend reverses. This daily stock implementation uses the published System 2 levels with one entry per position.",
+      "entry": "While flat, go long on a trade one tick above the highest high of the previous 55 sessions or short one tick below the lowest low. Recalculate both levels before each session. If the stock opens through a trigger, use the open before slippage.",
+      "exit": "For a long, exit one tick below the prior 20-session low or at the fixed initial stop 2N below entry, whichever triggers first. For a short, use one tick above the prior 20-session high or the fixed initial stop 2N above entry. N is the prior session's 20-day Wilder-smoothed true range. Fill a gap through the active exit at the open before slippage.",
+      "steps": [
+        "Calculate the 55-day and 20-day extremes from completed sessions.",
+        "Calculate N and set position size from the 2N stop distance.",
+        "Record at most one entry per day and hold one position per stock.",
+        "For ambiguous entry bars, apply a predeclared adverse sequence and report a sensitivity check.",
+        "Recalculate the channel exit each day and charge spread, slippage, and any borrow fees."
+      ],
+      "risks": [
+        "Repeated false breaks in sideways markets",
+        "Overnight gaps through stops",
+        "Giving back gains before the channel exit",
+        "Unobservable intraday trigger order on some daily bars"
+      ],
+      "holding": "Several weeks to several months, with shorter holds when stops trigger.",
+      "data_needed": "daily",
+      "difficulty": "intermediate",
+      "evidence": "mixed",
+      "evidence_note": "The original rules document a futures system, while Brock and colleagues found historical Dow evidence for related trading-range rules and Sullivan and colleagues found the best earlier technical-rule performance failed to repeat in 1987–1996.",
+      "sources": [
+        {
+          "title": "The Original Turtle Trading Rules",
+          "url": "https://therobusttrader.com/wp-content/uploads/OriginalTurtle-Trading-Rules.pdf#page=23"
+        },
+        {
+          "title": "Brock, Lakonishok and LeBaron, Simple Technical Trading Rules",
+          "url": "https://onlinelibrary.wiley.com/doi/abs/10.1111/j.1540-6261.1992.tb04681.x"
+        },
+        {
+          "title": "Sullivan, Timmermann and White, Data-Snooping and Technical Trading Rule Performance",
+          "url": "https://www.kevinsheppard.com/files/teaching/mfe/advanced-econometrics/Sullivan_Timmermann_White.pdf#page=7"
+        }
+      ]
+    },
+    {
+      "id": "moving_average_crossover_50_200",
+      "name": "50/200-Day Moving Average Crossover",
+      "aliases": [
+        "Golden cross",
+        "Death cross"
+      ],
+      "style": "position",
+      "direction": "long",
+      "summary": "Own a stock when its faster moving average crosses above its slower one and move to cash on the reverse cross. This implementation uses the 50- and 200-day exponential averages described by Fidelity.",
+      "entry": "Buy at the next open when the 50-day EMA of closes is above the 200-day EMA and was at or below it at the prior close.",
+      "exit": "Sell at the next open when the 50-day EMA is below the 200-day EMA and was at or above it at the prior close.",
+      "steps": [
+        "Seed each EMA with a simple average over its own lookback and allow a warm-up.",
+        "Compare the two averages after each close.",
+        "Trade only on a fresh crossover and book the fill at the next open.",
+        "Compare net results with buy-and-hold and account for returns on idle cash."
+      ],
+      "risks": [
+        "Late entries and exits",
+        "Whipsaws in sideways markets",
+        "Long cash periods during recoveries"
+      ],
+      "holding": "Several months to a year or longer, variable.",
+      "data_needed": "daily",
+      "difficulty": "beginner",
+      "evidence": "mixed",
+      "evidence_note": "Early Dow research found predictability for related moving-average rules, while Sullivan and colleagues found the best historical technical-rule performance failed to repeat in a later ten-year test.",
+      "sources": [
+        {
+          "title": "Fidelity, Moving Averages",
+          "url": "https://www.fidelity.com/viewpoints/active-investor/moving-averages/"
+        },
+        {
+          "title": "Brock, Lakonishok and LeBaron, Simple Technical Trading Rules",
+          "url": "https://onlinelibrary.wiley.com/doi/abs/10.1111/j.1540-6261.1992.tb04681.x"
+        },
+        {
+          "title": "Sullivan, Timmermann and White, Data-Snooping and Technical Trading Rule Performance",
+          "url": "https://www.kevinsheppard.com/files/teaching/mfe/advanced-econometrics/Sullivan_Timmermann_White.pdf#page=7"
+        }
+      ]
+    },
+    {
+      "id": "fifty_two_week_high_momentum",
+      "name": "52-Week High Momentum",
+      "aliases": [
+        "George–Hwang 52-week high strategy",
+        "52-week high proximity"
+      ],
+      "style": "position",
+      "direction": "both",
+      "summary": "Rank stocks by how close they are to their own yearly highs. Buy the stocks nearest those highs and short the stocks farthest below theirs.",
+      "entry": "At each month-end, divide each stock's close by its highest daily high over the trailing 12 calendar months through that close. At the next open, form an equal-weight long basket in the top 30% and an equal-weight short basket in the bottom 30%. Break ties by a stable security identifier.",
+      "exit": "Close each monthly basket at the open of the first trading day of its seventh holding month. Run up to six overlapping monthly baskets with equal capital allocations at formation.",
+      "steps": [
+        "Use point-in-time stock eligibility and split-adjusted highs and closes.",
+        "Compute and sort the high-proximity ratios at every month-end.",
+        "Open a new basket and retire the one reaching six months.",
+        "Include delisting proceeds, dividends owed on shorts, borrow restrictions, and execution costs."
+      ],
+      "risks": [
+        "Short squeezes and hard-to-borrow losers",
+        "Liquidity concentration",
+        "Momentum reversals",
+        "Survivorship and delisting bias"
+      ],
+      "holding": "Six months per basket, with a new basket each month.",
+      "data_needed": "daily",
+      "difficulty": "advanced",
+      "evidence": "mixed",
+      "evidence_note": "George and Hwang documented a historical U.S. spread, but Bettman and colleagues found that the Australian spread in liquid stocks lost statistical significance after liquidity constraints, short-sale restrictions, and trading costs.",
+      "sources": [
+        {
+          "title": "George and Hwang, The 52-Week High and Momentum Investing",
+          "url": "https://www.bauer.uh.edu/tgeorge/papers/gh4-paper.pdf#page=1"
+        },
+        {
+          "title": "Bettman, Sault and von Reibnitz, The Impact of Liquidity and Transaction Costs on the 52-Week High Momentum Strategy in Australia",
+          "url": "https://journals.sagepub.com/doi/10.1177/0312896210385282"
+        }
+      ]
+    },
+    {
+      "id": "cross_sectional_momentum_12_1",
+      "name": "12–1 Cross-Sectional Momentum",
+      "aliases": [
+        "Skip-month momentum",
+        "Prior 2–12 momentum"
+      ],
+      "style": "position",
+      "direction": "both",
+      "summary": "Rank stocks by their return over the past year while skipping the most recent month. This version uses equal-weight winner and loser portfolios.",
+      "entry": "At the end of month M, calculate total return from the close at the end of M−12 to the close at the end of M−1. At the next open, target equal-weight longs in the top 30% and equal-weight shorts in the bottom 30%, with equal gross dollars on each side. Break ties by a stable security identifier.",
+      "exit": "At each subsequent month-end, rerank and trade at the next open. Close names outside their assigned tails and rebalance retained names to the new equal weights.",
+      "steps": [
+        "Build month-end observations from daily bars and use a point-in-time universe.",
+        "Use total-return-adjusted closes to compute the 11-month ranking return.",
+        "Form the two tails and rebalance monthly.",
+        "Include dividends, delistings, turnover costs, and realistic stock borrow in portfolio returns."
+      ],
+      "risks": [
+        "Sharp losses during market rebounds",
+        "High turnover in smaller stocks",
+        "Borrow constraints",
+        "Sector crowding"
+      ],
+      "holding": "One month between reviews, often several months for stocks that remain in a tail.",
+      "data_needed": "daily",
+      "difficulty": "advanced",
+      "evidence": "supported",
+      "evidence_note": "International equity research replicates intermediate-horizon momentum, and Frazzini and colleagues find that institutional trading-cost optimization can preserve the premium, with results sensitive to implementation.",
+      "sources": [
+        {
+          "title": "Kenneth French Data Library, Detail for Monthly Momentum Factor",
+          "url": "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/Data_Library/det_mom_factor.html"
+        },
+        {
+          "title": "Rouwenhorst, International Momentum Strategies",
+          "url": "https://onlinelibrary.wiley.com/doi/10.1111/0022-1082.95722"
+        },
+        {
+          "title": "Frazzini, Israel and Moskowitz, Trading Costs of Asset Pricing Anomalies",
+          "url": "https://www.aqr.com/insights/research/working-paper/trading-costs-of-asset-pricing-anomalies"
+        }
+      ]
+    },
+    {
+      "id": "macd_signal_line_crossover",
+      "name": "MACD Signal-Line Crossover",
+      "aliases": [
+        "MACD 12/26/9",
+        "MACD histogram zero cross"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "Buy when the difference between the fast and slow price averages rises above its own smoothed average. Sell on the reverse crossover.",
+      "entry": "Compute MACD as the 12-day EMA minus the 26-day EMA of closes and the signal line as a 9-day EMA of MACD. Buy at the next open when MACD closes above the signal line after being at or below it.",
+      "exit": "Sell at the next open when MACD closes below the signal line after being at or above it.",
+      "steps": [
+        "Warm up both price EMAs and the MACD signal EMA before recording trades.",
+        "Check the sign of MACD minus its signal line after each close.",
+        "Use the next open for fresh entry and exit signals.",
+        "Measure net turnover and performance separately in trending and sideways markets."
+      ],
+      "risks": [
+        "Frequent whipsaws",
+        "Lag after abrupt reversals",
+        "High sensitivity to costs when signals cluster"
+      ],
+      "holding": "Several sessions to several weeks, variable.",
+      "data_needed": "daily",
+      "difficulty": "beginner",
+      "evidence": "weak",
+      "evidence_note": "Chong, Ng and Liew found the exact 12/26/9 crossover negative on the DAX and no predictive power on the other four indices tested, while post-cost success was reported for a different MACD rule.",
+      "sources": [
+        {
+          "title": "Fidelity, MACD Indicator Guide",
+          "url": "https://www.fidelity.com/learning-center/trading-investing/technical-analysis/technical-indicator-guide/ma"
+        },
+        {
+          "title": "Chong, Ng and Liew, Revisiting the Performance of MACD and RSI Oscillators",
+          "url": "https://www.mdpi.com/1911-8074/7/1/1"
+        }
+      ]
+    },
+    {
+      "id": "adx_directional_movement_crossover",
+      "name": "Wilder ADX-Filtered Directional Movement Crossover",
+      "aliases": [
+        "ADX/DMI crossover",
+        "14-day Directional Movement System"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "Use the directional indicators to spot a shift toward buying pressure and ADX to require an already strong trend. The signal day's low sets the initial risk level.",
+      "entry": "Calculate Wilder's 14-day ADX, +DI, and −DI. Buy at the next open when +DI crosses from at or below −DI to above it and ADX is above 25. Skip entry if that open is at or below the signal day's low.",
+      "exit": "Place a fixed sell stop at the signal day's low. If the stop has not fired, sell at the next open after −DI crosses above +DI, regardless of ADX. Fill a gap through the stop at the open before slippage.",
+      "steps": [
+        "Calculate true range and directional movements from daily bars.",
+        "Warm up the Wilder-smoothed indicators before using signals.",
+        "Record the crossover, ADX reading, and signal-day low.",
+        "Apply the stop and reverse-cross exit and include gap and spread costs."
+      ],
+      "risks": [
+        "ADX can stay high while the trend changes direction",
+        "Late entries after smoothing",
+        "Repeated directional crosses",
+        "Gap losses through the signal-day stop"
+      ],
+      "holding": "Several sessions to several weeks, variable.",
+      "data_needed": "daily",
+      "difficulty": "intermediate",
+      "evidence": "mixed",
+      "evidence_note": "Lam and Chong found related directional-index rules beat buy-and-hold on several Asian indices and performed poorly in the U.S. and U.K., leaving the exact ADX-filtered and stopped variant uncertain after costs.",
+      "sources": [
+        {
+          "title": "StockCharts ChartSchool, Average Directional Index",
+          "url": "https://chartschool.stockcharts.com/table-of-contents/technical-indicators-and-overlays/technical-indicators/average-directional-index-adx"
+        },
+        {
+          "title": "Lam and Chong, Profitability of the Directional Indicators",
+          "url": "https://ideas.repec.org/a/taf/raflxx/v2y2006i6p401-406.html"
+        }
+      ]
+    },
+    {
+      "id": "volatility_contraction_pattern",
+      "name": "Minervini Volatility Contraction Pattern",
+      "aliases": [
+        "VCP",
+        "Minervini pivot breakout"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "Look for a rising stock whose pullbacks get progressively shallower and quieter. Buy when it breaks above the final pullback's pivot on higher volume.",
+      "entry": "In this mechanical adaptation, require the close above the 50-day SMA, with 50-day above 150-day above 200-day and the 200-day above its level 20 sessions ago. A pivot high or low must strictly exceed or undercut the respective extremes of the two bars on each side and is known two bars later. Within the prior 40 sessions, pair each confirmed pivot high with the first confirmed pivot low before the next confirmed pivot high. Use the three most recent completed pairs, requiring successively smaller percentage declines and lower mean volume from each high through its paired low. Buy next open on the first close above the last pair's high after the setup qualifies, if breakout volume is at least 1.5 times the prior 50-session mean. Skip entry if the next open is at or below the final pivot low.",
+      "exit": "Set a sell stop at the final pivot low and fill a gap through it at the open before slippage. Otherwise, sell at the next open after the first close below the 20-day EMA of closes. The EMA exit is a test convention.",
+      "steps": [
+        "Screen for the stated moving-average alignment.",
+        "Confirm pivots using only data available on each evaluation date.",
+        "Compare the last three pair depths and average volumes.",
+        "Check the closing breakout and volume threshold, then record the next-open fill.",
+        "Apply the fixed stop and the EMA exit."
+      ],
+      "risks": [
+        "Results can change materially with pivot and volume definitions",
+        "Earnings gaps through stops",
+        "Failed breakouts in crowded leaders",
+        "Selection bias from hand-picked examples"
+      ],
+      "holding": "Several days to several weeks, potentially longer with the EMA exit.",
+      "data_needed": "daily",
+      "difficulty": "advanced",
+      "evidence": "none",
+      "evidence_note": "TrendSpider and TraderLion describe the published setup and show examples, while the exact pivot, volume, and exit rules here lack replicated out-of-sample results after costs.",
+      "sources": [
+        {
+          "title": "TrendSpider, Volatility Contraction Pattern Explained",
+          "url": "https://trendspider.com/learning-center/volatility-contraction-pattern-vcp/"
+        },
+        {
+          "title": "TraderLion, Mastering the Volatility Contraction Pattern",
+          "url": "https://traderlion.com/technical-analysis/volatility-contraction-pattern/"
+        }
+      ]
+    },
+    {
+      "id": "nr7_range_breakout",
+      "name": "NR7 Range Breakout",
+      "aliases": [
+        "Narrow Range 7",
+        "Crabel NR7"
+      ],
+      "style": "swing",
+      "direction": "both",
+      "summary": "Mark a day with a smaller high-to-low range than any of the previous six days. Trade a break of that day's range using a next-session closing confirmation.",
+      "entry": "After an NR7 day, use only the next session to confirm the signal. If it closes above the NR7 high, buy at the following open. If it closes below the NR7 low, short at the following open. Otherwise let the setup expire. Skip a fill if the open has already crossed the opposite NR7 boundary.",
+      "exit": "Use the opposite NR7 boundary as a stop, with opening gaps filled at the open before slippage. Otherwise, exit at the close of the third session counting the entry session as day one. The close confirmation and three-session cap define this daily swing adaptation.",
+      "steps": [
+        "Compute daily high minus low and flag a strict seven-session minimum.",
+        "Store the setup high and low.",
+        "Check the following session's close for confirmation and enter at the subsequent open.",
+        "Apply the opposite-boundary stop and third-session time exit.",
+        "Charge costs on both fills and track how often openings invalidate signals."
+      ],
+      "risks": [
+        "Frequent signals and false breaks",
+        "Opening gaps after confirmation",
+        "High friction relative to a short holding period"
+      ],
+      "holding": "One to three trading sessions.",
+      "data_needed": "daily",
+      "difficulty": "beginner",
+      "evidence": "weak",
+      "evidence_note": "ChartSchool illustrates the range break and OxfordStrat tests a related opening-range rule on futures, leaving this close-confirmed single-stock version without broad evidence after costs.",
+      "sources": [
+        {
+          "title": "StockCharts ChartSchool, Narrow Range Day NR7",
+          "url": "https://chartschool.stockcharts.com/table-of-contents/trading-strategies-and-models/trading-strategies/narrow-range-day-nr7"
+        },
+        {
+          "title": "OxfordStrat, NR7 Pattern Setup and Exit",
+          "url": "https://oxfordstrat.com/trading-strategies/nr7/"
+        }
+      ]
+    },
+    {
+      "id": "bollinger_band_squeeze",
+      "name": "Bollinger Band Squeeze",
+      "aliases": [
+        "Bollinger Method I",
+        "BandWidth squeeze"
+      ],
+      "style": "swing",
+      "direction": "both",
+      "summary": "Wait until Bollinger Bands are unusually narrow, then trade in the direction of a closing break. The narrow bands identify the setup and the breakout supplies direction.",
+      "entry": "Use a 20-day SMA of closes and bands at two population standard deviations on either side. BandWidth is the band gap divided by the SMA. Arm the setup when BandWidth reaches its minimum over 126 sessions including the current day. During the next ten sessions, buy at the next open after the first close above the upper band or short after the first close below the lower band. A fresh squeeze resets the ten-session window after checking that day's breakout against any prior setup.",
+      "exit": "Exit a long at the next open after a close at or below the 20-day SMA. Exit a short at the next open after a close at or above it. The exact squeeze threshold, expiry and centerline exit are test conventions.",
+      "steps": [
+        "Calculate both bands and normalized BandWidth each evening.",
+        "Mark the 126-session minimum and start the setup window.",
+        "Take the first qualifying closing breakout while flat.",
+        "Use the centerline close to exit and include overnight slippage."
+      ],
+      "risks": [
+        "False first break followed by reversal",
+        "Breakouts on news gaps",
+        "Sensitivity to the squeeze window and exit rule"
+      ],
+      "holding": "Several days to several weeks, variable.",
+      "data_needed": "daily",
+      "difficulty": "intermediate",
+      "evidence": "weak",
+      "evidence_note": "Lento and colleagues found related Bollinger Band rules lagged buy-and-hold after costs, and their study gives only indirect evidence on this squeeze-specific setup.",
+      "sources": [
+        {
+          "title": "John Bollinger, Bollinger Band Methods",
+          "url": "https://bollingerbands.us/help-methods.php"
+        },
+        {
+          "title": "StockCharts ChartSchool, Bollinger Band Squeeze",
+          "url": "https://chartschool.stockcharts.com/table-of-contents/trading-strategies-and-models/trading-strategies/bollinger-band-squeeze"
+        },
+        {
+          "title": "Lento, Gradojevic and Wright, Investment Information Content in Bollinger Bands?",
+          "url": "https://ideas.repec.org/a/taf/raflxx/v3y2007i4p263-267.html"
+        }
+      ]
+    },
+    {
+      "id": "time_series_momentum_12_month",
+      "name": "12-Month Time-Series Momentum",
+      "aliases": [
+        "Own-return momentum",
+        "Absolute momentum"
+      ],
+      "style": "position",
+      "direction": "both",
+      "summary": "Use the sign of each stock's own trailing 12-month return to choose its position. This monthly stock adaptation uses total return and fixed target weights.",
+      "entry": "At each month-end, divide the total-return-adjusted close by its value 12 month-ends earlier and subtract one. At the next open target long if positive, short if negative, and flat if zero. Set the same absolute target weight for each eligible nonflat stock using a fixed per-stock allocation specified before the test.",
+      "exit": "At each monthly review, close a position at the next open if its signal reaches zero and reverse it if the signal changes sign. Rebalance continuing positions to their target weights at the same open.",
+      "steps": [
+        "Build monthly observations from daily total-return-adjusted closes.",
+        "Compute each stock's own consecutive 12-month return.",
+        "Set and rebalance target exposures at the next open.",
+        "Include delistings, stock borrow, dividends, and trading costs in realized returns."
+      ],
+      "risks": [
+        "Late response to sudden reversals",
+        "Correlated stock signals and large net market exposure",
+        "Short squeezes and borrow costs",
+        "Sensitivity to position sizing"
+      ],
+      "holding": "One month between reviews, often several months while the sign persists.",
+      "data_needed": "daily",
+      "difficulty": "intermediate",
+      "evidence": "supported",
+      "evidence_note": "Moskowitz and colleagues found the effect in futures and Lim and colleagues document it in individual stocks across a long sample, while Kim and colleagues show that volatility scaling explains much of the original futures portfolio result.",
+      "sources": [
+        {
+          "title": "Moskowitz, Ooi and Pedersen, Time Series Momentum",
+          "url": "https://www.aqr.com/insights/research/journal-article/time-series-momentum"
+        },
+        {
+          "title": "Lim, Wang and Yao, Time-Series Momentum in Nearly 100 Years of Stock Returns",
+          "url": "https://ideas.repec.org/a/eee/jbfina/v97y2018icp283-296.html"
+        },
+        {
+          "title": "Kim, Tse and Wald, Time Series Momentum and Volatility Scaling",
+          "url": "https://ideas.repec.org/a/eee/finmar/v30y2016icp103-124.html"
+        }
+      ]
+    },
+    {
+      "id": "keltner_channel_breakout",
+      "name": "Keltner Channel Breakout",
+      "aliases": [
+        "Modern Keltner breakout",
+        "ATR channel breakout"
+      ],
+      "style": "swing",
+      "direction": "both",
+      "summary": "Enter when a stock closes beyond an average-true-range band and the channel center is moving in the same direction. Exit when price returns through the centerline.",
+      "entry": "Use a 20-day EMA of closes and bands two 10-day Wilder ATRs above and below it. Buy at the next open if the close crosses above the upper band and the EMA is higher than the previous day. Short on a cross below the lower band with the EMA lower than the previous day.",
+      "exit": "Exit a long at the next open after a close at or below the 20-day EMA. Cover a short at the next open after a close at or above it. The one-day slope check and centerline exit specify this mechanical variant.",
+      "steps": [
+        "Calculate true range, Wilder ATR, and the 20-day EMA.",
+        "Build the bands and record the EMA's day-over-day direction.",
+        "Check for fresh closing breaks that match that direction.",
+        "Execute at the next open and apply the centerline exit."
+      ],
+      "risks": [
+        "False breaks in range-bound stocks",
+        "Wider bands after volatility spikes can delay entries",
+        "Overnight gaps beyond the exit level"
+      ],
+      "holding": "Several days to several weeks, variable.",
+      "data_needed": "daily",
+      "difficulty": "intermediate",
+      "evidence": "none",
+      "evidence_note": "StockCharts and FTMO illustrate Keltner breakout signals with standard bands, while the specified slope-and-exit rule lacks verified out-of-sample stock results after costs.",
+      "sources": [
+        {
+          "title": "StockCharts ChartSchool, Keltner Channels",
+          "url": "https://chartschool.stockcharts.com/table-of-contents/technical-indicators-and-overlays/technical-overlays/keltner-channels"
+        },
+        {
+          "title": "FTMO Academy, Keltner Channels",
+          "url": "https://academy.ftmo.com/en/courses/technical-analysis-of-financial-markets/technical-indicators/keltner-channels-technical-indicator"
+        }
+      ]
+    },
+    {
+      "id": "darvas_box_breakout",
+      "name": "Darvas Box Breakout",
+      "aliases": [
+        "Darvas Box Theory",
+        "Darvas box system"
+      ],
+      "style": "swing",
+      "direction": "long",
+      "summary": "Wait for a stock to form a confirmed trading box, buy a break of the ceiling, and use the floor as an exit. A later higher box can raise the exit level.",
+      "entry": "In this close-confirmed variant, start a candidate ceiling at a session's high. Replace it on any equal or higher high before confirmation. After two consecutive lower highs, take the second bar's low as the candidate floor. Reset the floor on any equal or lower low and confirm the box after two consecutive higher lows. Until confirmation, an equal or higher high resets the entire candidate. Starting after confirmation, buy at the next open after a close above the ceiling. A close below the floor while flat invalidates the box. Start a new candidate at the breakout or invalidation bar's high.",
+      "exit": "Use the entry box's floor as the active exit level. After a later box with a higher floor breaks upward on a close, raise the exit level to that floor from the following session. Sell at the next open after a close below the active floor. Check the existing exit level before processing any same-day update.",
+      "steps": [
+        "Track candidate highs and lows one bar at a time.",
+        "Make the box tradable only after both boundaries are confirmed.",
+        "Enter on a closing break using the following open.",
+        "Track subsequent boxes and raise the exit level only after a higher box breaks upward.",
+        "Record opening gaps and costs on both fills."
+      ],
+      "risks": [
+        "Confirmation can miss fast moves",
+        "False breakouts in sideways stocks",
+        "A close-based exit can leave substantial gap exposure",
+        "Results depend on the precise box algorithm"
+      ],
+      "holding": "Several days to several weeks, with longer holds if higher boxes keep forming.",
+      "data_needed": "daily",
+      "difficulty": "advanced",
+      "evidence": "none",
+      "evidence_note": "Schwab and Linn Software document rules for identifying and trading boxes, while independent out-of-sample evidence after costs for this close-confirmed implementation remains unverified.",
+      "sources": [
+        {
+          "title": "Schwab thinkorswim, DarvasBox Study",
+          "url": "https://toslc.thinkorswim.com/center/reference/Tech-Indicators/studies-library/C-D/DarvasBox.html"
+        },
+        {
+          "title": "Linn Software, Darvas Box Calculation and Signals",
+          "url": "https://www.linnsoft.com/techind/darvas-box-dbox"
+        }
+      ]
+    }
+  ]
+}

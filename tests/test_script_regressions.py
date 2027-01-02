@@ -5,6 +5,8 @@ import re
 import shutil
 import subprocess
 import sys
+import time
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -90,6 +92,7 @@ def run_control_script(tmp_path, command, **extra_env):
         'case "$*" in\n'
         '  "compose build"*) exit "${BUILD_STATUS:-0}" ;;\n'
         '  "compose ps --status"*) echo id ;;\n'
+        '  *pg_locks*) echo "${BACKTEST:-f}" ;;\n'
         '  "compose --profile worker ps"*) echo "${WORKER:-}" ;;\n'
         'esac\n'
     )
@@ -99,7 +102,7 @@ def run_control_script(tmp_path, command, **extra_env):
                             capture_output=True, text=True, timeout=30)
     steps = [step for line in calls.read_text().splitlines()
              for step in ("build", "down", "up", "exec")
-             if line.startswith(f"compose {step}")]
+             if line.startswith(f"compose {step}") and "pg_locks" not in line]
     return result, steps, calls.read_text()
 
 
@@ -185,6 +188,51 @@ def test_restore_rejects_plain_sql_before_touching_postgres(tmp_path):
     assert not marker.exists()
 
 
+@pytest.mark.skipif(not shutil.which("pwsh"), reason="needs PowerShell")
+def test_windows_backup_prunes_only_matching_backups_after_publication(tmp_path):
+    backups = tmp_path / "backups [private]"
+    backups.mkdir()
+    expired = backups / "fixture.db_backup_20200101_010203.dump"
+    unrelated = backups / "fixtureXdb_backup_20200101_010203.dump"
+    export = backups / "keep.sql"
+    for file in (expired, unrelated, export):
+        file.write_text("expired", encoding="utf-8")
+        old = time.time() - 31 * 86400
+        os.utime(file, (old, old))
+    dump = tmp_path / "pg_dump"
+    dump.write_text(
+        '#!/bin/sh\n'
+        '[ -z "${PGHOSTADDR+x}" ] && [ -z "${PGSERVICE+x}" ] && [ -z "${PGPASSWORD+x}" ] || exit 1\n'
+        'while [ "$1" != --file ]; do shift; done\n'
+        'printf fixture > "$2"\n',
+        encoding="utf-8",
+    )
+    restore = tmp_path / "pg_restore"
+    restore.write_text('#!/bin/sh\nexit "$FIXTURE_RESTORE_STATUS"\n', encoding="utf-8")
+    for tool in (dump, restore):
+        tool.chmod(0o700)
+
+    cmd = [
+        "pwsh", "-NoProfile", "-NonInteractive", "-File", ROOT / "scripts/pg_backup.ps1",
+        "-Host", "localhost", "-DbName", "fixture.db", "-OutDir", backups, "-Compress",
+    ]
+    env = {**os.environ, "PG_BIN": str(tmp_path), "PGHOSTADDR": "192.0.2.1",
+           "PGSERVICE": "wrong-service", "PGPASSWORD": "test-only"}
+    rejected = subprocess.run(cmd, env={**env, "FIXTURE_RESTORE_STATUS": "1"}, capture_output=True, timeout=30)
+    assert rejected.returncode != 0
+    assert b"could not be read in full" in rejected.stderr
+    assert set(backups.iterdir()) == {expired, unrelated, export}
+
+    completed = subprocess.run(cmd, env={**env, "FIXTURE_RESTORE_STATUS": "0"}, capture_output=True, timeout=30)
+    assert completed.returncode == 0, completed.stderr
+    archive_path, = backups.glob("fixture.db_backup_*.zip")
+    assert set(backups.iterdir()) == {unrelated, export, archive_path}
+    assert archive_path.stat().st_mode & 0o077 == 0
+    with zipfile.ZipFile(archive_path) as archive:
+        entry, = archive.namelist()
+        assert archive.read(entry) == b"fixture"
+
+
 @needs_run_sh
 def test_backtest_passes_its_arguments_to_the_container(tmp_path):
     result, steps, calls = run_control_script(tmp_path, "backtest")
@@ -193,6 +241,16 @@ def test_backtest_passes_its_arguments_to_the_container(tmp_path):
     assert steps == []
     assert "--rm --no-deps" in call and ":/app/src:ro" in call
     assert "gui python scripts/backtest.py" in call
+
+
+@needs_run_sh
+@pytest.mark.parametrize("command", ["start", "stop", "restart", "rebuild"])
+def test_a_running_backtest_is_not_aborted(tmp_path, command):
+    result, steps, _ = run_control_script(tmp_path, command, BACKTEST="t")
+    assert result.returncode == 1 and steps == []
+    assert f"FORCE=1 ./run.sh {command}" in result.stderr
+    result, steps, _ = run_control_script(tmp_path, command, BACKTEST="t", FORCE="1")
+    assert result.returncode == 0 and steps
 
 
 @needs_run_sh

@@ -15,10 +15,15 @@ from src.models.entities import Entity
 from src.models.predictions import Prediction
 from src.models.processed_news import SENTIMENT_THRESHOLD, ProcessedNews
 from src.models.raw_news import RawNews
+from src.services.horizon_outcomes import HORIZON_SESSIONS
 from src.utils.json_helpers import bounded_number
 from src.utils.json_helpers import ensure_dict as _ensure_dict
 from src.utils.json_helpers import ensure_list as _ensure_list
-from src.utils.prediction_math import direction_from_probabilities, get_expected_return_pct
+from src.utils.prediction_math import (
+    direction_from_probabilities,
+    get_daily_volatility,
+    get_expected_return_pct,
+)
 from src.utils.urls import public_web_link
 
 from .performance import _build_performance_section, _resolve_performance
@@ -212,7 +217,8 @@ def _build_direction_probabilities_section(probs: dict) -> dbc.Row:
 
 
 def _build_model_info_section(pred: Prediction) -> dbc.Row:
-    """Build the model info section (version, creation time, prediction ID)."""
+    """Build the model info section (version, creation time, volatility, prediction ID)."""
+    volatility = get_daily_volatility(pred, HORIZON_SESSIONS.get(pred.horizon, 0))
     return dbc.Row([
         dbc.Col([
             dbc.Card([
@@ -224,6 +230,9 @@ def _build_model_info_section(pred: Prediction) -> dbc.Row:
                         " | ",
                         html.Strong("Created: "),
                         html.Span(local_time(pred.created_at).strftime("%Y-%m-%d %H:%M") if pred.created_at else "Unknown"),
+                        *([" | ", html.Strong("Volatility: "), f"{volatility[0]:.2f}% a day",
+                           html.Span(", assumed as the price history was missing", className="text-warning")
+                           if volatility[1] else None] if volatility else []),
                         html.Br(),
                         html.Strong("ID: "),
                         html.Code(str(pred.prediction_id))
