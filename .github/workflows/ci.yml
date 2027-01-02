@@ -27,7 +27,7 @@ jobs:
           python-version: "3.11"
 
       - name: Cache downloaded packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/uv
           key: uv-${{ runner.os }}-${{ hashFiles('requirements.txt') }}
