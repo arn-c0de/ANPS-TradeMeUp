@@ -27,7 +27,7 @@ xgboost==3.2.0
 # NLP & LLM
 anthropic==0.125.0
 openai==2.54.0
-sentence-transformers==5.7.0
+sentence-transformers==6.3.0
 langdetect==1.0.9
 
 # Data Collection
