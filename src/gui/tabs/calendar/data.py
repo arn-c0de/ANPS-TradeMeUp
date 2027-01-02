@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session
 
 from src.config.settings import settings
 from src.gui.tabs.calendar.kinds import ORDER
-from src.gui.tabs.portfolio.news import held_securities
+from src.gui.tabs.calendar.recommendations import Outlook, load_outlook, signal_events
+from src.gui.tabs.portfolio.news import HeldSecurity, held_securities
 from src.gui.utils.article_companies import companies_of
 from src.gui.utils.event_names import event_name
 from src.gui.utils.time_format import day_end, day_start, local_time
@@ -33,10 +34,17 @@ from src.services.event_calendar import (
     exchange_events,
     expiry_events,
     regions_of,
+    trading_hours,
 )
 from src.services.market_data import market_data
-from src.strategies.catalog import load_strategies
-from src.strategies.outlook import windows
+from src.strategies.catalog import EVIDENCE, load_strategies
+from src.strategies.schedule import (
+    REPORT_MARGIN,
+    Slot,
+    dated_trades,
+    day_trades,
+    trades_around_reports,
+)
 from src.utils.cache import cached_query
 from src.utils.company_names import short_name
 from src.utils.urls import public_web_link
@@ -56,6 +64,8 @@ class Filters:
     regions: Collection[str] = ()
     search: str = ""
     only_holdings: bool = False
+    strategies: Collection[str] = ()
+    actions: Collection[str] = ()  # what the predictions suggest: buy, sell
 
 
 @cached_query(key_prefix="calendar:companies", ttl=_COMPANIES_TTL, skip_empty=True)
@@ -152,20 +162,42 @@ def news_events(start: date, end: date, symbols: Collection[str] | None, private
     return events
 
 
-def strategy_events(start: date, end: date) -> list[CalendarEvent]:
-    """Days on which the strategies of the calendar buy and sell the S&P 500 fund."""
-    day = timedelta(days=1)  # the close in New York can fall on the next day of the user
+def _slot_events(slots: Iterable[Slot], start: date, end: date, kind: str = "strategy") -> list[CalendarEvent]:
     events = []
-    for window in windows(start - day, end + day):
-        name = load_strategies()[window.strategy_id].name
-        for when, title, detail in (
-            (window.buy, f"{name} begins", f"The strategy buys at the close and sells on {window.sell:%d %b}"),
-            (window.sell, f"{name} ends", "The strategy sells at the close"),
-        ):
-            at = close_of(when)
-            if start <= local_time(at).date() <= end:
-                events.append(CalendarEvent("strategy", local_time(at).date(), title, detail, at, regions=frozenset({US})))
+    for slot in slots:
+        day = local_time(slot.at).date()
+        if not start <= day <= end:
+            continue
+        detail = slot.detail
+        if slot.until:
+            entry = (f"Entry until {local_time(slot.until):%H:%M}" if slot.until > slot.at
+                     else f"Entry at {local_time(slot.at):%H:%M}")
+            detail = f"{entry}, out by {local_time(slot.out_by):%H:%M}"
+        evidence = EVIDENCE[load_strategies()[slot.strategy_id].evidence].lower()
+        regions = regions_of(slot.companies) if slot.companies else frozenset({US})
+        events.append(CalendarEvent(
+            kind, day, slot.title, f"{detail}. Evidence: {evidence}", slot.at, slot.companies, regions,
+            until=slot.out_by, strategy_id=slot.strategy_id, routine=slot.routine))
     return events
+
+
+_DAY = timedelta(days=1)  # a time in New York can fall on the next day of the user
+
+
+def strategy_events(start: date, end: date) -> list[CalendarEvent]:
+    """What the strategies with fixed days do."""
+    return _slot_events(dated_trades(start - _DAY, end + _DAY), start, end)
+
+
+def day_trading_events(start: date, end: date) -> list[CalendarEvent]:
+    """Trading hours, and the times at which the day trading strategies look for an entry."""
+    return trading_hours(start, end) + _slot_events(day_trades(start - _DAY, end + _DAY), start, end, "day_trading")
+
+
+def report_strategy_events(reports: Iterable[CalendarEvent], start: date, end: date) -> list[CalendarEvent]:
+    """What strategies do around quarterly reports."""
+    slots = trades_around_reports([(*report.companies[0], report.at) for report in reports], start - _DAY, end + _DAY)
+    return _slot_events(slots, start, end)
 
 
 def prediction_events(waiting: Iterable[list], results: Iterable[list], start: date, end: date, now: datetime,
@@ -205,16 +237,21 @@ def _matches(event: CalendarEvent, words: list[str]) -> bool:
 
 
 def filter_events(events: Iterable[CalendarEvent], *, symbols: Collection[str] | None = None,
-                  regions: Collection[str] = (), search: str = "") -> list[CalendarEvent]:
+                  regions: Collection[str] = (), search: str = "", strategies: Collection[str] = (),
+                  actions: Collection[str] = ()) -> list[CalendarEvent]:
     """Events that fit all filters, in the order of the calendar.
 
-    Events without a company do not fit a choice of companies, nor do those without a region one of regions.
+    Events without a company do not fit a choice of companies, nor do those without a region one of regions;
+    the same goes for strategies and recommendations.
     """
     words = search.casefold().split()
     return sorted(
         (event for event in events
          if (symbols is None or any(symbol in symbols for symbol, _ in event.companies))
-         and (not regions or event.regions & set(regions)) and _matches(event, words)),
+         and (not regions or event.regions & set(regions))
+         and (not strategies or event.strategy_id in strategies)
+         and (not actions or any(verdict.action in actions for verdict in event.verdicts))
+         and _matches(event, words)),
         key=lambda event: (event.day, ORDER[event.kind], not event.held, event.at.timestamp() if event.at else 0, event.title))
 
 
@@ -228,14 +265,35 @@ def mark_holdings(events: Iterable[CalendarEvent], held: Collection[str]) -> lis
     return marked
 
 
-def load_events(start: date, end: date, now: datetime, filters: Filters) -> tuple[list[CalendarEvent], int]:
-    """Filtered events from ``start`` to ``end``, and the number of companies whose reports are loading."""
+def _reporting_companies(holdings: Iterable, chosen: Collection[str], symbols: Collection[str] | None) -> dict[str, str]:
+    """Name by symbol; only those that remain after the filters, so that nothing is downloaded in vain."""
+    companies = {holding.ticker: holding.name for holding in holdings if holding.has_reports}
+    companies |= {symbol: name for symbol, name in companies_in_the_news(engine)}
+    if missing := chosen - companies.keys():
+        with get_scoped_session() as db:
+            companies |= dict(db.execute(select(Entity.entity_id, Entity.entity_name).where(
+                Entity.entity_id.in_(missing), Entity.entity_type == "company")).tuples().all())
+    return {symbol: name for symbol, name in companies.items() if symbols is None or symbol in symbols}
+
+
+def symbols_of(holdings: Iterable[HeldSecurity]) -> set[str]:
+    return {symbol for holding in holdings for symbol in (holding.symbol, holding.ticker)}
+
+
+def load_events(start: date, end: date, now: datetime, filters: Filters, outlook: Outlook | None = None,
+                holdings: list[HeldSecurity] | None = None) -> tuple[list[CalendarEvent], int]:
+    """Filtered events from ``start`` to ``end``, and the number of companies whose reports are loading.
+
+    ``outlook`` and ``holdings`` are read from the database unless the caller has them already.
+    """
     kinds, chosen = set(filters.kinds), set(filters.companies)
-    holdings = held_securities()
-    held = {symbol for holding in holdings for symbol in (holding.symbol, holding.ticker)}
+    today = local_time(now).date()
+    holdings = held_securities() if holdings is None else holdings
+    held = symbols_of(holdings)
     symbols = chosen or None
     if filters.only_holdings:
         symbols = held & chosen if chosen else held
+    outlook = outlook or load_outlook(held)
 
     events, loading = [], 0
     if symbols is None:  # these concern no single company
@@ -247,38 +305,37 @@ def load_events(start: date, end: date, now: datetime, filters: Filters) -> tupl
             events += expiry_events(start, end)
         if "strategy" in kinds:
             events += strategy_events(start, end)
-    if "earnings" in kinds:
-        # Only those that remain after the filters, so that nothing is downloaded in vain
-        companies = {holding.ticker: holding.name for holding in holdings if holding.has_reports}
-        companies |= {symbol: name for symbol, name in companies_in_the_news(engine)}
-        if missing := chosen - companies.keys():
-            with get_scoped_session() as db:
-                companies |= dict(db.execute(select(Entity.entity_id, Entity.entity_name).where(
-                    Entity.entity_id.in_(missing), Entity.entity_type == "company")).tuples().all())
-        if symbols is not None:
-            companies = {symbol: name for symbol, name in companies.items() if symbol in symbols}
-        reports, loading = earnings_events(companies, start, end, now)
-        events += reports
+        if "day_trading" in kinds:
+            events += day_trading_events(start, end)
+    if {"earnings", "strategy"} & kinds:
+        companies = _reporting_companies(holdings, chosen, symbols)
+        reports, loading = earnings_events(companies, start - REPORT_MARGIN, end + REPORT_MARGIN, now)
+        if "earnings" in kinds:
+            events += [event for event in reports if start <= event.day <= end]
+        if "strategy" in kinds:
+            events += report_strategy_events(reports, start, end)
+    if "signal" in kinds:
+        events += [event for event in signal_events(outlook, now, symbols, filters.regions) if start <= event.day <= end]
     if "prediction" in kinds:
-        # A day more at each side: the close in New York can fall on the next day of the user
-        day = timedelta(days=1)
-        results = (ended_predictions(engine, (start - day).isoformat(), (end + day).isoformat())
-                   if start <= local_time(now).date() else [])
+        results = (ended_predictions(engine, (start - _DAY).isoformat(), (end + _DAY).isoformat())
+                   if start <= today else [])
         events += prediction_events(ending_predictions(engine), results, start, end, now, symbols, filters.regions)
-    if "news" in kinds and start <= local_time(now).date() + timedelta(days=1):
+    if "news" in kinds and start <= today + _DAY:
         events += news_events(start, end, symbols, private=filters.only_holdings)
-    return filter_events(mark_holdings(events, held), symbols=symbols, regions=filters.regions,
-                         search=filters.search), loading
+    events = [outlook.judge(event, today) for event in mark_holdings(events, held)]
+    return filter_events(events, symbols=symbols, regions=filters.regions, search=filters.search,
+                         strategies=filters.strategies, actions=filters.actions), loading
 
 
-def next_events(now: datetime, filters: Filters) -> list[CalendarEvent]:
+def next_events(now: datetime, filters: Filters, outlook: Outlook | None = None,
+                holdings: list[HeldSecurity] | None = None) -> list[CalendarEvent]:
     """The next event of each chosen kind; for companies one of the holdings, if there is any."""
     today = local_time(now).date()
-    kinds = set(filters.kinds) - {"news"}
-    events, _ = load_events(today, today + timedelta(days=NEXT_DAYS), now, replace(filters, kinds=kinds))
+    kinds = set(filters.kinds) - {"news", "day_trading"}
+    events, _ = load_events(today, today + timedelta(days=NEXT_DAYS), now, replace(filters, kinds=kinds), outlook, holdings)
     found: dict[str, CalendarEvent] = {}
     for event in events:
-        if event.at and event.at <= now:
+        if event.routine or (event.at and event.at <= now):
             continue
         known = found.get(event.kind)
         if known is None or (event.kind == "earnings" and event.held and not known.held):

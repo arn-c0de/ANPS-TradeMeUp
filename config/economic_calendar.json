@@ -52,6 +52,56 @@
       "timezone": "America/New_York",
       "source": "https://www.bls.gov/schedule/news_release/empsit.htm",
       "dates": ["2027-01-08", "2027-02-05", "2027-03-05", "2027-04-02", "2027-05-07", "2027-06-04", "2027-07-02", "2027-08-06", "2027-09-03", "2027-10-08", "2027-11-05", "2027-12-03"]
+    },
+    {
+      "kind": "central_bank",
+      "title": "Bank of England rate decision",
+      "detail": "Monetary Policy Committee; minutes at the same time",
+      "region": "europe",
+      "time": "12:00",
+      "timezone": "Europe/London",
+      "source": "https://www.bankofengland.co.uk/monetary-policy/upcoming-mpc-dates",
+      "dates": ["2027-02-04", "2027-03-18", "2027-04-29", "2027-06-17", "2027-07-29", "2027-09-16", "2027-11-04", "2027-12-16"]
+    },
+    {
+      "kind": "central_bank",
+      "title": "Swiss National Bank rate decision",
+      "detail": "Quarterly assessment, followed by a news conference",
+      "region": "europe",
+      "time": "09:30",
+      "timezone": "Europe/Zurich",
+      "source": "https://www.snb.ch/en/services-events/digital-services/event-schedule",
+      "dates": ["2027-03-18", "2027-06-24", "2027-09-23", "2027-12-16"]
+    },
+    {
+      "kind": "central_bank",
+      "title": "Bank of Japan rate decision",
+      "detail": "Second day of the meeting; published around noon in Tokyo, without a fixed time",
+      "region": "asia",
+      "time": null,
+      "timezone": "Asia/Tokyo",
+      "source": "https://www.boj.or.jp/en/mopo/mpmsche_minu/index.htm",
+      "dates": ["2027-01-22", "2027-03-18", "2027-04-28", "2027-06-11", "2027-07-22", "2027-09-22", "2027-10-29", "2027-12-17"]
+    },
+    {
+      "kind": "economy",
+      "title": "US GDP and PCE inflation",
+      "detail": "Economic growth of the last quarter, and the price index the Fed follows",
+      "region": "us",
+      "time": "08:30",
+      "timezone": "America/New_York",
+      "source": "https://www.bea.gov/news/schedule",
+      "dates": ["2027-01-28", "2027-02-25", "2027-03-31", "2027-04-29", "2027-05-27", "2027-06-25", "2027-07-29", "2027-08-25", "2027-09-30", "2027-10-28", "2027-11-24", "2027-12-22"]
+    },
+    {
+      "kind": "economy",
+      "title": "US retail sales",
+      "detail": "First estimate for the previous month",
+      "region": "us",
+      "time": "08:30",
+      "timezone": "America/New_York",
+      "source": "https://www.census.gov/retail/release_schedule.html",
+      "dates": ["2027-01-15", "2027-02-17", "2027-03-16", "2027-04-16", "2027-05-14", "2027-06-16", "2027-07-16", "2027-08-16", "2027-09-16", "2027-10-15", "2027-11-16", "2027-12-15"]
     }
   ]
 }

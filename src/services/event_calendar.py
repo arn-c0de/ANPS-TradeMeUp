@@ -19,7 +19,7 @@ from src.models.entities import Entity
 from src.models.predictions import Prediction, PredictionOutcome
 from src.services.entity_queries import priced_entity_ids
 from src.services.horizon_outcomes import HORIZON_SESSIONS, SESSION_CLOSE
-from src.services.market_hours import EXCHANGES, special_days
+from src.services.market_hours import EXCHANGES, phases_of, special_days
 from src.utils.cache import cached_query
 
 _ECONOMIC_CALENDAR = Path(__file__).resolve().parents[2] / "config" / "economic_calendar.json"
@@ -56,6 +56,10 @@ class CalendarEvent:
     tone: str = ""  # CSS class of the detail
     sentiment: float | None = None
     held: bool = False  # concerns something the user holds; must not reach a log or Redis
+    until: datetime | None = None
+    strategy_id: str = ""
+    routine: bool = False  # every day or week: views sum these up instead of naming each
+    verdicts: tuple = ()  # what the predictions say about the companies, see calendar/recommendations.py
 
 
 def region_of(symbol: str) -> str:
@@ -105,6 +109,26 @@ def exchange_events(start: date, end: date) -> list[CalendarEvent]:
     return [CalendarEvent("holiday", day, text, ", ".join(exchange.city for exchange in exchanges),
                           regions=frozenset(_EXCHANGE_REGIONS[exchange.code] for exchange in exchanges))
             for (day, text), exchanges in shared.items()]
+
+
+def trading_hours(start: date, end: date) -> list[CalendarEvent]:
+    """Regular hours of the exchanges in the top bar, on every session."""
+    events = []
+    for exchange in filter(lambda exchange: exchange.pinned, EXCHANGES):
+        zone = ZoneInfo(exchange.timezone)
+        for offset in range(-1, (end - start).days + 2):
+            day = start + timedelta(days=offset)
+            hours = [clock for kind, *clock in phases_of(exchange, day) if kind == "open"]
+            if not hours:
+                continue
+            opens, closes = (datetime.combine(day, time.fromisoformat(clock), zone) for clock in (hours[0][0], hours[-1][1]))
+            if start <= opens.astimezone().date() <= end:
+                early = exchange.early_close(day)
+                events.append(CalendarEvent(
+                    "day_trading", opens.astimezone().date(), f"{exchange.city} trades",
+                    exchange.name + (", closes early" if early else ""), opens,
+                    regions=frozenset({_EXCHANGE_REGIONS[exchange.code]}), until=closes, routine=True))
+    return events
 
 
 def _is_session(day: date) -> bool:

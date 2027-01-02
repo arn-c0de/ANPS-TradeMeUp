@@ -2,12 +2,26 @@
 import dash_bootstrap_components as dbc
 from dash import dcc, html
 
-from src.gui.tabs.calendar.kinds import KINDS
+from src.gui.tabs.calendar.kinds import KINDS, PRESETS
+from src.gui.tabs.calendar.recommendations import BUY, SELL
+from src.gui.tabs.calendar.views import MONTH, VIEWS
+from src.gui.utils.filter_reset import reset_button
 from src.gui.utils.icons import icon, icon_text
 from src.services.event_calendar import ASIA, EUROPE, US
+from src.strategies.catalog import load_strategies
+from src.strategies.schedule import undated
 
 REGION_OPTIONS = [{"label": "United States", "value": US}, {"label": "Europe", "value": EUROPE},
                   {"label": "Asia-Pacific", "value": ASIA}]
+ACTION_OPTIONS = [{"label": "Buy, or may rise", "value": BUY}, {"label": "Sell, or may fall", "value": SELL}]
+
+
+def strategy_options() -> list[dict]:
+    """All strategies; those that can never have a date cannot be chosen."""
+    without = set(undated())
+    return [{"label": f"{strategy.name} ({'no dates' if name in without else strategy.category})", "value": name,
+             "disabled": name in without}
+            for name, strategy in sorted(load_strategies().items(), key=lambda item: (item[0] in without, item[1].name.casefold()))]
 
 
 def _step(icon_name: str, label: str, button_id: str) -> dbc.Button:
@@ -35,46 +49,64 @@ def create_layout() -> dbc.Container:
         dbc.Card([
             dbc.CardHeader([
                 html.Div([
-                    _step("chevron-left", "Previous month", "calendar-previous"),
-                    _step("chevron-right", "Next month", "calendar-next"),
+                    _step("chevron-left", "Back", "calendar-previous"),
+                    _step("chevron-right", "Forward", "calendar-next"),
                     dbc.Button("Today", id="calendar-today", color="secondary", outline=True, size="sm", n_clicks=0),
-                    html.H5(id="calendar-title", className="ms-2", **{"aria-live": "polite"}),
+                    html.Label(dbc.Input(id="calendar-goto", type="date", size="sm"), className="cal-goto",
+                               title="Go to a date"),
+                    html.H5(id="calendar-title", className="cal-heading", **{"aria-live": "polite"}),
                 ], className="card-tools"),
                 html.Div([
                     html.Span(id="calendar-status", className="text-muted small"),
-                    _choice(dbc.RadioItems, id="calendar-view", value="month", className="cal-choice", options=[
-                        {"label": icon_text("calendar-days", "Month"), "value": "month"},
-                        {"label": icon_text("list", "List"), "value": "list"},
-                    ]),
+                    _choice(dbc.RadioItems, id="calendar-view", value=MONTH, className="cal-choice", options=[
+                        {"label": icon_text(icon_name, label), "value": view} for view, (icon_name, label) in VIEWS.items()]),
                     dbc.Button(icon_text("download", "Export"), id="calendar-export", color="secondary", outline=True,
                                size="sm", n_clicks=0,
                                title="The next 12 months with these filters as a file for other calendars, without "
-                                     "news and predictions"),
+                                     "news, predictions, recommendations and daily times"),
                     dcc.Download(id="calendar-download"),
                 ], className="card-tools"),
             ]),
             dbc.CardBody([
-                _choice(dbc.Checklist, id="calendar-kinds", value=list(KINDS), className="cal-choice mb-2",
-                        options=kind_options()),
-                dbc.Row([
-                    dbc.Col([
-                        dbc.Label("Company", html_for="calendar-companies"),
-                        dcc.Dropdown(id="calendar-companies", multi=True, placeholder="All companies..."),
-                    ], md=5),
-                    dbc.Col([
-                        dbc.Label("Region", html_for="calendar-regions"),
-                        dcc.Dropdown(id="calendar-regions", options=REGION_OPTIONS, multi=True,
-                                     placeholder="All regions..."),
-                    ], md=3),
-                    dbc.Col([
-                        dbc.Label("Search", html_for="calendar-search"),
-                        dbc.Input(id="calendar-search", type="text", debounce=400, placeholder="Search events..."),
-                    ], md=True),
-                    dbc.Col(dbc.Switch(id="calendar-holdings", label="Only my holdings", value=False, className="mb-1"),
-                            md="auto", className="d-flex align-items-end"),
-                    dbc.Col(dbc.Button(icon_text("x", "Reset"), id="calendar-reset", color="secondary", outline=True,
-                                       size="sm", n_clicks=0, title="Show everything again"),
-                            md="auto", className="d-flex align-items-end"),
+                html.Div([
+                    html.Span("Show", className="text-muted small"),
+                    *(dbc.Button(name, id={"type": "calendar-preset", "name": preset}, color="secondary", outline=True,
+                                 size="sm", n_clicks=0) for preset, (name, _) in PRESETS.items()),
+                    dbc.Switch(id="calendar-holdings", label="Only my holdings", value=False, className="ms-2"),
+                    # Only on phones, where the filters would fill the first screen
+                    dbc.Button(icon_text("funnel", "More filters"), id="calendar-more", color="secondary", outline=True,
+                               size="sm", n_clicks=0, className="d-md-none"),
+                    html.Div(id="calendar-active", className="cal-active"),
+                    reset_button("calendar-reset"),
+                ], className="card-tools mb-2"),
+                html.Div(id="calendar-filters", className="cal-filters", children=[
+                    _choice(dbc.Checklist, id="calendar-kinds", value=list(KINDS), className="cal-choice mb-2",
+                            options=kind_options()),
+                    # Companies and the search are not remembered: they can name the own holdings
+                    dbc.Row([
+                        dbc.Col([
+                            dbc.Label("Company", html_for="calendar-companies"),
+                            dcc.Dropdown(id="calendar-companies", multi=True, placeholder="All companies..."),
+                        ], md=6, xl=3),
+                        dbc.Col([
+                            dbc.Label("Strategy", html_for="calendar-strategies"),
+                            dcc.Dropdown(id="calendar-strategies", options=strategy_options(), multi=True, persistence=True, persistence_type="local",
+                                         placeholder="All strategies..."),
+                        ], md=6, xl=3),
+                        dbc.Col([
+                            dbc.Label("Predictions say", html_for="calendar-actions"),
+                            dcc.Dropdown(id="calendar-actions", options=ACTION_OPTIONS, multi=True, persistence=True, persistence_type="local", placeholder="Anything..."),
+                        ], md=4, xl=2),
+                        dbc.Col([
+                            dbc.Label("Region", html_for="calendar-regions"),
+                            dcc.Dropdown(id="calendar-regions", options=REGION_OPTIONS, multi=True, persistence=True, persistence_type="local",
+                                         placeholder="All regions..."),
+                        ], md=4, xl=2),
+                        dbc.Col([
+                            dbc.Label("Search", html_for="calendar-search"),
+                            dbc.Input(id="calendar-search", type="text", debounce=400, placeholder="Search events..."),
+                        ], md=4, xl=2),
+                    ]),
                 ]),
             ], className="filter-bar"),
             dbc.CardBody(html.Div(id="calendar-body", className="load-area")),

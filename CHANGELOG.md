@@ -6,6 +6,22 @@ All notable changes to this project will be documented in this file.
 
 ## [1.0.6] - 2027-01-01
 
+### Added (calendar views, strategies and recommendations)
+- The Calendar switches between day, week, month, year and list. Back and forward follow the view, a field goes to any
+  date, and month and year in the title open their view. The day shows trading hours and day trading times as bars
+- All strategies with known times or days are in it: 23 day trading strategies with their entry times, monthly, quarterly
+  and yearly reviews, rolls of options, and what strategies do around the Fed and quarterly reports. The filter names
+  the 20 strategies that have no dates
+- Recommendations: what the predictions suggest to buy or sell at the next open, the last checked signals of the
+  strategies and whether the predictions agree, and a verdict at reports and other events of a company. While the
+  predictions are no better than their yardstick, only the direction is shown
+- Rate decisions of the Bank of England, the Swiss National Bank and the Bank of Japan, US GDP with PCE inflation, and
+  US retail sales for 2027
+- The filters by strategy, recommendation and region are remembered, and a note says why a chosen strategy is missing
+- On phones the filters are behind a button. The dashboard names the next rate decisions and economic data
+- Many strategies on one day share a line, so that they do not hide the other events
+- New filters by strategy and recommendation, ready-made choices, and the active filters as buttons that remove them
+
 ### Added (desktop icon)
 - `scripts/desktop/install.sh` puts an icon on the Linux desktop and in the start menu that opens the dashboard
   and starts, restarts or stops the stack

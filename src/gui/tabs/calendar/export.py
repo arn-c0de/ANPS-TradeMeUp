@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from src.gui.tabs.calendar.kinds import KINDS
 from src.services.event_calendar import CalendarEvent
 
-EXPORTED = KINDS.keys() - {"news", "prediction"}  # those change every hour
+EXPORTED = KINDS.keys() - {"news", "prediction", "signal", "day_trading"}  # those change every hour, or are the same every day
 EXPORTED_DAYS = 365
 _LINE_BYTES = 75
 
@@ -46,5 +46,5 @@ def _entry(event: CalendarEvent, stamp: str) -> list[str]:
 def to_ics(events: Iterable[CalendarEvent], now: datetime) -> str:
     stamp = f"{now.astimezone(UTC):%Y%m%dT%H%M%SZ}"
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//TradeMeUp//Calendar//EN",
-             *(line for event in events for line in _entry(event, stamp)), "END:VCALENDAR"]
+             *(line for event in events if not event.routine for line in _entry(event, stamp)), "END:VCALENDAR"]
     return "\r\n".join(map(_folded, lines)) + "\r\n"

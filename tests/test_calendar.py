@@ -7,12 +7,15 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-from src.gui.tabs.calendar import data, views
-from src.gui.tabs.calendar.callbacks import other_month
+from src.gui.tabs.calendar import data, recommendations, views
+from src.gui.tabs.calendar.callbacks import active_filters
 from src.gui.tabs.calendar.export import to_ics
 from src.gui.tabs.calendar.kinds import KINDS
+from src.gui.tabs.calendar.recommendations import Outlook, Verdict
 from src.services import event_calendar
 from src.services.event_calendar import CalendarEvent
+from src.services.portfolio_advice import HitRate
+from src.strategies import schedule
 from src.utils.company_names import short_name
 
 NOW = datetime(2027, 1, 2, 12, tzinfo=UTC)
@@ -47,6 +50,10 @@ def test_dates_in_the_config_are_valid_and_inside_the_coverage():
     assert all(event.day.weekday() < 5 for event in events)
     decision = next(event for event in events if event.title == "Fed rate decision")
     assert decision.at.astimezone(UTC) == datetime(2027, 1, 27, 19, tzinfo=UTC)
+    assert len({(event.title, event.day) for event in events}) == len(events)
+    times = {event.title: event.at and event.at.astimezone(UTC).hour for event in events if event.day == date(2027, 3, 18)}
+    assert times == {"ECB rate decision": 13, "Bank of England rate decision": 12,
+                     "Swiss National Bank rate decision": 8, "Bank of Japan rate decision": None}
 
 
 def test_options_expire_a_day_earlier_on_a_holiday():
@@ -190,10 +197,185 @@ def test_note_if_economic_dates_are_unknown():
     assert views.coverage_note(date(2028, 2, 1), ["holiday"]) is None
 
 
-def test_changing_the_month():
-    assert other_month(date(2026, 12, 9), True, TODAY) == TODAY
-    assert other_month(date(2027, 1, 31), True, TODAY) == date(2027, 2, 1)
-    assert other_month(date(2027, 1, 31), False, TODAY) == date(2026, 12, 1)
+def test_callbacks_only_use_components_of_the_layout():
+    import re
+
+    from dash import Dash
+
+    from src.gui.tabs.calendar import create_layout, register_callbacks
+
+    app = Dash(__name__, suppress_callback_exceptions=True)
+    register_callbacks(app)
+    used = set(re.findall(r'"id": ?"(calendar-[a-z-]+)"', json.dumps(app._callback_list)))
+    used |= {name for item in app._callback_list for name in re.findall(r"(calendar-[a-z-]+)\.", item["output"])}
+    layout = _shown(create_layout())
+    assert "calendar-reset" in used and not {name for name in used if f'"{name}"' not in layout and "digest" not in name}
+
+
+def test_going_back_and_forward_follows_the_view():
+    def go(view, day, forward):
+        return views.step(view, day, forward, TODAY)
+
+    assert go("month", date(2026, 12, 9), True) == TODAY
+    assert go("month", date(2027, 1, 31), True) == date(2027, 2, 1)
+    assert go("list", date(2027, 1, 31), False) == date(2026, 12, 1)
+    assert go("day", date(2026, 12, 31), True) == date(2027, 1, 1)
+    assert go("week", TODAY, True) == date(2027, 1, 4)
+    assert go("week", date(2027, 1, 6), False) == TODAY
+    assert go("year", TODAY, True) == date(2028, 1, 1) and go("year", date(2028, 5, 5), False) == TODAY
+
+
+def test_title_names_the_period():
+    assert "Week 53, 28 Dec to 3" in _shown(views.html.Div(views.period_title("week", TODAY)))
+    assert "January" not in _shown(views.html.Div(views.period_title("year", TODAY)))
+
+
+def _outlook(rate=0.6, **actions):
+    return Outlook({symbol: Verdict(symbol, f"{symbol} Corp", action, {"buy": 0.5, "sell": -0.5}.get(action, 0), 2.0, 3)
+                    for symbol, action in actions.items()}, HitRate(500, rate, 0.5))
+
+
+def test_recommendations_are_only_directions_while_predictions_fail():
+    report = CalendarEvent("earnings", TODAY, "Acme reports", companies=(("A", "Acme"),))
+    for outlook, word in ((_outlook(A="buy"), "A Corp: buy"), (_outlook(0.4, A="buy"), "A Corp: may rise")):
+        judged = outlook.judge(report, TODAY)
+        assert word in _shown(views.event_row(judged, iter([0]), outlook))
+        assert outlook.judge(report, TODAY + timedelta(days=1)).verdicts == ()  # over
+    assert "no advice" in _shown(views.outlook_part(_outlook(0.4, A="buy"), TODAY, TODAY))
+    assert views.outlook_part(_outlook(A="buy"), TODAY + timedelta(days=60), TODAY) is None
+
+
+def test_one_article_is_not_enough_to_buy_something_new():
+    assert recommendations._action(0.5, 1, held=False) == "wait" and recommendations._action(0.5, 1, held=True) == "buy"
+    assert recommendations._action(-0.5, 1, held=False) == "sell"
+
+
+def test_signals_of_strategies_are_compared_with_the_predictions():
+    found = {"trade_on": "2027-01-04", "rows": {"rsi_2_pullback": {"buy": ["A", "B"], "short": ["C"]},
+                                                "nr7_range_breakout": {"buy": [], "short": []}}}
+    event, = recommendations.strategy_signals(_outlook(A="buy", C="buy"), found, {"A": "Acme Inc."})
+    assert event.day == date(2027, 1, 4) and event.title == "RSI(2) Pullback: 3 signals"
+    assert "Buy Acme, B; Sell short C" in event.detail and "agree for 1 of 2" in event.detail
+    buy, sell = recommendations.prediction_signals(_outlook(A="buy", C="sell"), NOW, None, [])
+    assert buy.title == "Predictions: buy 1 company" and sell.companies == (("C", "C Corp"),)
+    assert buy.at.astimezone(UTC) == datetime(2027, 1, 4, 14, 30, tzinfo=UTC)  # the next open
+    assert recommendations.prediction_signals(_outlook(A="buy"), NOW, {"C"}, []) == []
+
+
+def test_filters_by_strategy_and_recommendation():
+    outlook = _outlook(A="buy", B="sell")
+    events = [outlook.judge(CalendarEvent("earnings", TODAY, symbol, companies=((symbol, symbol),)), TODAY) for symbol in "AB"]
+    events.append(CalendarEvent("strategy", TODAY, "S", strategy_id="sell_in_may"))
+    assert [e.title for e in data.filter_events(events, actions=["sell"])] == ["B"]
+    assert [e.title for e in data.filter_events(events, strategies=["sell_in_may"])] == ["S"]
+    filters = data.Filters(["news"], strategies=["sell_in_may"], actions=["buy"])
+    assert [component for component, _ in active_filters(filters)] == [
+        "calendar-kinds", "calendar-strategies", "calendar-actions"]
+    assert active_filters(data.Filters(list(KINDS))) == []
+
+
+def test_day_trading_times_follow_the_session():
+    normal = {slot.strategy_id: slot for slot in schedule.day_trades(date(2027, 1, 4), date(2027, 1, 4))}
+    assert normal.keys() == schedule.INTRADAY.keys()
+    assert normal["last_half_hour_momentum"].at.astimezone(UTC) == datetime(2027, 1, 4, 20, 30, tzinfo=UTC)
+    short = {slot.strategy_id: slot for slot in schedule.day_trades(date(2027, 11, 26), date(2027, 11, 26))}
+    assert "power_hour_breakout" not in short and short["red_to_green"].out_by.hour == 13
+    assert schedule.day_trades(date(2027, 1, 18), date(2027, 1, 18)) == []  # holiday in New York
+    hours = event_calendar.trading_hours(date(2027, 1, 18), date(2027, 1, 18))
+    assert "Frankfurt trades" in {e.title for e in hours} and "New York trades" not in {e.title for e in hours}
+
+
+def test_strategies_trade_on_their_days():
+    def days(strategy, start=date(2027, 1, 1), end=date(2027, 12, 31)):
+        return [slot.at.date() for slot in schedule.dated_trades(start, end) if slot.strategy_id == strategy]
+
+    assert days("dogs_of_the_dow") == [date(2027, 1, 4)]
+    assert days("january_small_cap_effect") == [date(2027, 1, 29), date(2027, 12, 31)]
+    assert days("book_to_market_value") == [date(2027, 6, 30)]
+    assert len(days("monthly_covered_call")) == 12 and len(days("sp500_equal_weight")) == 4
+    assert days("pre_fomc_drift", end=date(2027, 1, 31)) == [date(2027, 1, 26), date(2027, 1, 27)]
+    # A period does not change what is in it
+    assert days("sector_momentum_rotation", date(2027, 2, 1), date(2027, 2, 1)) == [date(2027, 2, 1)]
+
+
+@pytest.mark.parametrize(("hour", "drift"), [(12, date(2027, 2, 3)), (16, date(2027, 2, 4)), (22, date(2027, 2, 4))])
+def test_strategies_around_a_report(hour, drift):
+    at = datetime(2027, 2, 3, hour, tzinfo=UTC)
+    slots = schedule.trades_around_reports([("A", "Acme", at), ("B", "Bolt", at)], date(2027, 1, 1), date(2027, 3, 31))
+    days = {slot.title: slot.at.date() for slot in slots}
+    assert days["Pre-earnings run-up: sell"] == date(2027, 2, 2)
+    assert days["Post-earnings announcement drift: trade"] == drift
+    assert days["Long Straddle Through Earnings: sell"] == (date(2027, 2, 5) if hour == 22 else date(2027, 2, 4))
+    assert all(len(slot.companies) == 2 for slot in slots)
+    assert ("Anchored VWAP Confluence Reclaim" in days) is (hour != 16)
+
+
+def test_every_strategy_has_a_date_or_signals_or_is_named_as_without():
+    from src.strategies.catalog import load_strategies
+    from src.strategies.rules import RULES
+
+    assert schedule.dated() <= load_strategies().keys()
+    assert schedule.dated() | RULES.keys() | set(schedule.undated()) == load_strategies().keys()
+
+
+def test_daily_times_share_a_line_and_stay_out_of_the_year_and_the_export():
+    events = [CalendarEvent("day_trading", TODAY, f"Daily {i}", at=NOW, until=NOW + timedelta(hours=2), routine=True)
+              for i in range(5)] + [CalendarEvent("expiry", TODAY, "Expiry")]
+    grid = _shown(views.month_grid(events, TODAY, TODAY))
+    assert "5 daily times" in grid and "Expiry" in grid and "Daily 1" not in grid and "more" not in grid
+    assert "5 daily times" in _shown(views.week_view(events, TODAY, TODAY))
+    assert "Daily" not in _shown(views.year_view(events, TODAY, TODAY)) and "Daily" not in to_ics(events, NOW)
+    shown = _shown(views.day_view(events, TODAY, TODAY, NOW, Outlook(), None))
+    assert "Daily 4" in shown and "cal-now" in shown and "Expiry" in shown
+
+
+def test_many_strategies_do_not_hide_other_events():
+    planned = [CalendarEvent("strategy", TODAY, f"Plan {i}", at=NOW) for i in range(5)]
+    events = [*planned, CalendarEvent("prediction", TODAY, "Ending", at=NOW)]
+    for shown in (views.month_grid(events, TODAY, TODAY), views.week_view(events, TODAY, TODAY)):
+        text = _shown(shown)
+        assert "5 strategies" in text and "Ending" in text
+    panel = _shown(views.day_panel(events, TODAY, TODAY))
+    assert panel.index("Ending") < panel.index("5 strategies") < panel.index("Plan 4")
+    assert "strategies" not in _shown(views.week_view(planned[:3], TODAY, TODAY))
+
+
+def test_companies_are_named_once():
+    event = CalendarEvent("signal", TODAY, "S", companies=(("A", "Acme"), ("B", "Bolt")))
+    for actions, logos in (({"A": "buy", "B": "sell"}, False), ({"A": "buy", "B": "wait"}, True)):
+        outlook = _outlook(**actions)
+        assert ("logo-row" in _shown(views.event_row(outlook.judge(event, TODAY), iter(()), outlook))) is logos
+
+
+def test_dashboard_names_the_next_decisions():
+    from src.gui.tabs.dashboard_calendar import calendar_card, coming_economy
+
+    coming = coming_economy(datetime(2027, 1, 8, 14, tzinfo=UTC))  # the jobs report is out since half an hour
+    assert [event.title for event in coming] == [
+        "US inflation (CPI)", "US retail sales", "Bank of Japan rate decision", "Fed rate decision"]
+    assert "No fixed time" in _shown(calendar_card([], [], NOW, coming))
+
+
+def test_missing_strategies_are_explained():
+    kinds = list(KINDS)
+    assert views.hidden_strategies(["gap_and_go", "dogs_of_the_dow"], kinds) is None
+    assert "Day trading times" in _shown(views.hidden_strategies(["gap_and_go"], ["strategy"]))
+    assert "Check signals" in _shown(views.hidden_strategies(["rsi_2_pullback"], kinds))
+
+
+@pytest.mark.requires_database
+def test_holdings_are_read_once_for_a_page(monkeypatch):
+    monkeypatch.setattr(data, "held_securities", lambda: pytest.fail("read again"))
+    monkeypatch.setattr(data.market_data, "known_earnings", lambda symbol: (None, True))
+    filters = data.Filters(list(KINDS))
+    data.load_events(TODAY, TODAY, NOW, filters, Outlook(), [])
+    data.next_events(NOW, filters, Outlook(), [])
+
+
+def test_every_view_can_be_shown():
+    for view in views.VIEWS:
+        shown = views.calendar_view(view, [], TODAY, NOW, list(KINDS), [], _outlook(A="buy"))
+        assert _shown(shown)
 
 
 @pytest.mark.requires_database
