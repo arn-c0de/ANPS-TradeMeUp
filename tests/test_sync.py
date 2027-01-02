@@ -150,6 +150,36 @@ def test_a_newer_schema_is_not_loaded(computers, monkeypatch):
     assert not laptop.local["active"]
 
 
+def test_an_almost_empty_database_does_not_replace_the_data(computers):
+    desktop, laptop = computers
+    desktop.dump("x" * 1000)
+    desktop.sync("push")
+    desktop.dump("empty")
+    assert "--force" in desktop.sync("push", "--release", ok=False)
+    desktop.sync("owns")
+    assert "active on desktop" in laptop.sync("acquire", ok=False)
+    desktop.sync("push", "--release", "--force")
+    laptop.sync("acquire")
+    assert laptop.inbox() == "empty"
+
+
+@pytest.mark.parametrize(("active", "offered", "missing"), [("none", "start", "takeover"), ("desktop", "takeover", "start")])
+def test_the_desktop_icon_offers_what_is_possible(tmp_path, active, offered, missing):
+    """The dialog, with a fake zenity that notes its arguments."""
+    project = tmp_path / "project"
+    (project / "scripts/desktop").mkdir(parents=True)
+    (project / "data/sync").mkdir(parents=True)
+    (project / "data/sync/config.json").write_text("{}")
+    shutil.copy(ROOT / "scripts/desktop/launcher.sh", project / "scripts/desktop")
+    (project / "scripts/sync.py").write_text(f"print('Active: {active}, last saved today')")
+    (tmp_path / "zenity").write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{tmp_path}/shown"\nexit 1\n')
+    (tmp_path / "zenity").chmod(0o755)
+    subprocess.run(["bash", project / "scripts/desktop/launcher.sh"], timeout=20,
+                   env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "GUI_PORT": "1"})
+    shown = (tmp_path / "shown").read_text().splitlines()
+    assert offered in shown and missing not in shown
+
+
 def test_old_dumps_are_removed():
     from scripts.sync import kept_dumps
     names = [f"live-202701{day:02}-{hour:02}0000.backup" for day in range(1, 11) for hour in (8, 12, 18, 20)]

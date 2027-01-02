@@ -374,7 +374,7 @@ cmd_sync() {
             sync_configured || die "not set up: python3 scripts/sync.py setup NAME --remote URL"
             stack_running || die "the stack is not running - start it first with ./run.sh start"
             sync_dump || die "the data was not saved"
-            sync_tool push --pipeline "$(pipeline_state)" || die "the data was not uploaded"
+            sync_tool push --pipeline "$(pipeline_state)" "${@:2}" || die "the data was not uploaded"
             docker compose --profile sync up -d --build --no-deps sync
             ;;
         takeover)
@@ -385,7 +385,7 @@ cmd_sync() {
             update_images
             start_stack
             ;;
-        *) die "usage: ./run.sh sync [status|push|takeover]" ;;
+        *) die "usage: ./run.sh sync [status|push [--force]|takeover]" ;;
     esac
 }
 
@@ -431,6 +431,9 @@ start_stack() {
         docker compose ps
         printf '\nlast lines from each service:\n'
         docker compose logs --tail 25
+        if sync_configured && sync_tool owns; then
+            warn "this computer is now the active one - ./run.sh stop hands the data back"
+        fi
         return 1
     fi
     ok "all services healthy, database migrated"

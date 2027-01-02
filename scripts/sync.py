@@ -43,6 +43,8 @@ BACKTEST = "backtest.backup"
 KEEP_LATEST, KEEP_DAYS = 3, 7
 ALIVE_SECONDS = 300
 LATE_SECONDS = 3 * 3600
+# A dump this much smaller than the last one comes from an empty or damaged database
+SUSPICIOUS_SHARE = 0.25
 UNIT = "trademeup-sync"
 
 
@@ -290,7 +292,7 @@ def clear_outbox() -> None:
         path.unlink()
 
 
-def push(release: bool = False, pipeline: str | None = None) -> None:
+def push(release: bool = False, pipeline: str | None = None, force: bool = False) -> None:
     """Upload the newest dump. The first one makes this computer the active one."""
     me = config()
     if pipeline is None and PIPELINE.exists() and not local()["release_pending"]:
@@ -314,6 +316,15 @@ def push(release: bool = False, pipeline: str | None = None) -> None:
     dumps = {}
     live, backtest = outbox("trademeup"), outbox("trademeup_backtest")
     if live:
+        previous = remote.state.get("dump")
+        if previous in remote.files and not force:
+            before = int(git("cat-file", "-s", remote.files[previous]))
+            if live[-1].stat().st_size < before * SUSPICIOUS_SHARE:
+                update_local(release_pending=False)
+                publish_status(remote, error="The database is much smaller than before and was not uploaded")
+                raise SyncError(
+                    "the database is much smaller than the last saved one and was not uploaded, so this computer stays "
+                    "active.\nIf that is right: ./run.sh sync push --force")
         saved = datetime.fromtimestamp(live[-1].stat().st_mtime, UTC)
         name = f"live-{saved:%Y%m%d-%H%M%S}.backup"
         dumps[name] = live[-1]
@@ -454,7 +465,7 @@ def status(short: bool = False) -> None:
         return
     print(f"active         {remote.active_name()}{' (this computer)' if remote.is_mine() else ''}")
     print(f"last saved     {local_text(remote.state.get('saved'))} by {remote.state.get('saved_by')}")
-    print(f"pipeline       {'runs' if remote.state.get('pipeline') else 'does not run'} on the active computer")
+    print(f"pipeline       {'ran' if remote.state.get('pipeline') else 'did not run'} at the last save")
     print(f"kept dumps     {sum(name.startswith('live-') for name in remote.files)}")
 
 
@@ -477,6 +488,7 @@ def main() -> int:
     command = commands.add_parser("push", help="called by run.sh")
     command.add_argument("--release", action="store_true")
     command.add_argument("--pipeline", choices=("on", "off"), help="whether the pipeline runs")
+    command.add_argument("--force", action="store_true", help="also if the database is much smaller than before")
     for name in ("restored", "owns", "diverge"):
         commands.add_parser(name, help="called by run.sh")
     args = parser.parse_args()
@@ -491,7 +503,7 @@ def main() -> int:
             if args.command == "acquire":
                 print(acquire(args.takeover))
             elif args.command == "push":
-                push(args.release, args.pipeline)
+                push(args.release, args.pipeline, args.force)
             elif args.command == "status":
                 status(args.short)
             elif args.command == "owns":

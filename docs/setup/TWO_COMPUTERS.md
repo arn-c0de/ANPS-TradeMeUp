@@ -50,6 +50,8 @@ The backtest database is larger and is saved by `stop` and `sync push` only.
 - **Another computer took over while this one still ran:** within about ten minutes, this one notices it, pauses its
   pipeline and uploads nothing. Stop it. What it had not saved is only in its own database.
 - **The containers start again after a reboot** without `run.sh`. The timer checks them once you are logged in.
+- **The database is suddenly much smaller**, less than a quarter of the last dump: it is not uploaded, and the computer
+  stays active. If that is right: `./run.sh sync push --force`.
 - **The other computer has a newer version:** the start is refused before anything changes. Run `git pull`.
 
 The repository keeps the last three dumps and the last one of each of seven days, on the branch `state`. To use an old

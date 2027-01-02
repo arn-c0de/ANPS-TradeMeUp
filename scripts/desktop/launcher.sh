@@ -71,7 +71,13 @@ choose() {
     else
         state="○ Not running"
         rows=(open "Start and open the dashboard" start "Start in the background only")
-        [ -z "$shared" ] || rows+=(takeover "Take over from the other computer, if it cannot be stopped")
+        case "$shared" in
+            ""|"Active: none"*|*"(this computer)"*) ;;
+            "Active: "*)
+                shared+=$'\nStop TradeMeUp there first, then open this window again.'
+                rows=(takeover "Take over, if it cannot be stopped there")
+                ;;
+        esac
     fi
     zenity --list --title="TradeMeUp" --window-icon="$ICON" --text="<b>$state</b>${shared:+\n$shared}" \
         --width=420 --height=320 --column=id --column=Action \
