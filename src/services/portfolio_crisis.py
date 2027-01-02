@@ -82,7 +82,8 @@ def plan_sales(
         bad_news = CRISIS_REDUCE_SHARE * holding.value \
             if trust_signals and signal and signal.score <= REDUCE_SCORE else 0.0
         amount = tradable(max(excess, bad_news, 0.0), holding)
-        if amount < min(rules.smallest, holding.value) or not amount:
+        # A rest worth less than the fee would cost money to sell
+        if amount < min(rules.smallest, holding.value) or amount <= rules.fee:
             continue
         amounts[holding.symbol] = amount
         if excess > 0:

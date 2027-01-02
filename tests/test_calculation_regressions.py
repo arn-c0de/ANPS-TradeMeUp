@@ -261,3 +261,92 @@ def test_the_trend_of_the_benchmark_needs_a_longer_history():
     now = datetime(2027, 1, 4, tzinfo=UTC)
     article, first = now - timedelta(days=100), now - timedelta(days=200)
     assert _covers(first, now, article, now) and not _covers(first, now, article, now, TREND_LEAD_DAYS)
+
+
+# ----- Monitoring and weights of the models -----
+
+def _part(count, accuracy, rmse):
+    return {"count": count, "correct": count * accuracy, "squared_error": count * rmse ** 2}
+
+
+def _degradation(recent, before):
+    from src.agents.model_performance_monitor import ModelPerformanceMonitor
+    whole = {h: {key: part[key] + recent.get(h, _part(0, 0, 0))[key] for key in part} for h, part in before.items()}
+    monitor = ModelPerformanceMonitor(None)
+    monitor.calculate_accuracy_metrics = lambda _model, days: {"by_horizon": recent if days == 7 else whole}
+    return monitor.detect_model_degradation("m")
+
+
+def test_more_long_predictions_do_not_look_like_a_worse_model():
+    """Over each horizon the model is as good as before; only the mix has changed."""
+    before = {"1d": _part(400, 0.55, 2.0), "20d": _part(100, 0.45, 9.0)}
+    found = _degradation({"1d": _part(20, 0.55, 2.0), "20d": _part(200, 0.45, 9.0)}, before)
+    assert not found["degradation_detected"]
+    assert found["rmse_increase"] == pytest.approx(0) and found["accuracy_drop"] == pytest.approx(0)
+
+
+def test_a_drop_is_measured_against_the_time_before():
+    """From 60% to 45%: with the recent ones in the baseline it was 10 points less."""
+    found = _degradation({"1d": _part(400, 0.45, 2.0)}, {"1d": _part(200, 0.60, 2.0)})
+    assert found["accuracy_drop"] == pytest.approx(0.15) and found["degradation_detected"]
+
+
+def _weights(monkeypatch, *results):
+    from contextlib import nullcontext
+
+    from src.agents import meta_strategy_agent as meta
+    rows = [SimpleNamespace(model_version=model, horizon=horizon, expected_return=None,
+                            direction_probabilities={"up": 1.0}, actual_return=1.0 if n < hits else -1.0)
+            for model, horizon, hits, count in results for n in range(count)]
+    monkeypatch.setattr(meta, "SessionLocal", lambda: nullcontext())
+    monkeypatch.setattr(meta, "predictions_with_outcomes", lambda *args: rows)
+    return MetaStrategyAgent().calculate_model_weights()
+
+
+def test_one_lucky_hit_does_not_make_the_best_model(monkeypatch):
+    weights = _weights(monkeypatch, ("proven", "1d", 120, 200), ("new", "1d", 1, 1))
+    assert sum(weights.values()) == pytest.approx(1) and weights["new"] == pytest.approx(0.5, abs=0.01)
+    weights = _weights(monkeypatch, ("good", "1d", 130, 200), ("bad", "1d", 80, 200))
+    assert weights["good"] > 0.58
+
+
+def test_models_are_compared_over_the_same_horizons(monkeypatch):
+    """B has only long predictions, which both get right less often."""
+    weights = _weights(monkeypatch, ("a", "1d", 120, 200), ("a", "20d", 80, 200), ("b", "20d", 80, 200))
+    assert weights["a"] == pytest.approx(weights["b"])
+
+
+def test_articles_without_a_score_are_not_neutral():
+    from src.gui.tabs.dashboard_overview import mood_card
+    text = str(mood_card({"window": "", "total": 10, "positive": 3, "negative": 2, "unknown": 4,
+                          "companies": [], "topics": []}))
+    assert "1 neutral" in text and "4 unknown" in text
+
+
+# ----- Small rests and old imports -----
+
+@pytest.mark.parametrize("value, sold", [(3.0, False), (5000.0, True)])
+def test_a_rest_worth_less_than_the_fee_is_not_sold(value, sold):
+    from src.services.portfolio_advice import Limits, Signal, advise
+    from src.services.portfolio_crisis import plan_sales
+    rest = valuation.Holding("A", "A", ("X",), "S", "EQUITY", "A", 1.0, DAY, value, value, "EUR", value, 0.0)
+    signals = {"A": Signal("A", "A", -0.9, -3.0, 2.0, 3, None)}
+    limits, rules = Limits(position=1.0), OrderRules(fee=5)
+    assert bool(plan_sales([rest], signals, limits, rules).sales) is sold
+    [advice], _ = advise([rest], signals, [], 10_000.0, limits, rules)
+    assert (advice.action == "reduce") is sold
+
+
+@pytest.mark.parametrize("quoted_in, price, found", [
+    ("GBp", "250", True),     # 250 pence stored as 250 pounds
+    ("GBp", "2.5", False),
+    ("GBP", "250", False),    # quoted in pounds: no pence to mix up
+])
+def test_pence_stored_as_pounds_are_pointed_out(monkeypatch, quoted_in, price, found):
+    today = date.today()
+    bars = pd.DataFrame({"Close": 250.0}, index=pd.date_range(today - timedelta(days=60), today))
+    monkeypatch.setattr(valuation.market_data, "get_historical_data", lambda *_, **__: bars.copy())
+    monkeypatch.setattr(valuation.market_data, "get_live_price", lambda _: {"price": 250.0, "currency": quoted_in})
+    trades = [_trade("buy", "10", price, today - timedelta(days=30), "GBP")]
+    portfolio = valuation.Portfolio("GBP", [], replay(trades), trades, {}, valuation.CurrencyConverter("GBP"))
+    assert valuation.pence_as_pounds(portfolio) == (trades if found else [])

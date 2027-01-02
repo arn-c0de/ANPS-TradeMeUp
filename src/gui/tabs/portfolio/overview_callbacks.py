@@ -13,10 +13,12 @@ from src.models.database import get_scoped_session
 from src.models.predictions import Prediction
 from src.services.market_data import serve_stale
 from src.services.portfolio_advice import link_news, load_signals, make_plan
+from src.services.portfolio_ledger import plain_number
 from src.services.portfolio_valuation import (
     combine_brokers,
     holdings_history,
     load_portfolio,
+    pence_as_pounds,
     results_by_year,
     unrecorded_splits,
     value_history,
@@ -119,15 +121,22 @@ def register_overview_callbacks(app) -> None:
             html.Li(f"{symbol} at {broker}: {ratio:g} : 1 on {day}")
             for symbol, broker, day, ratio in unrecorded_splits(portfolio)
         ]
-        warning = dbc.Alert([
+        warnings = [dbc.Alert([
             "Your purchases look like the numbers from before a stock split. Add a trade of the type Split, "
             "or the value of these holdings is wrong:", html.Ul(splits),
-        ], color="warning") if splits else None
+        ], color="warning")] if splits else []
+        if pence := pence_as_pounds(portfolio):
+            warnings.append(dbc.Alert([
+                "These prices look like pence that were stored as pounds. Divide the price, and the fee if it was "
+                "in pence too, by 100:",
+                html.Ul([html.Li(f"{t.symbol} at {t.broker}: {plain_number(t.price)} {t.currency} on {t.traded_on}")
+                         for t in pence]),
+            ], color="warning"))
         if unknown := portfolio.unconverted():
-            warning = [warning, dbc.Alert(
+            warnings.append(dbc.Alert(
                 f"There is no exchange rate to {base} for {', '.join(unknown)} at the moment. Cash, sales and "
-                "dividends in it are missing from the totals.", color="warning")]
-        return _history_figure(_last_days(frame, period), base), note, warning
+                "dividends in it are missing from the totals.", color="warning"))
+        return _history_figure(_last_days(frame, period), base), note, warnings
 
     @app.callback(
         [Output("portfolio-filter-broker", "value"), Output("portfolio-filter-sector", "value"),

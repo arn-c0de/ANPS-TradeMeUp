@@ -61,6 +61,11 @@ All notable changes to this project will be documented in this file.
 - The backtest loads enough history of the benchmark for its trend. Simulations compare the average result with the
   expectation of the same trades. A capital of 0 is no longer 100,000 in the prediction dialog
 - A pasted number with a space as thousands separator is pointed out, as it can be read in two ways
+- A model is compared with its results before the recent days, which the baseline included, and per horizon. Model
+  weights compare the same horizons, and one lucky hit no longer gives a new model the largest weight
+- News Mood counts articles without a score as unknown, not as neutral
+- No sale is suggested that brings in less than its fee
+- The portfolio points out trades whose price looks like pence stored as pounds, as older CSV imports did
 
 ### Fixed (missing simulations, cache)
 - The worker makes up for simulations that failed, for example while no prices were available. It only

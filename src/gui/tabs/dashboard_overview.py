@@ -237,9 +237,9 @@ def _news_mood(db_engine) -> dict:
         for hours, label in _MOOD_WINDOWS:
             original = (RawNews.fetched_at >= utc_now() - timedelta(hours=hours),
                         DataQualityScore.duplicate_of.is_(None))
-            positive, negative, total = db.execute(
+            positive, negative, scored, total = db.execute(
                 select(func.count().filter(score > SENTIMENT_THRESHOLD),
-                       func.count().filter(score < -SENTIMENT_THRESHOLD), func.count())
+                       func.count().filter(score < -SENTIMENT_THRESHOLD), func.count(score), func.count())
                 .select_from(RawNews)
                 .join(ProcessedNews, ProcessedNews.news_id == RawNews.news_id)
                 .outerjoin(DataQualityScore, DataQualityScore.news_id == RawNews.news_id)
@@ -271,6 +271,7 @@ def _news_mood(db_engine) -> dict:
         ).all()
     return {
         "window": label, "total": total, "positive": positive, "negative": negative,
+        "unknown": total - scored,
         "companies": [[entity_id, name, count, None if mood is None else float(mood)]
                       for entity_id, name, count, mood in companies],
         "topics": [[topic, count] for topic, count in topics],
@@ -288,7 +289,8 @@ def mood_card(data: dict) -> html.Div:
     if not total:
         return html.Div(note("No analyzed articles in the last 7 days."))
     positive, negative = data["positive"], data["negative"]
-    neutral = total - positive - negative
+    unknown = data.get("unknown", 0)  # missing in a cached answer of an older version
+    neutral = total - positive - negative - unknown
     return html.Div([
         dbc.Progress([
             dbc.Progress(value=count / total * 100, color=color, bar=True)
@@ -298,6 +300,7 @@ def mood_card(data: dict) -> html.Div:
             html.Span(f"{positive} positive", className="text-success"),
             html.Span(f"{neutral} neutral"),
             html.Span(f"{negative} negative", className="text-danger"),
+            html.Span(f"{unknown} unknown", className="text-muted") if unknown else None,
             html.Span(data["window"], className="ms-auto"),
         ], className="metric-meta mb-1"),
         *(html.Div([

@@ -24,6 +24,8 @@ DIRECTION_SIGN = {'up': 1, 'down': -1, 'flat': 0}
 
 # Ended predictions of the recent days it takes to speak of a change
 MIN_RECENT_PREDICTIONS = 30
+# Earlier ones of a horizon it takes to compare with
+MIN_BASELINE_PREDICTIONS = 30
 
 
 class ModelPerformanceMonitor:
@@ -77,6 +79,7 @@ class ModelPerformanceMonitor:
         returns_by_horizon: dict[str, list[float]] = {}
         brier_scores = []
         squared_errors = []
+        by_horizon: dict[str, dict] = {}
 
         for pred in predictions:
             if pred.actual_return is None:
@@ -84,12 +87,16 @@ class ModelPerformanceMonitor:
 
             actual_return = pred.actual_return
 
-            if direction_was_correct(pred, actual_return):
-                correct_predictions += 1
+            is_correct = direction_was_correct(pred, actual_return)
+            correct_predictions += is_correct
 
             # Return prediction error, both sides in percent
             predicted_return = get_expected_return_pct(pred)
             squared_errors.append((predicted_return - actual_return) ** 2)
+            part = by_horizon.setdefault(pred.horizon, {'count': 0, 'correct': 0, 'squared_error': 0.0})
+            part['count'] += 1
+            part['correct'] += int(is_correct)
+            part['squared_error'] += float(squared_errors[-1])
             # Return of following the call: a correct "down" earns the decline,
             # and "flat" takes no position.
             returns.append(actual_return * DIRECTION_SIGN.get(get_predicted_direction(pred), 0))
@@ -129,7 +136,8 @@ class ModelPerformanceMonitor:
             'sharpe_ratio': float(sharpe),
             # 0 is perfect; stating a third for each direction scores 0.67
             'brier_score': float(np.mean(brier_scores)) if brier_scores else None,
-            'win_rate': float(accuracy)
+            'win_rate': float(accuracy),
+            'by_horizon': by_horizon
         }
 
     def detect_model_degradation(
@@ -144,51 +152,66 @@ class ModelPerformanceMonitor:
         Args:
             model_version: Model to monitor
             short_window: Recent performance window
-            long_window: Historical baseline window
+            long_window: Window of the baseline, which ends where the recent one begins
 
         Returns:
             Degradation analysis
         """
-        # Calculate recent vs historical performance
-        recent_metrics = self.calculate_accuracy_metrics(model_version, short_window)
-        historical_metrics = self.calculate_accuracy_metrics(model_version, long_window)
+        recent = self.calculate_accuracy_metrics(model_version, short_window)
+        historical = self.calculate_accuracy_metrics(model_version, long_window)
 
-        if 'error' in recent_metrics or 'error' in historical_metrics:
+        if 'error' in recent or 'error' in historical:
             return {
                 'degradation_detected': False,
                 'reason': 'insufficient_data'
             }
-        recent_count = recent_metrics['total_predictions']
+
+        # The long window holds the recent predictions as well, which hid part of every
+        # drop: compare with those before. And per horizon, as errors over 20 days are
+        # several times those of one day: more long predictions looked like a worse model.
+        pairs = []
+        for horizon, now in recent['by_horizon'].items():
+            whole = historical['by_horizon'].get(horizon, now)
+            before = {key: whole[key] - now[key] for key in now}
+            if before['count'] >= MIN_BASELINE_PREDICTIONS:
+                pairs.append((now, before))
+        recent_count = sum(now['count'] for now, _ in pairs)
         if recent_count < MIN_RECENT_PREDICTIONS:
             return {
                 'degradation_detected': False,
-                'reason': f'only {recent_count} recent predictions, {MIN_RECENT_PREDICTIONS} are needed'
+                'reason': f'only {recent_count} recent predictions with earlier ones to compare, '
+                          f'{MIN_RECENT_PREDICTIONS} are needed'
             }
 
-        # Compare metrics
-        accuracy_drop = historical_metrics['accuracy'] - recent_metrics['accuracy']
-        rmse_increase = recent_metrics['rmse'] - historical_metrics['rmse']
-        # RMSE is in percentage points, so "5% worse" has to be relative.
-        historical_rmse = historical_metrics['rmse']
-        rmse_increase_ratio = rmse_increase / historical_rmse if historical_rmse > 0 else 0.0
+        # The earlier predictions count in the mix of horizons of the recent ones
+        recent_accuracy = sum(now['correct'] for now, _ in pairs) / recent_count
+        historical_accuracy = variance = recent_mse = historical_mse = error_ratio = 0.0
+        for now, before in pairs:
+            share, expected = now['count'] / recent_count, before['correct'] / before['count']
+            mse, mse_before = now['squared_error'] / now['count'], before['squared_error'] / before['count']
+            historical_accuracy += share * expected
+            variance += share ** 2 * expected * (1 - expected) * (1 / now['count'] + 1 / before['count'])
+            recent_mse += share * mse
+            historical_mse += share * mse_before
+            error_ratio += share * (mse / mse_before if mse_before > 0 else 1.0)
 
         # Worse by 10 points or 5%, and by more than two standard errors of so few predictions
-        expected = historical_metrics['accuracy']
-        accuracy_noise = 2 * (expected * (1 - expected) / recent_count) ** 0.5
-        rmse_noise = 2 / (2 * recent_count) ** 0.5
+        accuracy_drop = historical_accuracy - recent_accuracy
+        baseline_count = sum(before['count'] for _, before in pairs)
+        rmse_noise = 2 * (1 / (2 * recent_count) + 1 / (2 * baseline_count)) ** 0.5
         degradation_detected = bool(
-            accuracy_drop > max(0.1, accuracy_noise) or
-            rmse_increase_ratio > max(0.05, rmse_noise)
+            accuracy_drop > max(0.1, 2 * variance ** 0.5) or
+            error_ratio ** 0.5 - 1 > max(0.05, rmse_noise)
         )
 
         return {
             'degradation_detected': degradation_detected,
-            'recent_accuracy': recent_metrics['accuracy'],
-            'historical_accuracy': historical_metrics['accuracy'],
+            'recent_accuracy': recent_accuracy,
+            'historical_accuracy': historical_accuracy,
             'accuracy_drop': float(accuracy_drop),
-            'recent_rmse': recent_metrics['rmse'],
-            'historical_rmse': historical_metrics['rmse'],
-            'rmse_increase': float(rmse_increase),
+            'recent_rmse': recent_mse ** 0.5,
+            'historical_rmse': historical_mse ** 0.5,
+            'rmse_increase': recent_mse ** 0.5 - historical_mse ** 0.5,
             'severity': 'high' if accuracy_drop > 0.15 else 'medium' if accuracy_drop > 0.1 else 'low'
         }
 

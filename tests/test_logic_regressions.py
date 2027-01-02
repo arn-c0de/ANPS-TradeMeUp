@@ -629,9 +629,11 @@ def test_sharpe_ratio_is_annualised_by_horizon(monkeypatch):
 ])
 def test_a_model_got_worse_only_beyond_chance(monkeypatch, recent, accuracy, rmse, alarm):
     monitor = ModelPerformanceMonitor(MagicMock())
-    monkeypatch.setattr(monitor, 'calculate_accuracy_metrics', lambda _model, days: (
-        {'accuracy': accuracy, 'rmse': rmse, 'total_predictions': recent} if days == 7
-        else {'accuracy': 0.5, 'rmse': 2.0, 'total_predictions': 2000}))
+    now = {'count': recent, 'correct': accuracy * recent, 'squared_error': rmse ** 2 * recent}
+    before = {'count': 2000, 'correct': 1000, 'squared_error': 2.0 ** 2 * 2000}
+    # The long window holds the recent predictions as well
+    monkeypatch.setattr(monitor, 'calculate_accuracy_metrics', lambda _model, days: {'by_horizon': {
+        '1d': now if days == 7 else {key: now[key] + before[key] for key in now}}})
     assert monitor.detect_model_degradation('m')['degradation_detected'] is alarm
 
 

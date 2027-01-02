@@ -479,7 +479,8 @@ def advise(
         weight = holding.value / value
         # Measured like the room for purchases, which counts the money as well
         excess = 0.0 if holding.is_fund else max(holding.value - limits.position * total, 0.0)
-        if trust_signals and signal and signal.score <= REDUCE_SCORE:
+        # A rest worth less than the fee would cost money to sell
+        if trust_signals and signal and signal.score <= REDUCE_SCORE and holding.value > rules.fee:
             amount = _sellable(max(excess, REDUCE_SHARE * holding.value), holding, rules)
             item = Advice(holding, signal, "reduce", weight, amount)
         elif excess >= rules.smallest:  # nobody pays a fee to trim a few euros

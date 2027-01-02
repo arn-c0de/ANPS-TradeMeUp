@@ -25,6 +25,9 @@ logger = logging.getLogger(__name__)
 # Used when there is no scored history to rank models by.
 DEFAULT_MODEL_WEIGHTS = {'xgboost_baseline': 1.0}
 
+# Typical results every model starts with when its weight is calculated
+PRIOR_PREDICTIONS = 20
+
 # How far back to look for the per-model predictions that make up an ensemble.
 ENSEMBLE_LOOKBACK_HOURS = 24
 
@@ -79,30 +82,33 @@ class MetaStrategyAgent:
                 # Default equal weights
                 return DEFAULT_MODEL_WEIGHTS.copy()
 
-            # Accuracy per model, as hits / scored
-            hits: dict[str, int] = defaultdict(int)
-            scored: dict[str, int] = defaultdict(int)
-
+            # Long horizons are harder or easier than short ones, whatever the model:
+            # measure each model by what all of them achieve over the same horizons.
+            horizon_hits: dict[str, list[bool]] = defaultdict(list)
+            hits_of_model: dict[str, list[tuple[str, bool]]] = defaultdict(list)
             for prediction in rows:
-                # An unresolved outcome says nothing about the model.
                 if prediction.actual_return is None:
                     continue
-                model_id = prediction.model_version
-                scored[model_id] += 1
-                if direction_was_correct(prediction, prediction.actual_return):
-                    hits[model_id] += 1
+                hit = direction_was_correct(prediction, prediction.actual_return)
+                horizon_hits[prediction.horizon].append(hit)
+                hits_of_model[prediction.model_version].append((prediction.horizon, hit))
 
-            accuracies = {
-                model_id: hits[model_id] / count
-                for model_id, count in scored.items()
-                if count > 0
-            }
-
-            # Normalise accuracies into weights that sum to 1. If every model
-            # scored zero there is nothing to rank them by, so fall back.
-            total = sum(accuracies.values())
-            if total <= 0:
+            usual = {horizon: sum(hits) / len(hits) for horizon, hits in horizon_hits.items()}
+            total_hits = sum(map(sum, horizon_hits.values()))
+            if not total_hits:
+                # Every model scored zero: there is nothing to rank them by
                 return DEFAULT_MODEL_WEIGHTS.copy()
+
+            # A few typical predictions are added to each model, or one lucky hit of a
+            # new model would outweigh a hundred results of another one
+            typical = PRIOR_PREDICTIONS * total_hits / sum(map(len, horizon_hits.values()))
+            accuracies = {
+                model_id: (sum(hit for _, hit in results) + typical)
+                          / (sum(usual[horizon] for horizon, _ in results) + typical)
+                for model_id, results in hits_of_model.items()
+            }
+            # Normalised into weights that sum to 1
+            total = sum(accuracies.values())
 
             weights = {model_id: acc / total for model_id, acc in accuracies.items()}
 

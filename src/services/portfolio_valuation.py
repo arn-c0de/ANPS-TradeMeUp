@@ -231,8 +231,10 @@ def _closes_in_base(symbol: str, period: str, fx: CurrencyConverter) -> pd.Serie
     return closes * rates.reindex(rates.index.union(closes.index)).ffill().bfill().reindex(closes.index)
 
 
-def unusual_price(quote: dict | None, symbol: str, price: float, currency: str, day: date) -> str | None:
-    """Warning if a trade was entered far from the market price of its day."""
+def _price_factor(
+    quote: dict | None, symbol: str, price: float, currency: str, day: date,
+) -> tuple[float, float, str] | None:
+    """How many times the market price of its day a trade was entered at, that price and its currency."""
     priced = quote_price(quote)
     days = (date.today() - day).days
     if not priced or not price or days > MAX_HISTORY_DAYS:
@@ -242,11 +244,37 @@ def unusual_price(quote: dict | None, symbol: str, price: float, currency: str, 
     if closes is None or not rate:
         return None
     market = _price_on(closes, day) * priced[0] / quote["price"]
-    factor = price * rate / market
+    return price * rate / market, market, priced[1]
+
+
+def unusual_price(quote: dict | None, symbol: str, price: float, currency: str, day: date) -> str | None:
+    """Warning if a trade was entered far from the market price of its day."""
+    found = _price_factor(quote, symbol, price, currency, day)
+    if found is None:
+        return None
+    factor, market, market_currency = found
     if 1 / UNUSUAL_PRICE_FACTOR < factor < UNUSUAL_PRICE_FACTOR:
         return None
-    return (f"{symbol} on {day}: the price is far from the market price of about {market:,.2f} {priced[1]}. "
+    return (f"{symbol} on {day}: the price is far from the market price of about {market:,.2f} {market_currency}. "
             "Check price and currency. Before a stock split this is normal.")
+
+
+def pence_as_pounds(portfolio: Portfolio) -> list[PortfolioTransaction]:
+    """Trades about a hundred times above the market, of securities quoted in hundredths.
+
+    Prices in pence were once imported from CSV files as pounds.
+    """
+    found = []
+    for t in portfolio.transactions:
+        if t.kind not in ("buy", "sell"):
+            continue
+        quote = market_data.get_live_price(t.symbol)
+        if (quote or {}).get("currency") not in MINOR_UNITS:
+            continue
+        factor = _price_factor(quote, t.symbol, float(t.price), t.currency, t.traded_on)
+        if factor and 50 < factor[0] < 200:
+            found.append(t)
+    return sorted(found, key=lambda t: t.traded_on)
 
 
 def results_by_year(portfolio: Portfolio, sales: Iterable[Sale],
