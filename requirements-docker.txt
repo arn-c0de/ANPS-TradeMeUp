@@ -12,7 +12,7 @@
 fastapi==0.170.9
 uvicorn[standard]==0.58.0
 
-sqlalchemy==2.0.59
+sqlalchemy==2.1.10
 alembic==1.20.1
 psycopg[binary]==3.3.11
 pgvector>=0.4.2
@@ -42,7 +42,7 @@ plotly==6.9.0
 dash==4.5.2
 dash-bootstrap-components==2.0.4
 
-httpx==0.28.1
+httpx==0.29.0
 tenacity==9.2.1
 psutil==7.2.2
 
