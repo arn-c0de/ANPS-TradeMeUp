@@ -5,7 +5,8 @@ from dash import html
 
 from src.gui.tabs.dashboard_crisis import situation_view
 from src.gui.utils.price_format import format_money
-from src.models.database import get_scoped_session
+from src.gui.utils.time_format import local_time
+from src.models.database import get_scoped_session, utc_now
 from src.services.market_crisis import SHOCK_FALL, SHOCK_VIX, load_situation
 from src.services.portfolio_advice import (
     HIT_RATE_DAYS,
@@ -66,12 +67,15 @@ def _sales_view(result: CrisisPlan, base: str, plan: Plan, evidence: dict) -> li
         ]), className="table-responsive why-table"))
         parts.append(html.P("Keep the rest. Nothing is sold automatically.", className="small text-muted mb-0"))
     else:
-        parts.append(html.P([html.Strong("Sell nothing. "), "No holding is above your limit or has bad news of its "
-                             "own, and your cash covers the money you need."], className="mb-0"))
+        parts.append(html.P([html.Strong("Sell nothing. "), "No holding is above your limit" + ("" if plan.unproven else " or has bad news of its own")
+                             + ", and your cash covers the money you need."], className="mb-0"))
     if result.missing:
         parts.append(dbc.Alert(f"Even if you sold everything, {format_money(result.missing, base)} of the money "
                                "you need would be missing.", color="danger", className="mt-2 mb-0"))
-    if plan.failing:
+    if plan.unproven and not plan.failing:
+        parts.append(html.P(f"Bad news about single companies are left out here: {plan.doubt}.",
+                            className="small text-muted mt-2 mb-0"))
+    elif plan.failing:
         parts.append(html.P(f"Only {plan.hit_rate:.0%} of {plan.hit_count:,} predictions of a rise or fall that ended in the last "
                             f"{HIT_RATE_DAYS} days had the right direction. That is no better than {plan.yardstick}, so "
                             "bad news about single companies are left out here.", className="small text-muted mt-2 mb-0"))
@@ -87,7 +91,7 @@ def emergency_view(base: str, mode: str | None, needed: float | None, limits: Li
                 "The emergency mode is not active. It turns on at the level Emergency; choose On to see its "
                 "suggestions now.")
         return html.Div([*parts, html.P(hint, className="small text-muted mt-2 mb-0")])
-    plan = make_plan(base, None, limits, rules, True)
+    plan = make_plan(base, None, limits, rules, True, local_time(utc_now()).date())
     result = crisis_plan(plan, needed)
     evidence = {}
     if signals := [sale.signal for sale in result.sales if sale.signal]:

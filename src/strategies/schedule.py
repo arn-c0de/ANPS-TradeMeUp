@@ -40,9 +40,9 @@ INTRADAY: dict[str, tuple[str, str | None, str | None]] = {
     "parabolic_lower_high_short": ("10:00", "15:00", "15:55"),
     "short_squeeze_momentum_long": ("10:00", "14:30", "15:55"),
     "bollinger_band_reentry_scalp": ("10:00", "15:30", "15:40"),
-    "market_profile_value_area_rotation": ("10:30", "14:30", None),
+    "market_profile_value_area_rotation": ("10:30", "14:30", "15:55"),
     "initial_balance_failed_extension": ("10:30", "12:00", "15:55"),
-    "opening_gap_fade": ("10:30", None, None),
+    "opening_gap_fade": ("10:30", "12:00", None),
     "lunch_time_spike_fade": ("11:00", "13:00", "13:15"),
     "power_hour_breakout": ("15:00", "15:45", "15:59"),
     "last_half_hour_momentum": ("15:30", "15:30", None),
@@ -129,7 +129,7 @@ def _trade_window(strategy_id: str, day: date, hours: tuple[str, str | None, str
         return None
     close = session[1]
     start, until, out_by = (close if clock is None else _at(day, clock) for clock in hours)
-    if start >= close or (strategy_id in _FULL_SESSIONS_ONLY and close < close_of(day)):
+    if start >= close or (strategy_id in _FULL_SESSIONS_ONLY and close < _at(day, _NEW_YORK.hours[-1][1])):
         return None
     return Slot(strategy_id, start, _name(strategy_id), "", min(until, close), min(out_by, close), routine=True)
 
@@ -154,7 +154,7 @@ def _calendar_effects(start: date, end: date) -> list[Slot]:
     for day in _between(start, end):
         slots.append(Slot("overnight_effect", close_of(day), _name("overnight_effect"),
                           "Buys the S&P 500 fund at the close and sells it at the next open", routine=True))
-        if day.weekday() == 4:
+        if day.weekday() == 4 and session_hours(day + timedelta(days=3)):
             slots.append(Slot("monday_weekend_effect", close_of(day), _name("monday_weekend_effect"),
                               "Sells the S&P 500 fund short until the next close", routine=True))
     return slots
@@ -234,12 +234,13 @@ def trades_around_reports(reports: Iterable[tuple[str, str, datetime]], start: d
         closing = place + (released >= session[1])
         opening = place + (released >= session[0])
         run_up, straddle, drift = _AROUND_REPORTS[:3]
-        add(run_up, place - 10, True, "buy", "Buys ten sessions before the report, if options expect a large move", company)
-        add(run_up, place - 1, False, "sell", "Sells at the close before the report", company)
-        add(straddle, closing - 3, False, "buy", "Buys a call and a put at the close, before the report", company)
-        add(straddle, closing + 1, False, "sell", "Sells the call and the put at the close", company)
-        add(drift, opening, True, "trade", "Buys after a large positive surprise, sells short after a large negative one, "
-                                         "for up to 60 sessions", company)
+        add(run_up, place - 10, True, "entry day", "Would buy ten sessions before the report, but only if options expect a large move, "
+                                                "which is not checked here", company)
+        add(run_up, place - 1, False, "exit day", "Sells at the close before the report", company)
+        add(straddle, closing - 3, False, "entry day", "Buys a call and a put at the close, before the report", company)
+        add(straddle, closing + 1, False, "exit day", "Sells the call and the put at the close", company)
+        add(drift, opening, True, "entry day", "Buys after a large positive surprise, sells short after a large negative one, "
+                                             "for up to 60 sessions", company)
         if not session[0] <= released < session[1]:  # only after reports outside of the trading hours
             for later in range(1, 6):
                 if slot := _trade_window(_ANCHORED_VWAP, days[opening + later], _ANCHORED_HOURS):

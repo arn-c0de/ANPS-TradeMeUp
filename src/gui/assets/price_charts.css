@@ -10,6 +10,7 @@
 .chart-toggles .btn { border-radius: 2px; }
 .chart-view-tools { display: flex; align-items: center; gap: 0.4rem; flex: none; margin-left: auto; padding-left: 0.75rem; }
 .chart-view-tools .dash-dropdown { width: 9.5rem; min-height: 28px; }
+@media (max-width: 767.98px) { .chart-view-tools { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; } }
 
 /* The charts fill the window; each one takes what its header leaves */
 #chart-workspace { display: flex; flex-direction: column; }

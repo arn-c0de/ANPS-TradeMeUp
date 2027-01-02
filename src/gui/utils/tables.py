@@ -1,5 +1,54 @@
 """Helpers for tables."""
 import dash_bootstrap_components as dbc
+from dash import Input, Output, State, html
+
+# Dash asks every mounted component on every state change, so long tables slow down the whole page
+PAGE_SIZE = 50
+
+
+def page_buttons(pages_id: str) -> html.Div:
+    """Buttons below a table for its pages, hidden while there is only one.
+
+    The callback of the table takes ``active_page`` as an input. The one that counts
+    the rows writes :func:`page_count` to ``page_outputs()``.
+    """
+    return html.Div(dbc.Pagination(
+        id=pages_id, active_page=1, max_value=1, fully_expanded=False, previous_next=True, size="sm",
+    ), id=f"{pages_id}-area", hidden=True, className="table-pages")
+
+
+def page_outputs(pages_id: str) -> list[Output]:
+    return [Output(pages_id, "max_value"), Output(f"{pages_id}-area", "hidden")]
+
+
+def page_count(total: int) -> tuple[int, bool]:
+    """Number of pages, and whether to hide the buttons."""
+    pages = max(1, -(-total // PAGE_SIZE))
+    return pages, pages == 1
+
+
+def page_offset(page: int | None) -> int:
+    """Number of rows before a page."""
+    return (max(page or 1, 1) - 1) * PAGE_SIZE
+
+
+def register_pages(app, pages_id: str, table_id: str, filters: list[Input]) -> None:
+    """Go to the first page with other filters, and to the last one if rows disappeared."""
+    app.clientside_callback(
+        "function(...values) { return values.pop() === 1 ? window.dash_clientside.no_update : 1; }",
+        Output(pages_id, "active_page"), *filters, State(pages_id, "active_page"), prevent_initial_call=True,
+    )
+    # Not an output: the table would wait for the count every time
+    app.clientside_callback(
+        f"""function(pages, page) {{
+            if (page > pages) {{ window.dash_clientside.set_props({pages_id!r}, {{active_page: pages}}); }}
+        }}""",
+        Input(pages_id, "max_value"), State(pages_id, "active_page"), prevent_initial_call=True,
+    )
+    app.clientside_callback(
+        f"function(page) {{ const table = document.getElementById({table_id!r}); if (table) {{ table.scrollTop = 0; }} }}",
+        Input(pages_id, "active_page"), prevent_initial_call=True,
+    )
 
 
 def _titles(head) -> list:

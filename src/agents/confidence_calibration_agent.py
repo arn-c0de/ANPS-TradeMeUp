@@ -1,10 +1,13 @@
 """Agent 6.5: Confidence Calibration Agent - Calibrate prediction confidence scores."""
 import logging
+from collections import defaultdict
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 import numpy as np
 from sqlalchemy import select
 
+from src.config.settings import settings
 from src.models.database import SessionLocal
 from src.models.predictions import Prediction, PredictionOutcome
 from src.services.outcome_queries import predictions_with_outcomes
@@ -49,6 +52,21 @@ def _find_bin_index(confidence: float) -> int | None:
     return None
 
 
+def confidence_calibrator() -> Callable[[float], float] | None:
+    """Function that calibrates a confidence, or None if that is switched off.
+
+    Simulations are made right after the predictions, long before the
+    calibration phase, which also covers only the newest few.
+    """
+    if not settings.enable_calibration:
+        return None
+    agent = ConfidenceCalibrationAgent()
+    calibration = agent.calculate_calibration_error(lookback_days=90)
+    if 'error' in calibration:
+        return None
+    return lambda confidence: agent.calibrate_confidence(confidence, calibration=calibration)
+
+
 class ConfidenceCalibrationAgent:
     """
     Agent 6.5: Confidence Calibration Agent
@@ -87,8 +105,11 @@ class ConfidenceCalibrationAgent:
 
     def _score_recent_predictions(
         self, db, lookback_days: int
-    ) -> list[tuple[int, float, bool]] | None:
-        """Return (bin_index, confidence, was_correct) per resolved prediction.
+    ) -> list[tuple[int, float, float]] | None:
+        """Return (bin_index, confidence, share of hits) per price move that was predicted.
+
+        Thirty articles about one event make thirty predictions, but the price
+        moves once. They count as one observation, with their averages.
 
         Returns None when there is too little history to calibrate against.
         """
@@ -104,7 +125,7 @@ class ConfidenceCalibrationAgent:
             )
             return None
 
-        scored = []
+        moves = defaultdict(list)
         for pred in predictions:
             if pred.actual_return is None:
                 continue
@@ -113,9 +134,14 @@ class ConfidenceCalibrationAgent:
             if bin_index is None:
                 continue
 
-            scored.append(
-                (bin_index, pred.confidence, direction_was_correct(pred, pred.actual_return))
+            moves[bin_index, pred.entity_id, pred.horizon, pred.created_at.astimezone(UTC).date()].append(
+                (pred.confidence, direction_was_correct(pred, pred.actual_return))
             )
+
+        scored = [
+            (key[0], *(float(np.mean(values)) for values in zip(*calls, strict=True)))
+            for key, calls in moves.items()
+        ]
 
         if len(scored) < MIN_PREDICTIONS_FOR_CALIBRATION:
             logger.warning("Insufficient resolved predictions for calibration")
@@ -124,8 +150,8 @@ class ConfidenceCalibrationAgent:
         return scored
 
     @staticmethod
-    def _summarize_calibration(scored: list[tuple[int, float, bool]]) -> dict:
-        """Turn per-prediction scores into a reliability diagram plus ECE."""
+    def _summarize_calibration(scored: list[tuple[int, float, float]]) -> dict:
+        """Turn the scores into a reliability diagram plus ECE."""
         bins = _confidence_bins()
         total_samples = len(scored)
 

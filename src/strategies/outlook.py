@@ -15,7 +15,7 @@ from src.strategies.rules import CALENDAR, OPEN, RULES
 _NEW_YORK = next(exchange for exchange in EXCHANGES if exchange.code == "NYC")
 # They trade every day or every week, which would fill a calendar
 TOO_FREQUENT = frozenset({"overnight_effect", "monday_weekend_effect"})
-_MAX_GAP = 3  # sessions between trades that belong to one position, as months differ in length
+_MAX_GAP = 4  # sessions between trades that belong to one position, as months differ in length
 
 
 @dataclass(frozen=True)
@@ -36,6 +36,16 @@ def next_session(day: date) -> pd.Timestamp:
     return sessions(day + timedelta(days=1), day + timedelta(days=14))[0]
 
 
+def _as_described(name: str, buy: date, sell: date) -> Window:
+    """The window with the days that the strategy names, where the test holds a fixed number of sessions."""
+    if name in ("options_expiration_week", "triple_witching"):  # from the last session before that week
+        monday = sell - timedelta(days=sell.weekday())
+        buy = sessions(monday - timedelta(days=7), monday - timedelta(days=1))[-1].date()
+    elif name == "sell_in_may":
+        sell = sessions(date(sell.year, 4, 1), date(sell.year, 4, 30))[-1].date()
+    return Window(name, buy, sell)
+
+
 @lru_cache(maxsize=8)
 def _windows_of(year: int) -> tuple[Window, ...]:
     """Windows that are bought in the year."""
@@ -52,7 +62,7 @@ def _windows_of(year: int) -> tuple[Window, ...]:
                 spans[-1][1] = sale
             else:
                 spans.append([place, sale])
-        found += [Window(name, days[buy].date(), days[sell].date()) for buy, sell in spans if days[buy].year == year]
+        found += [_as_described(name, days[buy].date(), days[sell].date()) for buy, sell in spans if days[buy].year == year]
     return tuple(found)
 
 

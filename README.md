@@ -18,7 +18,7 @@ The folders of each part are listed in [`docs/STRUCTURE.md`](docs/STRUCTURE.md#a
 
 ## Screenshots
 
-All companies, news and prices shown are made-up demo data.
+All companies, news, prices and holdings shown are made-up demo data. `scripts/dev/render_screenshots.sh` renders the pictures.
 
 ### Dashboard
 ![Dashboard](images/screenshots/1.0.6-dashboard.png)
@@ -29,14 +29,26 @@ All companies, news and prices shown are made-up demo data.
 ### News Feed
 ![News Feed](images/screenshots/1.0.6-news.png)
 
+### Portfolio
+![Portfolio](images/screenshots/1.0.6-portfolio.png)
+
+### Calendar
+![Calendar](images/screenshots/1.0.6-calendar.png)
+
 ### Predictions
 ![Predictions](images/screenshots/1.0.6-predictions.png)
+
+### Strategies
+![Strategies](images/screenshots/1.0.6-strategies.png)
 
 ### Trading Simulations
 ![Trading Simulations](images/screenshots/1.0.6-simulations.png)
 
 ### Statistics
 ![Statistics](images/screenshots/1.0.6-statistics.png)
+
+### Relationship Graph
+![Relationship Graph](images/screenshots/1.0.6-graph.png)
 
 ## Status
 
@@ -57,9 +69,10 @@ All companies, news and prices shown are made-up demo data.
 
 On a Linux desktop, `scripts/desktop/install.sh` adds an icon that opens, starts, restarts and stops the stack.
 
-`./run.sh help` lists all commands. To use Compose directly, create `.env` from `.env.example` first and set `POSTGRES_PASSWORD` and `SECRET_KEY`; Compose does not start without them:
+`./run.sh help` lists all commands. To use Compose directly, create `.env` from `.env.example` first and set `POSTGRES_PASSWORD` and `SECRET_KEY`; Compose does not start without them. The HTTPS certificates have to exist, too:
 
 ```bash
+scripts/docker/make-certificates.sh
 docker compose up --build
 ```
 
@@ -74,11 +87,23 @@ The script rebuilds only `gui` for pure GUI changes; for changes across multiple
 
 Services:
 
-- GUI: `http://localhost:8050`
-- API docs: `http://localhost:8000/docs`
-- API health: `http://localhost:8000/health`
+- GUI: `https://localhost:8050`
+- API docs: `https://localhost:8000/docs`
+- API health: `https://localhost:8000/health`
 - PostgreSQL: `localhost:5432`
 - Redis (query cache): `localhost:6379`
+
+The GUI and the API answer over HTTPS only; plain HTTP is redirected. The certificate comes from a certificate authority that `run.sh` creates for this installation. Import `certs/ca/ca.crt` once as a trusted authority in your browser, otherwise it shows a warning.
+
+To open the GUI from other devices in the local network, set these in `.env` and run `./run.sh restart`:
+
+```bash
+HTTPS_BIND=0.0.0.0
+DASH_PASSWORD=<strong password>                       # sign in as admin
+DASH_ALLOWED_ORIGINS=https://<address of this computer>:8050
+```
+
+Import `certs/ca/ca.crt` on those devices too. The API has no login and stays on this computer. Details: [SECURITY.md](SECURITY.md).
 
 This default stack starts:
 
@@ -142,7 +167,7 @@ python scripts\runtime\run_dashboard.py
 ## Common Entrypoints
 
 - Dashboard: `python scripts/runtime/run_dashboard.py`
-- API: `uvicorn src.api.main:app --host 0.0.0.0 --port 8000 --reload`
+- API: `uvicorn src.api.main:app --host 127.0.0.1 --port 8000 --reload`
 - Continuous pipeline worker: `python scripts/run_continuous_pipeline.py`
 - One-shot MVP pipeline: `python scripts/run_mvp_pipeline.py`
 - Database connection check: `python scripts/db/test_db_connection.py`

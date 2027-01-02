@@ -49,8 +49,8 @@ def message_figure(text: str, *, color: str = "gray", size: int = 14,
         text=text,
         xref="paper", yref="paper",
         x=0.5, y=0.5, showarrow=False,
-        font=dict(size=size, color=color)
+        font={"size": size, "color": color}
     )
     if hide_axes:
-        layout = {"xaxis": dict(visible=False), "yaxis": dict(visible=False), **layout}
+        layout = {"xaxis": {"visible": False}, "yaxis": {"visible": False}, **layout}
     return apply_dark_theme(fig, **layout)

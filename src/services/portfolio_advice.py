@@ -6,10 +6,10 @@ The suggestions are rules of thumb on top of uncertain predictions; the GUI show
 the achieved hit rate next to them.
 """
 import math
-from collections import defaultdict
-from collections.abc import Iterable
+from collections import Counter, defaultdict
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from functools import lru_cache
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -24,9 +24,10 @@ from src.models.predictions import Prediction, PredictionOutcome
 from src.models.processed_news import ProcessedNews, sentiment_overall_sql
 from src.models.raw_news import RawNews
 from src.services.entity_queries import predictable_entity_ids
+from src.services.event_calendar import horizon_end
 from src.services.horizon_outcomes import HORIZON_SESSIONS
 from src.services.market_data import market_data
-from src.services.outcome_queries import followed_position
+from src.services.outcome_queries import followed_position, still_running
 from src.services.portfolio_paste import plain_name
 from src.services.portfolio_valuation import (
     FUND_TYPES,
@@ -148,10 +149,22 @@ class Plan:
     rules: OrderRules
     paused: bool = False  # no purchases while the emergency mode is on
     always_up: float | None = None  # how often buying all of them would have been right
+    bought: frozenset[str] = frozenset()  # bought today, so nothing is added today
 
     @property
     def failing(self) -> bool:
         return signals_fail(self.hit_count, self.hit_rate, self.always_up)
+
+    @property
+    def unproven(self) -> bool:
+        return signals_unproven(self.hit_count, self.hit_rate, self.always_up)
+
+    @property
+    def doubt(self) -> str:
+        """Why unproven predictions are no reason to trade."""
+        if self.failing:
+            return f"the predictions were recently no better than {self.yardstick}"
+        return f"too few predictions have ended to judge them ({self.hit_count} of at least {MIN_SCORED})"
 
     @property
     def yardstick(self) -> str:
@@ -168,8 +181,10 @@ class Plan:
 
     def obstacle(self, idea: Candidate) -> str:
         """Why no amount is suggested for an idea."""
-        if self.failing:
-            return f"the predictions were recently no better than {self.yardstick}"
+        if idea.symbol in self.bought:
+            return "you bought it today"
+        if self.unproven:
+            return self.doubt
         if self.paused:
             return "purchases are paused by the emergency mode"
         if self.budget <= 0:
@@ -223,8 +238,34 @@ def combine_predictions(rows: Iterable, now) -> dict[str, Signal]:
     return signals
 
 
-def load_signals(db: Session) -> dict[str, Signal]:
-    """Signals of all entities with recent predictions."""
+class NewsName(NamedTuple):
+    """An entity with recent predictions, as :func:`link_news` needs it."""
+    entity_id: str
+    name: str
+
+
+def _gives_signal(horizons: Iterable[str], since: datetime) -> tuple:
+    """Conditions for the predictions that signals are made of."""
+    return (
+        Prediction.created_at >= since,
+        Prediction.horizon.in_(tuple(horizons)),
+        # Ensembles repeat the predictions they are made of
+        Prediction.model_version != ENSEMBLE_MODEL_VERSION,
+        Prediction.entity_id.in_(predictable_entity_ids()),
+    )
+
+
+def load_news_names(db: Session) -> dict[str, NewsName]:
+    """The entities of :func:`load_signals`, without reading and combining all their predictions."""
+    recent = select(Prediction.entity_id).where(
+        *_gives_signal(SIGNAL_HORIZONS, utc_now() - timedelta(days=SIGNAL_MAX_AGE_DAYS)))
+    return {entity_id: NewsName(entity_id, name) for entity_id, name in db.execute(
+        select(Entity.entity_id, Entity.entity_name).where(Entity.entity_id.in_(recent)))}
+
+
+def load_signals(db: Session, horizons: Iterable[str] = SIGNAL_HORIZONS,
+                 since: datetime | None = None) -> dict[str, Signal]:
+    """Signals of all entities with recent predictions, by default those that matter for a portfolio."""
     now = utc_now()
     rows = db.execute(
         select(
@@ -233,13 +274,7 @@ def load_signals(db: Session) -> dict[str, Signal]:
             Prediction.calibrated_confidence, Prediction.related_news_ids,
         )
         .join(Entity, Entity.entity_id == Prediction.entity_id)
-        .where(
-            Prediction.created_at >= now - timedelta(days=SIGNAL_MAX_AGE_DAYS),
-            Prediction.horizon.in_(SIGNAL_HORIZONS),
-            # Ensembles repeat the predictions they are made of
-            Prediction.model_version != ENSEMBLE_MODEL_VERSION,
-            Prediction.entity_id.in_(predictable_entity_ids()),
-        )
+        .where(*_gives_signal(horizons, since or now - timedelta(days=SIGNAL_MAX_AGE_DAYS)))
         .order_by(Prediction.created_at.desc())
     )
     return combine_predictions(rows, now)
@@ -281,7 +316,7 @@ def _news_name(name: str) -> str:
     return " ".join(word for word in plain.split() if word not in _OPTIONAL_WORDS) or plain
 
 
-def link_news(holdings: list[Holding], signals: dict[str, Signal]) -> list[Holding]:
+def link_news(holdings: list[Holding], signals: Mapping[str, Signal | NewsName]) -> list[Holding]:
     """Holdings with the entity whose news apply, found by company name if necessary.
 
     News know companies by their US ticker: SAP for SAP.DE. A ticker the user entered
@@ -342,7 +377,7 @@ class HitRate(NamedTuple):
     always_up: float | None = None
 
 
-def load_hit_rate(db: Session) -> HitRate:
+def load_hit_rate(db: Session, horizons: Iterable[str] = SIGNAL_HORIZONS) -> HitRate:
     """How often recent predictions of a rise or fall were right, and buying all of them would have been.
 
     "Flat" is right in about a third of the cases by chance, and gives no signal.
@@ -355,12 +390,35 @@ def load_hit_rate(db: Session) -> HitRate:
         .where(
             PredictionOutcome.horizon_correct.is_not(None),
             PredictionOutcome.horizon_resolved_at >= utc_now() - timedelta(days=HIT_RATE_DAYS),
-            Prediction.horizon.in_(SIGNAL_HORIZONS),
+            Prediction.horizon.in_(tuple(horizons)),
             Prediction.model_version != ENSEMBLE_MODEL_VERSION,
             followed_position().is_not(None),
         )
     ).one()
     return HitRate(count, *(None if share is None else float(share) for share in (rate, always_up)))
+
+
+def judged_from(db: Session, count: int, horizons: Iterable[str] = SIGNAL_HORIZONS) -> date | None:
+    """Day on which enough of the predictions made so far have ended to judge them; None if more are needed.
+
+    ``count``: how many have ended. It can take longer, as some never get a price.
+    """
+    running = db.execute(select(Prediction.horizon, Prediction.created_at).where(
+        still_running(), Prediction.horizon.in_(tuple(horizons)),
+        Prediction.model_version != ENSEMBLE_MODEL_VERSION, followed_position().is_not(None))).all()
+    ends = Counter(horizon_end(made, horizon).date() for horizon, made in running)
+    for day in sorted(ends):
+        count += ends[day]
+        if count >= MIN_SCORED:
+            return day
+    return None
+
+
+def waiting_time(day: date | None) -> str:
+    """When the predictions can be judged, in words."""
+    if day is None:
+        return "The predictions that are still running are not enough for that, so new ones are needed."
+    return f"With the predictions made so far, that is on {day:%a, %d %b %Y} at the earliest."
 
 
 def load_activity(db: Session) -> tuple[int, datetime | None]:
@@ -382,6 +440,11 @@ def signals_fail(count: int, rate: float | None, always_up: float | None = None)
     while most prices rise, calls of a rise are right more often than not by themselves.
     """
     return count >= MIN_SCORED and rate is not None and rate <= max(0.5, always_up or 0.0)
+
+
+def signals_unproven(count: int, rate: float | None, always_up: float | None = None) -> bool:
+    """Whether the predictions give no reason to trade: too few have ended, or they are of no use."""
+    return count < MIN_SCORED or rate is None or signals_fail(count, rate, always_up)
 
 
 def may_be_luck(count: int, rate: float, always_up: float | None = None) -> bool:
@@ -485,12 +548,12 @@ def _sellable(amount: float, holding: Holding, rules: OrderRules) -> float:
 def advise(
     holdings: list[Holding], signals: dict[str, Signal], ideas: list[Candidate],
     budget: float, limits: Limits, rules: OrderRules = OrderRules(), capital: float | None = None,
-    trust_signals: bool = True,
+    trust_signals: bool = True, skip: Collection[str] = (),
 ) -> tuple[list[Advice], dict[str, float]]:
     """Advice per holding (one per security), and the amounts for the new ideas.
 
     The limits are shares of ``capital``, by default the holdings and the budget.
-    Without ``trust_signals``, bad news are no reason to sell.
+    Without ``trust_signals``, bad news are no reason to sell. Nothing is bought of the symbols in ``skip``.
     """
     value = sum(holding.value or 0.0 for holding in holdings)
     total = sum(holding.worth for holding in holdings) + budget if capital is None else capital
@@ -499,9 +562,10 @@ def advise(
         Candidate(h.symbol, h.sector, h.is_fund, signals[h.prediction_ticker], h.value,
                   h.value / h.quantity)
         for h in holdings
-        if h.value and h.prediction_ticker in signals and signals[h.prediction_ticker].score >= BUY_SCORE
+        if h.value and h.symbol not in skip and h.prediction_ticker in signals and signals[h.prediction_ticker].score >= BUY_SCORE
     ]
-    orders = allocate(budget, [*buys, *ideas], total, sectors, limits, rules)
+    new = [idea for idea in ideas if idea.symbol not in skip]  # bought and sold again today
+    orders = allocate(budget, [*buys, *new], total, sectors, limits, rules)
 
     advice = []
     for holding in holdings:
@@ -558,12 +622,45 @@ def find_ideas(
             for idea, price, currency in ideas[:MAX_IDEAS]]
 
 
+def unbooked_money(portfolio: Portfolio, brokers: Collection[str] | None = None) -> float:
+    """What sales brought in less what purchases cost since the cash balances were entered, in the base currency.
+
+    Trades do not change the balances. Only trades entered after the balance of their broker and made
+    since that day count; a broker without a balance has nothing to change.
+    """
+    entered: dict[str, datetime] = {}
+    for entry in portfolio.cash:
+        if brokers and entry.broker not in brokers:
+            continue
+        entered[entry.broker] = max(entry.updated_at, entered.get(entry.broker, entry.updated_at))
+    total = 0.0
+    for trade in portfolio.transactions:
+        since = entered.get(trade.broker)
+        if trade.kind not in ("buy", "sell") or since is None or trade.created_at <= since \
+                or trade.traded_on < since.astimezone().date():  # the day of the user, not in UTC
+            continue
+        value, fee = float(trade.quantity * trade.price), float(trade.fee or 0)
+        total += (value - fee if trade.kind == "sell" else -value - fee) * (portfolio.fx.rate(trade.currency) or 0.0)
+    return total
+
+
+def available_cash(portfolio: Portfolio) -> float:
+    """The cash balances less what trades recorded since have cost."""
+    return max(portfolio.cash_value() + unbooked_money(portfolio), 0.0)
+
+
 def make_plan(base: str, budget: float | None, limits: Limits, rules: OrderRules,
-              paused: bool = False) -> Plan:
-    """Suggestions for the stored portfolio. Without a budget, the cash is invested."""
+              paused: bool = False, today: date | None = None, reserve: float | None = None) -> Plan:
+    """Suggestions for the stored portfolio. Without a budget, the cash is invested.
+
+    The cash is what is left of it after the trades recorded since it was entered. With ``today``, nothing
+    is bought again that was bought on that day: the next suggestion would follow every purchase.
+    ``reserve`` is cash the user needs soon; it is not invested, but still counts as owned.
+    """
     portfolio = load_portfolio(base)
-    cash = portfolio.cash_value()
-    budget = max(cash if budget is None else budget, 0.0)
+    cash = available_cash(portfolio)
+    bought = {t.symbol for t in portfolio.transactions if t.kind == "buy" and t.traded_on == today} if today else set()
+    budget = max(cash - max(reserve or 0.0, 0.0) if budget is None else budget, 0.0)
     with get_scoped_session() as db:
         signals = load_signals(db)
         hits = HitRate(*load_hit_rate(db))
@@ -571,9 +668,9 @@ def make_plan(base: str, budget: float | None, limits: Limits, rules: OrderRules
     ideas = find_ideas(signals, holdings, portfolio.fx)
     # Cash that is not to be invested is still part of what the user owns
     capital = sum(holding.worth for holding in holdings) + max(budget, cash)
-    failing = signals_fail(*hits)
-    if paused or failing:
+    unproven = signals_unproven(*hits)
+    if paused or unproven:
         budget = 0.0
-    advice, orders = advise(holdings, signals, ideas, budget, limits, rules, capital, not failing)
+    advice, orders = advise(holdings, signals, ideas, budget, limits, rules, capital, not unproven, bought)
     return Plan(portfolio, holdings, signals, ideas, advice, orders, budget, cash, hits.count, hits.rate,
-                capital, limits, rules, paused, hits.always_up)
+                capital, limits, rules, paused, hits.always_up, frozenset(bought))

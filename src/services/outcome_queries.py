@@ -62,6 +62,7 @@ def predictions_with_outcomes(db: Session, *criteria, limit: int | None = None) 
     return list(db.execute(
         select(
             Prediction.prediction_id,
+            Prediction.entity_id,
             Prediction.model_version,
             Prediction.horizon,
             Prediction.created_at,

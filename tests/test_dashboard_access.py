@@ -68,6 +68,24 @@ def test_proxy_requires_password_and_public_origin(dashboard, monkeypatch):
     ).status_code == 403
 
 
+def test_behind_the_https_proxy_only_the_https_origin_counts(dashboard, monkeypatch):
+    monkeypatch.setenv("DASH_HTTPS_PROXY", "1")
+    protect_dashboard(dashboard)
+    client = dashboard.test_client()
+    for origin, status in (("https://localhost:8050", 200), ("http://localhost:8050", 403), ("https://localhost", 403)):
+        assert client.post(
+            "/_dash-update-component", base_url="http://localhost:8050", headers={"Origin": origin},
+        ).status_code == status
+
+
+def test_publishing_in_the_network_requires_a_password(dashboard, monkeypatch):
+    monkeypatch.setenv("DASH_PUBLISHED_ON", "0.0.0.0")
+    with pytest.raises(ValueError, match="requires DASH_PASSWORD"):
+        protect_dashboard(dashboard)
+    monkeypatch.setenv("DASH_PASSWORD", "dashboard fixture password")
+    protect_dashboard(dashboard)
+
+
 def test_remote_host_requires_password(dashboard, monkeypatch):
     monkeypatch.setenv("DASH_ALLOWED_ORIGINS", "https://dashboard.example")
     with pytest.raises(ValueError, match="requires DASH_PASSWORD"):

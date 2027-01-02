@@ -1,11 +1,11 @@
 """Entity lookups shared by several agents."""
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import Float, Select, cast, func, or_, select
+from sqlalchemy import Float, Select, and_, cast, func, or_, select
 from sqlalchemy.orm import Session
 
 from src.config.settings import settings
-from src.models.analysis import ImpactScore
+from src.models.analysis import ImpactScore, SurpriseScore
 from src.models.entities import Entity, NewsEntityMapping
 from src.models.processed_news import ProcessedNews
 from src.models.raw_news import RawNews
@@ -74,7 +74,12 @@ def gives_direction():
         ProcessedNews.news_id == ImpactScore.news_id
     ).correlate(ImpactScore).scalar_subquery()
     surprise = cast(ImpactScore.impact_breakdown["surprise_factor"].astext, Float)
-    return or_(func.coalesce(own, article, 0.0) != 0.0, func.coalesce(surprise, 1.0) != 1.0)
+    # A result exactly as expected has a factor as well, but no direction
+    as_expected = select(SurpriseScore.surprise_id).where(
+        SurpriseScore.news_id == ImpactScore.news_id, SurpriseScore.surprise_normalized == 0.0,
+    ).correlate(ImpactScore).exists()
+    return or_(func.coalesce(own, article, 0.0) != 0.0,
+               and_(func.coalesce(surprise, 1.0) != 1.0, ~as_expected))
 
 
 def awaits_prediction(since: datetime) -> tuple:

@@ -139,17 +139,6 @@ class DatabaseCache:
         except Exception as e:
             logger.error("Cache delete error for pattern %s: %s", pattern, redact_text(str(e)))
 
-    def invalidate_all(self):
-        """Flush entire cache database"""
-        if not self.enabled:
-            return
-
-        try:
-            self.redis.flushdb()
-            logger.warning("Entire cache database flushed!")
-        except Exception as e:
-            logger.error("Cache flush error: %s", redact_text(str(e)))
-
     def get_stats(self) -> dict:
         """Get cache statistics"""
         if not self.enabled or not self.redis:

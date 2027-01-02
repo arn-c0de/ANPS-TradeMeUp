@@ -108,11 +108,18 @@ published_port() {
 }
 
 api_url() {
-    printf 'http://127.0.0.1:%s' "$(published_port api 8000 8000)"
+    printf 'https://localhost:%s' "$(published_port proxy 8000 8000)"
 }
 
 gui_url() {
-    printf 'http://127.0.0.1:%s' "$(published_port gui 8050 8050)"
+    printf 'https://localhost:%s' "$(published_port proxy 8050 8050)"
+}
+
+CA_FILE="${TRADEMEUP_CERT_DIR:-$ROOT_DIR/certs}/ca/ca.crt"
+
+# The proxy serves HTTPS only and does not start without a certificate
+ensure_certificates() {
+    "$ROOT_DIR/scripts/docker/make-certificates.sh" || die "could not create the HTTPS certificates"
 }
 
 stack_running() {
@@ -168,8 +175,8 @@ check_port_conflicts() {
     local conflict=0 name port
     for pair in "postgres:$(configured_port postgres 5432 5432)" \
                 "redis:$(configured_port redis 6379 6379)" \
-                "api:$(configured_port api 8000 8000)" \
-                "gui:$(configured_port gui 8050 8050)"; do
+                "api:$(configured_port proxy 8000 8000)" \
+                "gui:$(configured_port proxy 8050 8050)"; do
         name="${pair%%:*}"; port="${pair##*:}"
         if ss -ltn "sport = :${port}" 2>/dev/null | grep -q LISTEN; then
             fail "host port ${port} (${name}) is already in use"
@@ -217,6 +224,9 @@ cmd_install() {
 
     head1 "2/4  Configuration"
     ensure_env_file
+
+    ensure_certificates
+    ok "HTTPS certificates ready"
 
     head1 "3/4  Docker"
     require_docker
@@ -275,6 +285,7 @@ cmd_start() {
 # The initialization container migrates the database before the API starts.
 start_stack() {
     check_port_conflicts
+    ensure_certificates
     info "starting stack"
     if ! docker compose up -d --wait --wait-timeout "$COMPOSE_TIMEOUT"; then
         fail "stack did not come up healthy"
@@ -352,10 +363,11 @@ cmd_backup() (
     local dir="${BACKUP_DIR:-$ROOT_DIR/backups}" file partial created_dir=0
     umask 077  # the dump holds everything the database does
     if [ ! -d "$dir" ]; then
-        mkdir -p -- "$dir"
+        # "set -e" is off while a caller checks the result of this function
+        mkdir -p -- "$dir" || die "cannot create $dir"
         created_dir=1
     fi
-    partial="$(mktemp "$dir/.trademeup-partial.XXXXXXXX")"
+    partial="$(mktemp "$dir/.trademeup-partial.XXXXXXXX")" || die "cannot write to $dir"
     trap 'rm -f -- "$partial"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
@@ -380,7 +392,7 @@ cmd_backup() (
         chown -h -- "$SUDO_UID:${SUDO_GID:-$SUDO_UID}" "$partial"
     fi
     # Publish a verified dump atomically and fail if its destination exists.
-    ln -T -- "$partial" "$file"
+    ln -T -- "$partial" "$file" || die "the backup could not be saved as $file"
     ok "$file ($(du -h "$file" | cut -f1))"
 )
 
@@ -423,6 +435,7 @@ cmd_status() {
         printf '  api      %s\n' "$(api_url)"
         printf '  docs     %s/docs\n' "$(api_url)"
         printf '  gui      %s\n' "$(gui_url)"
+        printf '  CA       %s (import it once in your browser)\n' "$CA_FILE"
         printf '  postgres 127.0.0.1:%s\n' "$(published_port postgres 5432 5432)"
         printf '  redis    127.0.0.1:%s\n' "$(published_port redis 6379 6379)"
     else
@@ -639,14 +652,23 @@ assert urlsplit(u).hostname not in {'localhost', '127.0.0.1', '::1'}, 'REDIS_URL
 assert redis.from_url(u, password=settings.redis_password.get_secret_value() or None).ping();
 print('connected')"; }
 smoke_alembic()        { docker compose run --rm --no-deps -T db-init sh -c "alembic current 2>/dev/null | grep -q head && echo 'at head'"; }
-smoke_api_health()     { curl -fsS --max-time 10 "$(api_url)/health"; }
-smoke_api_ready()      { curl -fsS --max-time 10 "$(api_url)/ready"; }
-smoke_api_v1()         { curl -fsS -o /dev/null -w '%{http_code}' --max-time 10 "$(api_url)/docs"; }
+smoke_api_health()     { curl -fsS --cacert "$CA_FILE" --max-time 10 "$(api_url)/health"; }
+smoke_api_ready()      { curl -fsS --cacert "$CA_FILE" --max-time 10 "$(api_url)/ready"; }
+smoke_api_v1()         { curl -fsS --cacert "$CA_FILE" -o /dev/null -w '%{http_code}' --max-time 10 "$(api_url)/docs"; }
 smoke_gui_http() {
     local status
-    status="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "$(gui_url)/")" || return 1
+    status="$(curl -sS --cacert "$CA_FILE" -o /dev/null -w '%{http_code}' --max-time 15 "$(gui_url)/")" || return 1
     printf '%s\n' "$status"
     [ "$status" = 200 ] || [ "$status" = 401 ]
+}
+
+# Plain HTTP must lead to HTTPS and never to an answer of the application
+smoke_http_redirect() {
+    local url out
+    url="$(gui_url)"
+    out="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 10 "http://${url#https://}/")" || return 1
+    printf '%s\n' "$out"
+    [[ "$out" == "307 https://"* ]]
 }
 
 cmd_test() {
@@ -655,7 +677,8 @@ cmd_test() {
     head1 "Test suite"
     run_test_suite
     printf '\n'
-    [ "$TESTS_FAILED" -eq 0 ] || return 1
+    # Also counts a suite that did not run at all
+    [ "$SMOKE_FAILURES" -eq 0 ] || return 1
     printf '%sall tests passed%s\n' "$C_GREEN" "$C_RESET"
 }
 
@@ -691,6 +714,7 @@ cmd_smoke() {
         check "api /ready"                  smoke_api_ready
         check "api /docs"                   smoke_api_v1
         check "gui responds"                smoke_gui_http
+        check "plain http is redirected"    smoke_http_redirect
     fi
 
     if [ "$run_tests" -eq 1 ]; then

@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 
-from dash import ALL, Input, Output, ctx, html
+from dash import Input, Output, html
 from dash.exceptions import PreventUpdate
 
 from src.gui.tabs.charts.predictions import load_predictions
@@ -47,13 +47,12 @@ def register_company_news_callbacks(app):
     @app.callback(
         [Output("chart-news-panel", "is_open"), Output("chart-news-panel", "title"),
          Output("chart-news-body", "children")],
-        Input({"type": "chart-news", "symbol": ALL, "where": ALL}, "n_clicks"),
+        Input("chart-clicked-news", "data"),
         prevent_initial_call=True,
     )
     @safe_callback(default_return=(True, "News", html.P("The news could not be loaded.", className="text-warning")))
-    def open_news(_clicks):
-        # Every redrawn chart adds a new button, which also triggers this callback
-        if not ctx.triggered_id or not ctx.triggered[0]["value"]:
+    def open_news(clicked):
+        if not clicked:
             raise PreventUpdate
-        symbol = ctx.triggered_id["symbol"]
+        symbol = clicked["symbol"]
         return True, company_label(symbol, symbol), company_panel(symbol)

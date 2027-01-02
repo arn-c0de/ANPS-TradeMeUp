@@ -10,7 +10,7 @@ from io import StringIO
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete, inspect, select
+from sqlalchemy import delete, inspect, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -102,6 +102,32 @@ def _cutoff_from_range(timerange: str, custom_start: str | None, custom_end: str
     raise ValueError("Select a valid date range and a start date for custom ranges.")
 
 
+def _references(table: str) -> list[tuple[str, str]]:
+    """(column, parent table) of every record that a row of ``table`` cannot do without."""
+    return [(key.parent.name, key.column.table.name) for key in _MODEL_MAP[table].__table__.foreign_keys
+            if key.column.table.name in _MODEL_MAP and key.column.table.name != table]
+
+
+def _export_conditions(tables: list[str], start: datetime, end: datetime) -> dict:
+    """Condition of each table for a time window.
+
+    Besides the rows of the window it takes older ones they depend on, such as the company
+    of a new article. Without them the import refused the new rows.
+    """
+    conditions, needed = {}, {}
+    for table in reversed(tables):  # the dependent ones first
+        columns = _MODEL_MAP[table].__table__.c
+        if table in _DATE_COLS:
+            conditions[table] = or_(columns[_DATE_COLS[table]].between(start, end), *needed.get(table, ()))
+        for column, parent in _references(table):
+            key = next(iter(_MODEL_MAP[parent].__table__.primary_key))
+            rows = select(columns[column]).where(columns[column].is_not(None))
+            if table in conditions:
+                rows = rows.where(conditions[table])
+            needed.setdefault(parent, []).append(key.in_(rows))
+    return conditions
+
+
 def _export_db(selected_tables: list,
                timerange: str = "all",
                custom_start: str | None = None,
@@ -131,6 +157,8 @@ def _export_db(selected_tables: list,
 
         write(encoder.encode(metadata)[:-1])
         write(',"data":{')
+        ordered = [table for table in _TABLE_ORDER_EXPORT if table in selected_tables]
+        conditions = _export_conditions(ordered, start_dt, end_dt) if start_dt else {}
         with Session(_engine) as db:
             if db.bind.dialect.name == "postgresql":
                 db.connection(execution_options={"isolation_level": "REPEATABLE READ", "postgresql_readonly": True})
@@ -142,10 +170,8 @@ def _export_db(selected_tables: list,
                 write(encoder.encode(table) + ":[")
                 model = _MODEL_MAP[table]
                 stmt = select(model)
-                date_col_name = _DATE_COLS.get(table)
-                if start_dt and date_col_name and hasattr(model, date_col_name):
-                    date_col = getattr(model, date_col_name)
-                    stmt = stmt.where(date_col >= start_dt, date_col <= end_dt)
+                if table in conditions:
+                    stmt = stmt.where(conditions[table])
                 count = 0
                 with db.scalars(stmt.execution_options(yield_per=100)) as rows:
                     for row in rows:
@@ -358,11 +384,18 @@ def _execute_import(obj: dict, mode: str,
             logger.warning("Database replacement failed (%s)", type(exc).__name__)
             return {"results": {}, "errors": ["Replacement failed. All changes were rolled back."]}
     else:
+        # As in the export: rows of the window, and older ones they depend on
+        chosen: dict[str, list[dict]] = {}
+        needed: dict[str, set[str]] = {}
+        for table in reversed(tables):
+            key = next(iter(_MODEL_MAP[table].__table__.primary_key)).name
+            chosen[table] = [row for row in data[table]
+                             if _in_window(row, table) or str(row.get(key)) in needed.get(table, ())]
+            for column, parent in _references(table):
+                needed.setdefault(parent, set()).update(str(row[column]) for row in chosen[table] if row.get(column))
         for table in tables:
             inserted = skipped = 0
-            for row in data[table]:
-                if not _in_window(row, table):
-                    continue
+            for row in chosen[table]:
                 try:
                     with Session(_engine) as db:
                         instance = _instance(row, table)

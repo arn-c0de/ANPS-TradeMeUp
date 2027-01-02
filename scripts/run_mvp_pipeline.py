@@ -21,6 +21,7 @@ sys.path.insert(0, str(project_root))
 import argparse
 import logging
 from datetime import datetime
+from time import monotonic
 
 from sqlalchemy.engine import Connection
 
@@ -176,12 +177,12 @@ def _log_summary(stats: dict[str, dict], regime, duration: float, end_time: date
 
 
 def _run_pipeline(limit: int | None, work: Connection):
-    start_time = datetime.now()
+    started = monotonic()
 
     activity_logger.log_pipeline_start("TradeMeUp MVP Pipeline")
 
     print_section("TradeMeUp MVP Pipeline - Complete Run")
-    logger.info(f"Start Time: {start_time}")
+    logger.info(f"Start Time: {datetime.now()}")
     logger.info(f"LLM Provider: {settings.llm_provider}")
     logger.info(f"Database: {redact_url(settings.database_url)}")
 
@@ -233,9 +234,8 @@ def _run_pipeline(limit: int | None, work: Connection):
             stats["simulations"] = _run_batch(9, "Trading Simulation Agent", TradingSimulationAgent,
                                               "Trading Simulation", "Simulation", limit=20, lookback_days=7)
 
-            end_time = datetime.now()
-            duration = (end_time - start_time).total_seconds()
-            _log_summary(stats, regime, duration, end_time)
+            duration = monotonic() - started
+            _log_summary(stats, regime, duration, datetime.now())
             activity_logger.log_pipeline_complete("TradeMeUp MVP Pipeline", duration)
 
     except Exception as e:

@@ -8,7 +8,7 @@ from src.gui.utils.key_figures import NO_FIGURES, chance_of, counted, return_fig
 from src.models.predictions import Prediction, PredictionOutcome
 from src.services.outcome_queries import followed_position
 
-from .table import MAX_ROWS, filter_predictions
+from .table import filter_predictions
 
 
 def load_prediction_figures(engine, **filters) -> dict:
@@ -41,8 +41,7 @@ def prediction_figures(data: dict) -> list:
         data["right"], data["judged"], chance_of(data["judged"], data["results"], data.get("rising") and float(data["rising"])))
     result, result_tone = return_figure(data["result"], data["results"])
     return [
-        metric_card("sparkles", "Predictions", f"{total:,}", meta_left=f"In {counted(data['companies'], 'symbol')}",
-                    meta_right=f"Newest {MAX_ROWS} in the table" if total > MAX_ROWS else None),
+        metric_card("sparkles", "Predictions", f"{total:,}", meta_left=f"In {counted(data['companies'], 'symbol')}"),
         metric_card("trending-up", "Rising / falling", f"{up:,} / {down:,}", meta_left=f"{total - up - down:,} flat"),
         metric_card("shield-check", "Average confidence",
                     "\u2014" if data["confidence"] is None else f"{data['confidence']:.0%}",

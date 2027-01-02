@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import pandas as pd
 import yfinance as yf
@@ -46,7 +46,7 @@ EARNINGS_REPORTS = 12  # enough past reports to tell how large a usual surprise 
 
 SEARCH_CACHE_MAX_ENTRIES = 500
 
-MAX_SYMBOL_LENGTH = 12  # funds such as 0P0000XYZ1.F have the longest ones
+MAX_SYMBOL_LENGTH = 20  # as normalize_ticker_symbol() and the portfolio accept: BAJAJ-AUTO.NS has 13
 
 # Periods yfinance accepts, with the number of days each one covers
 _PERIODS_BY_DAYS = ((7, '7d'), (30, '1mo'), (90, '3mo'), (180, '6mo'), (365, '1y'), (730, '2y'),
@@ -114,33 +114,12 @@ class MarketDataProvider:
         # Downloads for serve_stale(), one at a time per quote or history
         self._renewing: set[tuple] = set()
         self._renewing_lock = threading.Lock()
+        self._history_lock = threading.Lock()  # for evicting while other threads store
         self._renewals = ThreadPoolExecutor(WARM_UP_WORKERS, "market-data-renewal")
 
         self._earnings_cache: dict[str, tuple[float, pd.DataFrame | None]] = {}
+        self._earnings_missing: set[str] = set()  # never loaded, as the download failed
 
-        # Common stock symbols for quick search
-        self.common_symbols = {
-            # Tech
-            'AAPL': 'Apple Inc.', 'MSFT': 'Microsoft Corporation', 'GOOGL': 'Alphabet Inc.',
-            'AMZN': 'Amazon.com Inc.', 'META': 'Meta Platforms Inc.', 'NVDA': 'NVIDIA Corporation',
-            'TSLA': 'Tesla Inc.', 'NFLX': 'Netflix Inc.', 'AMD': 'Advanced Micro Devices',
-            'INTC': 'Intel Corporation', 'ORCL': 'Oracle Corporation', 'CRM': 'Salesforce Inc.',
-            # Finance
-            'JPM': 'JPMorgan Chase', 'BAC': 'Bank of America', 'WFC': 'Wells Fargo',
-            'GS': 'Goldman Sachs', 'MS': 'Morgan Stanley', 'V': 'Visa Inc.', 'MA': 'Mastercard',
-            # Healthcare
-            'JNJ': 'Johnson & Johnson', 'UNH': 'UnitedHealth Group', 'PFE': 'Pfizer Inc.',
-            'ABBV': 'AbbVie Inc.', 'TMO': 'Thermo Fisher', 'ABT': 'Abbott Laboratories',
-            # Consumer
-            'WMT': 'Walmart Inc.', 'PG': 'Procter & Gamble', 'KO': 'Coca-Cola Company',
-            'PEP': 'PepsiCo Inc.', 'COST': 'Costco Wholesale', 'HD': 'Home Depot',
-            # Energy
-            'XOM': 'Exxon Mobil', 'CVX': 'Chevron Corporation', 'COP': 'ConocoPhillips',
-            # Industrial
-            'BA': 'Boeing Company', 'CAT': 'Caterpillar Inc.', 'GE': 'General Electric',
-            # Indices
-            '^GSPC': 'S&P 500', '^DJI': 'Dow Jones', '^IXIC': 'NASDAQ', '^RUT': 'Russell 2000'
-        }
 
     def _rate_limit(self, symbol: str | None = None):
         """Apply rate limiting to avoid yfinance throttling
@@ -206,7 +185,7 @@ class MarketDataProvider:
         expires, reports = self._earnings_cache.get(symbol, (0.0, None))
         if time.time() >= expires:
             self._renew(("earnings", symbol), self._load_earnings, symbol)
-        return reports, symbol in self._earnings_cache
+        return reports, symbol in self._earnings_cache and symbol not in self._earnings_missing
 
     def _load_earnings(self, symbol: str) -> pd.DataFrame | None:
         """Past and announced reports, from the cache or from Yahoo."""
@@ -218,6 +197,7 @@ class MarketDataProvider:
             ttl = EARNINGS_CACHE_TTL
             try:
                 frame = yf.Ticker(yahoo_symbol(symbol)).get_earnings_dates(limit=EARNINGS_REPORTS)
+                self._earnings_missing.discard(symbol)
                 reports = None
                 if frame is not None and not frame.empty:
                     frame = frame.rename(columns={"EPS Estimate": "estimate", "Reported EPS": "reported"})
@@ -226,6 +206,8 @@ class MarketDataProvider:
             except Exception as exc:
                 logger.warning("Earnings of %s not available (%s)", symbol, type(exc).__name__)
                 ttl = FAILED_FETCH_TTL  # until then the previous reports stay
+                if reports is None:
+                    self._earnings_missing.add(symbol)
             self._earnings_cache[symbol] = (time.time() + ttl, reports)
             return reports
 
@@ -279,7 +261,7 @@ class MarketDataProvider:
 
         # total_seconds(), not .seconds: timedelta.seconds drops whole days,
         # so a 25-hour-old quote would otherwise report an age of 1 hour.
-        age = (datetime.now() - cached_at).total_seconds()
+        age = (datetime.now(UTC) - cached_at).total_seconds()
         limit = self.cache_max_age if max_age is None else max_age
         if age < limit:
             logger.debug(f"Returning cached data for {symbol} (age: {age:.0f}s)")
@@ -377,7 +359,7 @@ class MarketDataProvider:
                 'sector': info.get('sector'),
                 'asset_type': info.get('quoteType'),
                 'market_time': info.get('regularMarketTime'),  # of the last trade, in epoch seconds
-                'timestamp': datetime.now()
+                'timestamp': datetime.now(UTC)  # local time would make it younger when the clocks go back
             }
         except Exception as e:
             # Check for rate limiting error
@@ -422,10 +404,13 @@ class MarketDataProvider:
 
     def _store_history(self, key: tuple[str, str, str], df: pd.DataFrame) -> None:
         """Cache a history frame, evicting the oldest entry when full."""
-        if len(self._historical_cache) >= HISTORICAL_CACHE_MAX_ENTRIES:
-            oldest = min(self._historical_cache, key=lambda k: self._historical_cache[k][0])
-            self._historical_cache.pop(oldest, None)
-        self._historical_cache[key] = (time.time(), df.copy())
+        entry = time.time(), df.copy()
+        with self._history_lock:
+            if len(self._historical_cache) >= HISTORICAL_CACHE_MAX_ENTRIES:
+                # A copy: forget_symbol() removes entries without this lock
+                oldest = min(list(self._historical_cache.items()), key=lambda item: item[1][0])[0]
+                self._historical_cache.pop(oldest, None)
+            self._historical_cache[key] = entry
 
     def get_historical_data(
         self,
@@ -537,52 +522,6 @@ class MarketDataProvider:
         self._search_cache[key] = results
         return results
 
-    def search_symbols(self, query: str, limit: int = 10) -> list[dict]:
-        """
-        Search for stock symbols matching query
-
-        Args:
-            query: Search string (symbol or company name)
-            limit: Maximum number of results
-
-        Returns:
-            List of matching symbols with metadata
-        """
-        if not query or len(query) < 1:
-            return []
-
-        query_upper = query.upper().strip()
-        query_lower = query.lower()
-        results = []
-
-        # Search in common symbols
-        for symbol, name in self.common_symbols.items():
-            if query_upper in symbol or query_lower in name.lower():
-                results.append({
-                    'symbol': symbol,
-                    'name': name,
-                    'type': 'INDEX' if symbol.startswith('^') else 'EQUITY'
-                })
-
-                if len(results) >= limit:
-                    break
-
-        # If no results, try yfinance ticker validation
-        if not results and len(query) >= 1:
-            try:
-                ticker = yf.Ticker(yahoo_symbol(query_upper))
-                info = ticker.info
-                if info and info.get('symbol'):
-                    results.append({
-                        'symbol': info.get('symbol', query_upper),
-                        'name': info.get('longName', 'Unknown'),
-                        'type': info.get('quoteType', 'EQUITY')
-                    })
-            except Exception as e:
-                logger.debug(f"Symbol lookup failed for {query}: {e}")
-
-        return results
-
     def get_multiple_quotes(self, symbols: list[str]) -> dict[str, dict]:
         """
         Get quotes for multiple symbols at once
@@ -623,30 +562,6 @@ class MarketDataProvider:
             if match.get("quoteType") in ("EQUITY", "ETF", "MUTUALFUND", "CRYPTOCURRENCY")
             and len(match.get("symbol") or "") in range(1, MAX_SYMBOL_LENGTH + 1)
         ]
-
-    def get_market_indices(self) -> dict[str, dict]:
-        """
-        Get major market indices
-
-        Returns:
-            Dict with index data
-        """
-        indices = {
-            'S&P 500': '^GSPC',
-            'Dow Jones': '^DJI',
-            'NASDAQ': '^IXIC',
-            'Russell 2000': '^RUT',
-            'VIX': '^VIX'
-        }
-
-        index_data = {}
-        for name, symbol in indices.items():
-            data = self.get_live_price(symbol)
-            if data:
-                index_data[name] = data
-
-        return index_data
-
 
 # Shared instance. Import this rather than constructing MarketDataProvider():
 # separate instances keep separate rate-limit counters and caches, which is

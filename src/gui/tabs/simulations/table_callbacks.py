@@ -8,6 +8,7 @@ from src.gui.utils.date_filter import follow_today, keep_preset
 from src.gui.utils.filter_reset import register_filter_reset
 from src.gui.utils.key_figures import NO_FIGURES, clicked_filter
 from src.gui.utils.price_format import currency_prefix
+from src.gui.utils.tables import page_count, page_outputs, register_pages
 from src.gui.utils.ticks import active_tab_state, live_callback, require_active_tab, tab_tick
 from src.models.database import engine as _engine
 
@@ -21,6 +22,10 @@ def register_table_callbacks(app) -> None:
     keep_preset(app, "sim-date-filter")
     register_filter_reset(app, "sim-reset-filters", "sim-date-filter", 7, {
         "sim-entity-filter": None, "sim-horizon-filter": "all", "sim-decision-filter": "all"})
+    filters = [Input("sim-entity-filter", "value"), Input("sim-date-filter", "start_date"),
+               Input("sim-date-filter", "end_date"), Input("sim-horizon-filter", "value"),
+               Input("sim-decision-filter", "value")]
+    register_pages(app, "simulation-pages", "simulation-table", filters)
 
     @live_callback(
         app,
@@ -36,22 +41,19 @@ def register_table_callbacks(app) -> None:
 
     @live_callback(
         app,
-        Output("simulations-figures", "children"),
-        [Input("sim-entity-filter", "value"),
-         Input("sim-date-filter", "start_date"),
-         Input("sim-date-filter", "end_date"),
-         Input("sim-horizon-filter", "value"),
-         Input("sim-decision-filter", "value"),
+        [Output("simulations-figures", "children"), *page_outputs("simulation-pages")],
+        [*filters,
          Input("create-sim-status", "children"),
          Input("sim-action-result", "data"),
          tab_tick("simulations")],
         prevent_initial_call=True,
     )
-    @safe_callback(default_return=NO_FIGURES)
+    @safe_callback(default_return=(NO_FIGURES, *page_count(0)))
     def update_simulation_figures(entities, start_date, end_date, horizon, decision, _created, _action, _tick):
-        return simulation_figures(load_simulation_figures(
+        data = load_simulation_figures(
             _engine, entity_filter=entities, date_range=(start_date, end_date),
-            decision_filter=decision, horizon_filter=horizon))
+            decision_filter=decision, horizon_filter=horizon)
+        return simulation_figures(data), *page_count(data["total"])
 
     @app.callback(
         Output("sim-decision-filter", "value"),
@@ -66,21 +68,18 @@ def register_table_callbacks(app) -> None:
     @live_callback(
         app,
         Output("simulation-table", "children"),
-        [Input("sim-entity-filter", "value"),
-         Input("sim-date-filter", "start_date"),
-         Input("sim-date-filter", "end_date"),
-         Input("sim-horizon-filter", "value"),
-         Input("sim-decision-filter", "value"),
+        [*filters,
          Input("create-sim-status", "children"),
          Input("sim-action-result", "data"),
          tab_tick("simulations"),
          Input("portfolio-capital-input", "value"),
          Input("portfolio-currency-dropdown", "value"),
-         Input("portfolio-risk-adjustment", "value")],
+         Input("portfolio-risk-adjustment", "value"),
+         Input("simulation-pages", "active_page")],
         [active_tab_state()],
         prevent_initial_call=True,
     )
-    def update_simulation_table(entities, start_date, end_date, horizon, decision, _, __, n_intervals, portfolio_capital, currency, risk_adjustment, active_tab):
+    def update_simulation_table(entities, start_date, end_date, horizon, decision, _, __, n_intervals, portfolio_capital, currency, risk_adjustment, page, active_tab):
         require_active_tab(active_tab, "simulations")
         date_range = (start_date, end_date) if start_date or end_date else None
 
@@ -99,7 +98,8 @@ def register_table_callbacks(app) -> None:
             horizon_filter=horizon or "all",
             portfolio_capital=portfolio_capital,
             risk_adjustment=risk_adjustment,
-            currency=currency
+            currency=currency,
+            page=page,
         )
 
     @app.callback(

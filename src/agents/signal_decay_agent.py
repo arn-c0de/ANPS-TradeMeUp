@@ -1,13 +1,12 @@
 """Agent 5.5: Signal Decay Modeling Agent - Model how news impact decays over time."""
 import logging
 import math
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from src.models.analysis import ImpactScore, SignalDecayModel
-from src.models.raw_news import RawNews
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +42,6 @@ class SignalDecayAgent:
 
         Note: Uses scoped sessions internally for better isolation.
         """
-        pass
 
     def calculate_decay(
         self,
@@ -138,76 +136,6 @@ class SignalDecayAgent:
         )
 
         return decay_model
-
-    def model_decay(self, news_id: str, impact_score: float) -> SignalDecayModel:
-        """
-        Create signal decay model for a news article.
-
-        DEPRECATED: Use process_batch() for better performance.
-
-        Args:
-            news_id: UUID of news article
-            impact_score: Initial impact score
-
-        Returns:
-            SignalDecayModel object
-        """
-        from src.models.database import get_scoped_session
-
-        with get_scoped_session() as db:
-            decay_model = self._model_decay_no_commit(db, news_id, impact_score)
-            db.merge(decay_model)  # Use merge for upsert
-            return decay_model
-
-    def get_current_impact(self, news_id: str) -> float | None:
-        """
-        Get current (time-adjusted) impact of a news article.
-
-        Args:
-            news_id: UUID of news article
-
-        Returns:
-            Current impact score or None
-        """
-        from src.models.database import get_scoped_session
-
-        with get_scoped_session() as db:
-            # Fetch decay model
-            decay_model = db.scalar(select(SignalDecayModel).where(
-                SignalDecayModel.news_id == news_id
-            ).limit(1))
-
-            if not decay_model:
-                logger.warning(f"No decay model found for {news_id}")
-                return None
-
-            # Fetch news to get published time
-            article = db.scalar(select(RawNews).where(
-                RawNews.news_id == news_id
-            ).limit(1))
-
-            if not article:
-                return None
-
-            # Calculate time elapsed
-            now = datetime.now(UTC)
-            time_elapsed = now - article.published_at
-            hours_elapsed = time_elapsed.total_seconds() / 3600
-
-            # Calculate decayed impact
-            from src.models.processed_news import ProcessedNews
-
-            event_type = db.scalar(select(ProcessedNews.event_type).where(
-                ProcessedNews.news_id == news_id
-            ).limit(1))
-            current_impact = self.calculate_decay(
-                initial_impact=decay_model.initial_impact,
-                time_elapsed_hours=hours_elapsed,
-                event_type=event_type or 'default',
-                model_type=decay_model.model_type
-            )
-
-            return current_impact
 
     def process_batch(self, limit: int = 50) -> dict:
         """
@@ -325,26 +253,3 @@ class SignalDecayAgent:
                 'avg_window': float(avg_window),
                 'configured_half_lives': self.EVENT_HALF_LIVES
             }
-
-    def cleanup_stale_signals(self, threshold_days: int = 90) -> int:
-        """
-        Clean up very old signal decay models.
-
-        Args:
-            threshold_days: Remove models older than this
-
-        Returns:
-            Number of records removed
-        """
-        from src.models.database import get_scoped_session
-
-        with get_scoped_session() as db:
-            cutoff = datetime.now(UTC) - timedelta(days=threshold_days)
-
-            deleted = db.execute(delete(SignalDecayModel).where(
-                SignalDecayModel.created_at < cutoff
-            )).rowcount
-
-            logger.info(f"Cleaned up {deleted} stale signal decay models")
-
-            return deleted

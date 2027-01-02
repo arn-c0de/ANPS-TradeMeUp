@@ -73,7 +73,7 @@ def prediction_markers(rows: list[dict], index: pd.DatetimeIndex, inside_bars: b
         return []
     groups: dict[tuple[int, str], list[str]] = {}
     newest: dict[tuple[int, str], str] = {}
-    for row, position in zip(rows, bar_positions([row["time"] for row in rows], index, inside_bars)):
+    for row, position in zip(rows, bar_positions([row["time"] for row in rows], index, inside_bars), strict=True):
         result = {True: "correct", False: "wrong"}.get(row["correct"], "open")
         newest.setdefault((position, row["direction"]), row["id"])
         groups.setdefault((position, row["direction"]), []).append(

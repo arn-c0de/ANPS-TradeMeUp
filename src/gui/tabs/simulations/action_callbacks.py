@@ -24,7 +24,6 @@ from src.services.outcome_queries import still_running
 from src.utils.activity_logger import activity_logger
 
 from .options import get_prediction_entity_options
-from .table import get_simulation_table
 
 logger = logging.getLogger(__name__)
 
@@ -233,7 +232,8 @@ def register_resimulate_callbacks(app) -> None:
 
     @app.callback(
         [Output("resimulate-status", "children"),
-         Output("simulation-table", "children", allow_duplicate=True),
+         # The table loads itself again with the user's filters and amount
+         Output("sim-action-result", "data", allow_duplicate=True),
          Output("simulation-sync-trigger", "data", allow_duplicate=True)],  # Notify predictions tab
         Input("btn-confirm-resimulate-simulations", "n_clicks"),
         prevent_initial_call=True
@@ -299,9 +299,6 @@ def register_resimulate_callbacks(app) -> None:
                     "INFO"
                 )
 
-                # Refresh the table
-                new_table = get_simulation_table(_engine)
-
                 # Create sync trigger to notify predictions tab
                 sync_trigger = {
                     "timestamp": datetime.now(UTC).isoformat(),
@@ -309,12 +306,10 @@ def register_resimulate_callbacks(app) -> None:
                     "total": total
                 }
 
-                return dbc.Alert(
-                    icon_text("circle-check", f"Successfully resimulated {updated_count} of {total} simulations. Errors: {error_count}"),
-                    color="success" if error_count == 0 else "warning",
-                    dismissable=True,
-                    duration=6000
-                ), new_table, sync_trigger
+                return "", _action_result(
+                    f"{updated_count} of {total} simulations were calculated again. Errors: {error_count}",
+                    failed=error_count > 0,
+                ), sync_trigger
 
         except Exception as e:
             logger.error(f"Error resimulating all simulations: {e}", exc_info=True)

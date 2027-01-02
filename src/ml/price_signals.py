@@ -85,16 +85,24 @@ def build_panel(
 ) -> pd.DataFrame:
     """Signals and later returns of all stocks, indexed by (date, symbol).
 
-    Days with fewer than MIN_STOCKS stocks are left out, such as holidays of the
+    Record each return's actual exit session before filtering the panel. Days
+    with fewer than MIN_STOCKS stocks are left out, such as holidays of the
     largest exchange. ``extra`` adds further signals by symbol, with the same dates.
     ``members`` limits every day to some of the stocks, see :func:`most_traded`.
     """
     extra = extra or {}
-    frames = {
-        symbol: pd.concat([compute_signals(closes), forward_returns(closes).add_prefix("return_"),
-                           *([extra[symbol]] if symbol in extra else [])], axis=1)
-        for symbol, closes in closes_by_symbol.items()
-    }
+    frames = {}
+    for symbol, closes in closes_by_symbol.items():
+        dates = closes.index.to_series()
+        trade_dates = pd.DataFrame({
+            f"exit_{horizon}": dates.shift(-1 - sessions)
+            for horizon, sessions in HORIZON_SESSIONS.items()
+        })
+        trade_dates["entry_date"] = dates.shift(-1)
+        frames[symbol] = pd.concat([
+            compute_signals(closes), forward_returns(closes).add_prefix("return_"),
+            trade_dates, extra.get(symbol),
+        ], axis=1)
     if members is not None:
         frames = {symbol: frame[members[symbol].reindex(frame.index, fill_value=False)]
                   for symbol, frame in frames.items()}
@@ -160,27 +168,29 @@ def walk_forward_scores(panel: pd.DataFrame, signals: list[str], horizon: str,
     from xgboost import XGBRegressor
 
     sessions = HORIZON_SESSIONS[horizon]
-    target = daily_ranks(panel[[f"return_{horizon}"]])[f"return_{horizon}"]
+    outcome = f"return_{horizon}"
     features = daily_ranks(panel[signals])
-    usable = target.notna() & features.notna().any(axis=1)
-    features, target = features[usable], target[usable]
+    usable = features.notna().any(axis=1)
+    features = features[usable]
+    outcomes = panel.loc[usable, [outcome, f"exit_{horizon}"]]
     dates = features.index.get_level_values("date")
     days = dates.unique().sort_values()
 
     scores = []
     for year in sorted(set(days.year))[min_train_years:]:
-        first = int(days.searchsorted(pd.Timestamp(year, 1, 1)))
-        # Entry is one session after the signal, the exit `sessions` later
-        last_known = first - sessions - 2
-        if last_known < 0:
+        # A stock with missing bars can exit later than its peers.
+        eligible = outcomes[outcome].notna() & outcomes[f"exit_{horizon}"].lt(pd.Timestamp(year, 1, 1))
+        if not eligible.any():
             continue
         # Neighbouring days share most of their outcome, so a part of them is enough
-        train = dates.isin(days[last_known::-min(sessions, 5)])
+        train_days = dates[eligible.to_numpy()].unique().sort_values()[::-min(sessions, 5)]
+        train = eligible & dates.isin(train_days)
+        target = daily_ranks(outcomes.loc[train, [outcome]])[outcome]
         test = dates.year == year
         model = XGBRegressor(
             n_estimators=200, max_depth=3, learning_rate=0.03, subsample=0.5,
             colsample_bytree=0.7, min_child_weight=500, random_state=42, n_jobs=4,
         )
-        model.fit(features[train], target[train])
+        model.fit(features[train], target)
         scores.append(pd.Series(model.predict(features[test]), index=features.index[test]))
-    return pd.concat(scores) if scores else pd.Series(dtype=float)
+    return pd.concat(scores) if scores else pd.Series(index=features.index[:0], dtype=float)

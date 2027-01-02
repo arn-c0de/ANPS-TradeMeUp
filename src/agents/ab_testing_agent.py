@@ -32,48 +32,6 @@ class ABTestingAgent:
     def __init__(self, db: Session):
         """Initialize A/B testing agent."""
         self.db = db
-        self._active_tests = {}
-
-    def create_ab_test(
-        self,
-        test_name: str,
-        model_a: str,
-        model_b: str,
-        traffic_split: float = 0.5,
-        duration_days: int = 30
-    ) -> dict:
-        """
-        Create a new A/B test.
-
-        Args:
-            test_name: Name of the test
-            model_a: Control model ID
-            model_b: Variant model ID
-            traffic_split: Percentage of traffic to model_b (0-1)
-            duration_days: Test duration in days
-
-        Returns:
-            Test configuration
-        """
-        test_config = {
-            'test_id': f"test_{test_name}_{datetime.now(UTC).timestamp()}",
-            'test_name': test_name,
-            'model_a': model_a,
-            'model_b': model_b,
-            'traffic_split': traffic_split,
-            'start_date': datetime.now(UTC),
-            'end_date': datetime.now(UTC) + timedelta(days=duration_days),
-            'status': 'active'
-        }
-
-        self._active_tests[test_config['test_id']] = test_config
-
-        logger.info(
-            f"Created A/B test: {test_name} - "
-            f"{model_a} vs {model_b} ({traffic_split*100:.0f}% split)"
-        )
-
-        return test_config
 
     def analyze_ab_test(
         self,
@@ -265,55 +223,6 @@ class ABTestingAgent:
                 'error': str(e)
             }
 
-    def recommend_model(
-        self,
-        model_a: str,
-        model_b: str,
-        min_improvement: float = 0.05
-    ) -> dict:
-        """
-        Recommend which model to use based on A/B test.
-
-        Args:
-            model_a: Control model
-            model_b: Variant model
-            min_improvement: Minimum improvement threshold
-
-        Returns:
-            Recommendation
-        """
-        results = self.analyze_ab_test(model_a, model_b, lookback_days=30)
-
-        if 'error' in results:
-            return {
-                'recommendation': 'continue_testing',
-                'reason': results['error']
-            }
-
-        improvement = results['improvement']
-        is_significant = results['statistical_significance'].get('significant', False)
-
-        if is_significant and improvement >= min_improvement:
-            return {
-                'recommendation': 'use_model_b',
-                'model_recommended': model_b,
-                'improvement': improvement,
-                'confidence': results['confidence_level']
-            }
-        elif is_significant and improvement <= -min_improvement:
-            return {
-                'recommendation': 'use_model_a',
-                'model_recommended': model_a,
-                'improvement': improvement,
-                'confidence': results['confidence_level']
-            }
-        else:
-            return {
-                'recommendation': 'continue_testing',
-                'reason': 'no_significant_difference',
-                'improvement': improvement
-            }
-
     def process_batch(self, limit: int = 5) -> dict:
         """
         Analyze active A/B tests.
@@ -355,6 +264,5 @@ class ABTestingAgent:
     def get_statistics(self) -> dict:
         """Get A/B testing statistics."""
         return {
-            'active_tests': len(self._active_tests),
             'available_methods': ['t_test', 'chi_square']
         }

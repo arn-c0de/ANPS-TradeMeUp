@@ -58,13 +58,14 @@ def register_scroll_callbacks(app):
         if bars is None:
             return dash.no_update
         older = manager.load_more_historical(symbol, timeframe, bars.index[0])
-        if older is not None:
-            older = older.dropna(subset=["Open", "High", "Low", "Close"])
+        if older is None:
+            return dash.no_update  # the download failed: the next move tries again
+        older = older.dropna(subset=["Open", "High", "Low", "Close"])
         bars = manager.merge(older, bars)
         too_many = timeframe not in WEEKLY_TIMEFRAMES and len(bars) >= MAX_BARS
         manager.update_cached_data(symbol, timeframe, bars)
         store["tabs"][tab_id] = {
             "symbol": symbol, "timeframe": timeframe, "data_points": len(bars),
-            "complete": older is None or older.empty or too_many,
+            "complete": older.empty or too_many,
         }
         return store

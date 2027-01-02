@@ -51,6 +51,8 @@ silence_third_party_warnings()
 
 logger = logging.getLogger(__name__)
 
+PROBE_SYMBOL = "AAPL"  # tells an unknown symbol from a provider without answers
+
 
 # An article can name nothing tradeable, and then never gets a mapping. Without a
 # record of the attempt it was sent to the LLM again in every iteration, and
@@ -136,7 +138,11 @@ class EntityMappingAgent:
         self._unknown_symbols: set[str] = set()
 
         # Circuit breaker around the market-data provider. Reset per batch.
-        self._transport_failures = 0
+        self._reset_provider_state()
+
+    def _reset_provider_state(self) -> None:
+        self._transport_failures = 0  # in the whole batch
+        self._consecutive_failures = 0
         self._market_data_unreachable = False
 
     def _get_fallback_prompt(self) -> str:
@@ -270,9 +276,18 @@ Respond ONLY with JSON."""
         try:
             market_data.throttle(symbol)
             info = yf.Ticker(symbol).info
+            if not (info and info.get('symbol')):
+                # yfinance hides server errors behind the same empty reply as
+                # an unknown symbol, so ask for one that certainly exists. Every time:
+                # an outage can begin in the middle of a batch
+                market_data.throttle(PROBE_SYMBOL)
+                if not (yf.Ticker(PROBE_SYMBOL).info or {}).get('symbol'):
+                    raise ConnectionError("no data for a known symbol either")
+            self._consecutive_failures = 0
         except Exception as exc:
             self._transport_failures += 1
-            if self._transport_failures >= self.MAX_TRANSPORT_FAILURES:
+            self._consecutive_failures += 1
+            if self._consecutive_failures >= self.MAX_TRANSPORT_FAILURES:
                 # Stop hammering a provider that is plainly not answering.
                 # Without this, every entity paid several multi-second
                 # timeouts before being wrongly rejected.
@@ -438,8 +453,7 @@ Respond ONLY with JSON."""
         """
         # Give the provider a fresh chance each batch: an outage during one
         # batch should not disable verification for the life of the process.
-        self._transport_failures = 0
-        self._market_data_unreachable = False
+        self._reset_provider_state()
 
         stats = {
             'processed': 0,

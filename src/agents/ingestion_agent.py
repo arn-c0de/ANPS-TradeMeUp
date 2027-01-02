@@ -29,7 +29,13 @@ from src.models.raw_news import RawNews
 from src.services.news_records import delete_news_analysis
 from src.utils.activity_logger import activity_logger
 from src.utils.http_json import read_json_object, reject_redirect
-from src.utils.news_identity import StoryText, content_fingerprint, url_fingerprint
+from src.utils.news_identity import (
+    DUPLICATE_WINDOW,
+    StoryText,
+    content_fingerprint,
+    url_fingerprint,
+)
+from src.utils.news_timing import OBSERVED, PUBLICATION_PRECISION, publication_precision
 from src.utils.urls import public_web_link
 
 logger = logging.getLogger(__name__)
@@ -272,8 +278,10 @@ class IngestionAgent:
                     # feedparser sets published_parsed to None for a date it
                     # cannot parse, so the attribute existing is not enough.
                     # Many Atom feeds only state when an entry was updated.
-                    published = entry.get('published_parsed') or entry.get('updated_parsed')
-                    published_at = _publication_time(datetime(*published[:6], tzinfo=UTC) if published else None)
+                    published = entry.get('published_parsed')
+                    reported = published or entry.get('updated_parsed')
+                    stated = datetime(*reported[:6], tzinfo=UTC) if reported else None
+                    published_at = _publication_time(stated)
 
                     # Extract text (summary or description)
                     full_text = entry.get('summary', entry.get('description', ''))
@@ -296,7 +304,10 @@ class IngestionAgent:
                         author=author,
                         metadata={
                             'tags': entry.get('tags', []),
-                            'feed_url': feed_url
+                            'feed_url': feed_url,
+                            PUBLICATION_PRECISION: publication_precision(
+                                source_name, entry.get('published'), stated, published_at, updated_only=not published,
+                            ),
                         }
                     )
 
@@ -359,7 +370,7 @@ class IngestionAgent:
 
         except IntegrityError:
             self.db.rollback()
-            # Duplicate article (URL or content_hash already exists)
+            # Duplicate article (URL already exists)
             logger.info(f"Duplicate article skipped: {article.title[:50]} (already in DB)")
             return None
 
@@ -413,6 +424,18 @@ class IngestionAgent:
             logger.error("Error updating article %s (%s)", news_id, type(exc).__name__)
             return False
 
+    @staticmethod
+    def _repeats(article: NewsArticle, last_seen: datetime | None) -> bool:
+        """Whether an article under a new address is a copy of the one last seen with its text.
+
+        A later release may use the same words. Without a date of its own, an
+        article cannot be told from an old one under a new address.
+        """
+        if last_seen is None:
+            return False
+        dated = (article.metadata or {}).get(PUBLICATION_PRECISION) != OBSERVED
+        return not dated or article.published_at <= last_seen + DUPLICATE_WINDOW
+
     def _save_articles(self, articles: list[NewsArticle], limit: int | None = None) -> int:
         """Skip known articles, update changed ones and count the new ones saved."""
         saved = updated = 0
@@ -426,24 +449,25 @@ class IngestionAgent:
                 for article in batch
             ]
             hashes = {content_hash for _, content_hash, _ in candidates}
-            stored_ids, known_urls, known_hashes = {}, set(), set()
+            stored_ids, known_urls = {}, set()
+            last_seen: dict[str, datetime] = {}  # by content hash
             try:
-                for news_id, url, content_hash in self.db.execute(select(
-                    RawNews.news_id, RawNews.url, RawNews.content_hash
+                for news_id, url, content_hash, published_at in self.db.execute(select(
+                    RawNews.news_id, RawNews.url, RawNews.content_hash, RawNews.published_at
                 ).where(or_(
                     RawNews.url.in_({article.url for article in batch}),
                     RawNews.content_hash.in_(hashes),
                 ))):
                     stored_ids[url] = news_id
-                    known_hashes.add(content_hash)
+                    last_seen[content_hash] = max(published_at, last_seen.get(content_hash, published_at))
                 # Also covers articles that were deleted, and their older versions
-                for content_hash, url_hash in self.db.execute(select(
-                    NewsFingerprint.content_hash, NewsFingerprint.url_hash
+                for content_hash, url_hash, seen_at in self.db.execute(select(
+                    NewsFingerprint.content_hash, NewsFingerprint.url_hash, NewsFingerprint.first_seen_at
                 ).where(or_(
                     NewsFingerprint.url_hash.in_({url_hash for _, _, url_hash in candidates}),
                     NewsFingerprint.content_hash.in_(hashes),
                 ))):
-                    known_hashes.add(content_hash)
+                    last_seen[content_hash] = max(seen_at, last_seen.get(content_hash, seen_at))
                     known_urls.add(url_hash)
             except SQLAlchemyError as exc:
                 self.db.rollback()
@@ -453,10 +477,11 @@ class IngestionAgent:
                 break
 
             for article, content_hash, url_hash in candidates:
-                if content_hash in known_hashes:
+                is_known_url = article.url in stored_ids or url_hash in known_urls
+                if content_hash in last_seen if is_known_url else self._repeats(article, last_seen.get(content_hash)):
                     continue
                 if article.url in stored_ids:
-                    known_hashes.add(content_hash)
+                    last_seen[content_hash] = article.published_at
                     # One version per fetch: a feed can list the same URL twice
                     updated += self._update_article(
                         stored_ids.pop(article.url), article, content_hash
@@ -468,7 +493,7 @@ class IngestionAgent:
                 if self._save_article(article):
                     saved += 1
                     known_urls.add(url_hash)
-                    known_hashes.add(content_hash)
+                    last_seen[content_hash] = article.published_at
                     if limit is not None and saved >= limit:
                         break
         if updated:
@@ -568,26 +593,31 @@ class IngestionAgent:
                 title, article_url = item.get('title'), public_web_link(item.get('url'))
                 if not isinstance(title, str) or not title or not article_url:
                     continue
+                raw_time = item.get('publishedAt')
                 try:
-                    published_at = _publication_time(datetime.fromisoformat(item.get('publishedAt') or ''))
+                    stated = datetime.fromisoformat(raw_time or '')
                 except (TypeError, ValueError):
-                    published_at = _publication_time(None)
+                    stated = None
+                published_at = _publication_time(stated)
 
                 body = "\n\n".join(
                     part for part in (item.get('description'), item.get('content')) if isinstance(part, str) and part
                 )
                 source = item.get('source')
                 source_name = source.get('name') if isinstance(source, dict) else None
+                source_label = f"NewsAPI: {source_name}" if isinstance(source_name, str) and source_name else "NewsAPI: Unknown"
                 author = item.get('author')
                 image = public_web_link(item.get('urlToImage'))
                 articles.append(NewsArticle(
-                    source=f"NewsAPI: {source_name}" if isinstance(source_name, str) and source_name else "NewsAPI: Unknown",
+                    source=source_label,
                     title=title,
                     full_text=body or title,
                     url=article_url,
                     published_at=published_at,
                     author=author if isinstance(author, str) else None,
-                    metadata={'image_url': image},
+                    metadata={'image_url': image, PUBLICATION_PRECISION: publication_precision(
+                        source_label, raw_time, stated, published_at,
+                    )},
                 ))
 
             saved_count = self._save_articles(articles)

@@ -16,7 +16,6 @@ from src.agents.ingestion_agent import IngestionAgent, NewsArticle
 from src.agents.meta_strategy_agent import MetaStrategyAgent
 from src.agents.model_performance_monitor import ModelPerformanceMonitor
 from src.agents.prediction_agent import PredictionAgent
-from src.agents.scenario_generation_agent import ScenarioGenerationAgent
 from src.agents.signal_decay_agent import SignalDecayAgent
 from src.agents.surprise_quantification_agent import SurpriseQuantificationAgent
 from src.services.prediction_performance_service import PredictionPerformanceService
@@ -147,11 +146,6 @@ def test_a_single_prediction_is_not_copied_into_an_ensemble(monkeypatch, inputs,
 def test_ensemble_survives_all_zero_weights():
     result, _, _ = MetaStrategyAgent._aggregate([_call(1.0), _call(3.0)], {'m': 0.0})
     assert result['mean'] == pytest.approx(2.0)
-
-
-def test_market_crash_scenario_lowers_the_prediction():
-    result = ScenarioGenerationAgent(None).stress_test_prediction(0.0, 'market_crash')
-    assert result['impact'] <= -0.20
 
 
 def test_signal_decay_event_types_and_future_timestamps():
@@ -318,7 +312,7 @@ def test_unusable_llm_reply_raises_value_error(reply):
         service.generate_json('p')
 
 
-def test_training_uses_the_newest_labelled_impacts(monkeypatch):
+def test_training_spreads_the_labelled_impacts_over_the_period(monkeypatch):
     from datetime import UTC, datetime, timedelta
 
     from src.ml.feature_engineering import FeatureEngineer
@@ -339,7 +333,7 @@ def test_training_uses_the_newest_labelled_impacts(monkeypatch):
         lambda as_of_date, **_: None if as_of_date > now - timedelta(days=2) else 0.02,
     )
     frame = engineer.create_training_dataset(now - timedelta(days=9), now)
-    assert list(frame['news_id']) == ['2', '3']
+    assert list(frame['news_id']) == ['2', '5']
     assert 'DESC' in str(db.scalars.call_args.args[0])
 
 
@@ -732,20 +726,6 @@ def test_long_foreign_tickers_and_share_classes_are_accepted():
     assert {normalize_ticker_symbol(name) for name in ('BRK', 'BRK-B', 'BRK.B')} == {'BRK.B'}
     for text in ('RELIANCE', 'YES BANK.NS', 'A' * 17 + '.NS', '.NS'):
         assert normalize_ticker_symbol(text) is None
-
-
-def test_short_positions_do_not_form_the_loss_tail():
-    from src.simulations.portfolio_risk import PortfolioRiskCalculator
-
-    def position(decision, expected):
-        return SimpleNamespace(decision=decision, expected_return_pct=expected, risk_score=0.3,
-                               entity_id='X', simulation_metadata={}, position_value_usd=100.0)
-
-    db = MagicMock()
-    db.scalars.return_value.all.return_value = [position('sell', -8.0), position('buy', 2.0)]
-    db.execute.return_value.all.return_value = []
-    metrics = PortfolioRiskCalculator().calculate_portfolio_risk(db)
-    assert metrics.portfolio_cvar_95 == pytest.approx(2.0)
 
 
 def test_flat_band_follows_the_volatility_of_new_predictions():

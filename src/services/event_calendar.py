@@ -4,14 +4,14 @@ Dates of central banks and statistical offices are in ``config/economic_calendar
 They are announced once a year and sometimes moved, so the file names its sources.
 """
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Date, cast, func, select
+from sqlalchemy import Date, case, cast, func, select
 from sqlalchemy.orm import Session
 
 from src.models.database import utc_now
@@ -19,7 +19,7 @@ from src.models.entities import Entity
 from src.models.predictions import Prediction, PredictionOutcome
 from src.services.entity_queries import priced_entity_ids
 from src.services.horizon_outcomes import HORIZON_SESSIONS, SESSION_CLOSE
-from src.services.market_hours import EXCHANGES, phases_of, special_days
+from src.services.market_hours import EXCHANGES, new_york_close, phases_of, special_days
 from src.utils.cache import cached_query
 
 _ECONOMIC_CALENDAR = Path(__file__).resolve().parents[2] / "config" / "economic_calendar.json"
@@ -100,6 +100,24 @@ def economic_events(start: date, end: date) -> list[CalendarEvent]:
     return events
 
 
+def market_event_times(start: datetime, end: datetime) -> dict[str, list[datetime]]:
+    """Times of the events whose past dates are known as well (``past`` in the file), by their title.
+
+    Before ``past_from`` nothing is known, so nothing may be concluded from a missing event there.
+    """
+    found = {}
+    for series in _economic_calendar()["series"]:
+        if "past" in series:
+            clock, zone = time.fromisoformat(series["time"]), ZoneInfo(series["timezone"])
+            times = (datetime.combine(date.fromisoformat(day), clock, zone) for day in (*series["past"], *series["dates"]))
+            found[series["title"]] = sorted(at for at in times if start <= at <= end)
+    return found
+
+
+def past_known_from() -> datetime:
+    return datetime.combine(date.fromisoformat(_economic_calendar()["past_from"]), time(), ZoneInfo(_NEW_YORK.timezone))
+
+
 def exchange_events(start: date, end: date) -> list[CalendarEvent]:
     """Holidays and shortened days; exchanges with the same one share an event."""
     shared: dict[tuple[date, str], list] = {}
@@ -175,7 +193,7 @@ def last_session(entry: date, horizon: str) -> date:
 
 
 def close_of(day: date) -> datetime:
-    return datetime.combine(day, time(), ZoneInfo(_NEW_YORK.timezone)) + SESSION_CLOSE
+    return new_york_close(day)
 
 
 def horizon_end(created_at: datetime, horizon: str) -> datetime:
@@ -193,18 +211,25 @@ def running_since(horizon: str, now: datetime) -> datetime:
     return close_of(entry)
 
 
-def _entry_day():
-    """First day whose close comes after the prediction, in SQL."""
+def _entry_day(first: date, last: date):
+    """First day whose close comes after the prediction, in SQL, for predictions made in the period."""
+    made = func.timezone(_NEW_YORK.timezone, Prediction.created_at)
+    usual = close_of(last).replace(hour=0) + SESSION_CLOSE
+    early = defaultdict(list)
+    for day in (first + timedelta(days=number) for number in range((last - first).days + 1)):
+        if missing := usual.hour - close_of(day).hour:
+            early[timedelta(hours=missing)].append(day)
+    sooner = case(*((cast(made, Date).in_(days), missing) for missing, days in early.items()),
+                  else_=timedelta(0)) if early else timedelta(0)
     # Shifted so that whatever came after the close belongs to the next day
-    return cast(func.timezone(_NEW_YORK.timezone, Prediction.created_at)
-                + (timedelta(days=1) - SESSION_CLOSE), Date).label("entry")
+    return cast(made + (timedelta(days=1) - SESSION_CLOSE) + sooner, Date).label("entry")
 
 
 @cached_query(key_prefix="calendar:ended", ttl=_ENDING_TTL)
 def ended_predictions(db_engine, start: str, end: str) -> list[list]:
     """[ISO day, symbol, name, number, judged, right] of the predictions with a final result that ended in the period."""
     first, last = date.fromisoformat(start), date.fromisoformat(end)
-    entry, correct = _entry_day(), PredictionOutcome.horizon_correct
+    entry, correct = _entry_day(first - _MAX_AGE, last), PredictionOutcome.horizon_correct
     statement = (
         select(entry, Prediction.horizon, Prediction.entity_id, Entity.entity_name, func.count(), func.count(correct),
                func.count().filter(correct.is_(True)))
@@ -227,7 +252,8 @@ def ended_predictions(db_engine, start: str, end: str) -> list[list]:
 @cached_query(key_prefix="calendar:ending", ttl=_ENDING_TTL)
 def ending_predictions(db_engine) -> list[list]:
     """[ISO day, symbol, name, number] of the predictions without a final result, by the day they end."""
-    entry = _entry_day()
+    today = utc_now().date()
+    entry = _entry_day(today - _MAX_AGE, today)
     statement = (
         select(entry, Prediction.horizon, Prediction.entity_id, Entity.entity_name, func.count())
         .join(Entity, Entity.entity_id == Prediction.entity_id)

@@ -11,11 +11,6 @@ CHART_TIMEFRAME_OPTIONS = [
     {"label": "5 Years", "value": "5y"},
 ]
 
-CHART_TYPE_OPTIONS = [
-    {"label": "Candlestick", "value": "candlestick"},
-    {"label": "Line Chart", "value": "line"},
-]
-
 HORIZON_FILTER_OPTIONS = [
     {"label": "All", "value": "all"},
     {"label": "1 Day", "value": "1d"},

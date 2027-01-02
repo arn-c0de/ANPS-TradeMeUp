@@ -227,9 +227,9 @@ def register_charts_core(app):
             return isinstance(lines, dict) and lines.get("chart") == tab.get("symbol")
 
         outdated = [t for t in tabs if t.get("id") and not is_current(t)]
-        saved = load_overlays_from_db()["tabs"] if outdated else {}
-        for tab in outdated:
-            lines = saved.get(tab.get("symbol")) or {"brackets": [], "breaks": []}
+        saved = load_overlays_from_db() if outdated else None
+        for tab in outdated if saved else ():  # not read: stays outdated, so that the next change tries again
+            lines = saved["tabs"].get(tab.get("symbol")) or {"brackets": [], "breaks": []}
             overlays["tabs"][tab["id"]] = {**lines, "chart": tab.get("symbol")}
             changed = True
         for tid in list(overlays["tabs"].keys()):

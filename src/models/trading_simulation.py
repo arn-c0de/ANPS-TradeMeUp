@@ -13,7 +13,6 @@ class TradingSimulation(Base):
     """Model for storing trading simulation outcomes."""
 
     __tablename__ = "trading_simulations"
-    __table_args__ = {'extend_existing': True}
 
     simulation_id = Column(GUID, primary_key=True, default=uuid.uuid4)
     prediction_id = Column(GUID, ForeignKey("predictions.prediction_id"), nullable=False)

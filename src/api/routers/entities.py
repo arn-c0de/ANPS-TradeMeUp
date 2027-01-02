@@ -2,12 +2,11 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, HTTPException, Path, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
 
-from src.api.database import get_api_db
+from src.api.database import ApiSession
 from src.api.parameters import DatabaseText
 from src.models.entities import Entity, NewsEntityMapping
 from src.models.raw_news import RawNews
@@ -29,9 +28,9 @@ class EntityResponse(BaseModel):
 
 @router.get("/", response_model=list[EntityResponse])
 def list_entities(
-    entity_type: DatabaseText | None = Query(None, max_length=20, description="Filter by type (company, sector, etc.)"),
-    limit: int = Query(100, ge=1, le=500, description="Maximum results"),
-    db: Session = Depends(get_api_db)
+    db: ApiSession,
+    entity_type: Annotated[DatabaseText | None, Query(max_length=20, description="Filter by type (company, sector, etc.)")] = None,
+    limit: Annotated[int, Query(ge=1, le=500, description="Maximum results")] = 100,
 ):
     """
     List all entities (companies, sectors, etc.).
@@ -52,7 +51,7 @@ def list_entities(
 @router.get("/{entity_id}")
 def get_entity_detail(
     entity_id: Annotated[DatabaseText, Path(max_length=50)],
-    db: Session = Depends(get_api_db)
+    db: ApiSession
 ):
     """Get detailed information for a specific entity."""
     entity = db.get(Entity, entity_id)
@@ -94,7 +93,7 @@ def get_entity_detail(
 
 
 @router.get("/statistics/summary")
-def get_entity_statistics(db: Session = Depends(get_api_db)):
+def get_entity_statistics(db: ApiSession):
     """Get entity statistics."""
     total = db.scalar(select(func.count()).select_from(Entity))
 

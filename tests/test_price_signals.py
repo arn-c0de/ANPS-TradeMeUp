@@ -4,6 +4,7 @@ import pandas as pd
 import pytest
 
 from src.ml import price_signals as ps
+from src.ml.price_portfolio import net_window_returns, ranked_windows
 
 
 def walk(seed, sessions=1000):
@@ -118,16 +119,141 @@ def test_model_is_scored_only_on_years_it_has_not_seen(monkeypatch):
             return np.zeros(len(X))
 
     monkeypatch.setattr(xgboost, "XGBRegressor", Model)
-    ps.walk_forward_scores(panel, list(ps.SIGNALS), "20d", min_train_years=1)
+    forecast = ps.walk_forward_scores(panel, list(ps.SIGNALS), "20d", min_train_years=1)
     # Entry one session later, exit 20 after that: known only before the test starts
     assert sizes and min(sizes) >= 22
+    assert panel.loc[forecast.index, "return_20d"].isna().any()
+    no_scores = ps.walk_forward_scores(panel, list(ps.SIGNALS), "20d", min_train_years=99)
+    assert no_scores.empty and no_scores.index.names == ["date", "symbol"]
+
+
+def test_walk_forward_excludes_labels_from_stocks_with_missing_bars(monkeypatch):
+    import xgboost
+
+    sparse = walk(1)
+    sparse = sparse[~sparse.index.to_series().between("2020-12-01", "2021-01-08")]
+    panel = ps.build_panel({"SPARSE": sparse, **{f"S{i}": walk(i + 2) for i in range(25)}})
+    start = pd.Timestamp("2021-01-01")
+    delayed = panel.xs("SPARSE", level="symbol").loc[:"2020-11-30", "exit_20d"]
+    assert (delayed >= start).any()
+    checked = []
+
+    class Model:
+        def __init__(self, **_):
+            pass
+
+        def fit(self, X, y):
+            self.exits = panel.loc[X.index, "exit_20d"]
+            expected = ps.daily_ranks(panel.loc[X.index, ["return_20d"]])["return_20d"]
+            pd.testing.assert_series_equal(y, expected)
+
+        def predict(self, X):
+            first_year = X.index.get_level_values("date").min().year
+            assert (self.exits < pd.Timestamp(first_year, 1, 1)).all()
+            checked.append(first_year)
+            return np.zeros(len(X))
+
+    monkeypatch.setattr(xgboost, "XGBRegressor", Model)
+    ps.walk_forward_scores(panel, list(ps.SIGNALS), "20d", min_train_years=1)
+    assert 2021 in checked
+
+
+def test_model_comparison_pairs_observations_and_reports_the_gain_gate(monkeypatch, capsys):
+    from scripts import evaluate_price_signals as evaluation
+
+    index = pd.MultiIndex.from_product(
+        [pd.date_range("2020-01-01", periods=30), ["A", "B"]], names=["date", "symbol"],
+    )
+    panel = pd.DataFrame({"old": 1.0, "new": 2.0, "return_1d": 3.0}, index=index)
+    panel.loc[index[0], "old"] = np.nan
+    expected = panel.index[1:]
+    paired = expected[1:]
+
+    def scores(data, signals, horizon):
+        assert data.index.equals(expected) and horizon == "1d"
+        selected = expected if signals == ["old"] else paired
+        return pd.Series(float(len(signals)), index=selected)
+
+    def score_ic(values, _outcome):
+        assert values.index.equals(paired)
+        date_index = values.index.get_level_values("date").unique()
+        return pd.Series(0.01 * values.iloc[0] + np.linspace(-0.02, 0.02, len(date_index)), index=date_index)
+
+    monkeypatch.setattr(evaluation, "HORIZON_SESSIONS", {"1d": 1})
+    monkeypatch.setattr(evaluation, "walk_forward_scores", scores)
+    monkeypatch.setattr(evaluation, "rank_ic", score_ic)
+    evaluation.show_models(panel, ("old",), ("new",))
+    assert "passes IC checks before costs" in capsys.readouterr().out
+    small_gain = pd.Series(np.linspace(0.001, 0.004, 30))
+    assert "below +0.005 IC gate" in evaluation.describe(small_gain, small_gain, 1, model_gain=True)
+
+
+@pytest.mark.parametrize(("horizon", "hold"), [("1d", 1), ("5d", 5)])
+def test_portfolio_costs_charge_position_changes_and_skip_unpriced_selections(horizon, hold):
+    days = pd.bdate_range("2026-01-05", periods=4 * hold + 2)
+    starts = days[:4 * hold:hold]
+    symbols = [f"S{i:02d}" for i in range(20)]
+    index = pd.MultiIndex.from_product([starts, symbols], names=["date", "symbol"])
+    panel = pd.DataFrame({
+        f"return_{horizon}": 0.1,
+        "entry_date": days[1:4 * hold + 1:hold].repeat(len(symbols)),
+        f"exit_{horizon}": days[hold + 1::hold].repeat(len(symbols)),
+    }, index=index)
+    scores = pd.DataFrame({
+        "before": np.tile(np.arange(20), 4),
+        "with new signals": np.concatenate([np.arange(20), np.arange(20)[::-1], np.arange(20), np.arange(20)]),
+    }, index=index)
+    panel.loc[(starts[0], "S00"), f"return_{horizon}"] = np.nan  # unselected
+    panel.loc[(starts[2], "S19"), f"exit_{horizon}"] = days[-1]  # selected but late
+
+    windows, planned = ranked_windows(scores, panel, days, horizon)
+    assert planned == 4 and windows.index.tolist() == [starts[0], starts[1], starts[3]]
+    np.testing.assert_allclose(windows["gross"], 0.1)
+    np.testing.assert_allclose(windows["turnover"], [[1, 1], [0, 2], [1, 1]], atol=1e-12)
+    assert windows["liquidation"]["close"].tolist() == [False, True, True]
+    net = net_window_returns(windows, 20)
+    assert net.loc[starts[0], "before"] == pytest.approx((1 - 0.001) * 1.1 - 1)
+    assert net.loc[starts[1], "with new signals"] == pytest.approx((1 - 0.002) * 1.1 * (1 - 0.001) - 1)
+    assert net.loc[starts[3], "before"] == pytest.approx((1 - 0.001)**2 * 1.1 - 1)
+
+
+def test_tied_portfolio_scores_share_the_available_slots():
+    days = pd.bdate_range("2026-01-05", periods=3)
+    index = pd.MultiIndex.from_product([days[:1], range(20)], names=["date", "symbol"])
+    panel = pd.DataFrame({"entry_date": days[1], "exit_1d": days[2],
+                          "return_1d": [0.20, *([0.04] * 4), *([0.0] * 15)]}, index=index)
+    scores = pd.DataFrame({"rank": [2, *([1] * 4), *([0] * 15)]}, index=index)
+    windows, _ = ranked_windows(scores, panel, days, "1d")
+    assert windows["gross"]["rank"].iloc[0] == pytest.approx((0.20 + 3 * 0.04) / 4)
+
+
+def test_equal_weight_benchmark_prices_all_candidates_without_changing_model_comparison(capsys):
+    from scripts import evaluate_price_signals as evaluation
+
+    days = pd.bdate_range("2026-01-05", periods=3)
+    index = pd.MultiIndex.from_product([days[:1], range(20)], names=["date", "symbol"])
+    panel = pd.DataFrame({"entry_date": days[1], "exit_1d": days[2],
+                          "return_1d": [0.20] * 4 + [0.0] * 16}, index=index)
+    paired = pd.DataFrame({"before": np.arange(20)[::-1], "with new signals": np.arange(20)}, index=index)
+
+    evaluation.show_portfolio_costs(paired, panel, days, "1d")
+    output = capsys.readouterr().out
+    assert "Equal-weight comparison  ·  1/1" in output
+    assert "equal-weight  +389.6" in output
+    assert "vs equal weight +1598.4" in output
+
+    panel.loc[(days[0], 10), "return_1d"] = np.nan  # held only by the benchmark
+    evaluation.show_portfolio_costs(paired, panel, days, "1d")
+    output = capsys.readouterr().out
+    assert "Portfolio costs  ·  1/1" in output
+    assert "Equal-weight comparison  ·  0/1" in output
 
 
 def test_download_stops_when_yahoo_refuses_and_keeps_what_it_has(monkeypatch, tmp_path):
     from scripts import evaluate_price_signals as script
 
     asked = []
-    bars = pd.DataFrame({name: 1.0 for name in script.COLUMNS},
+    bars = pd.DataFrame(dict.fromkeys(script.COLUMNS, 1.0),
                         index=pd.bdate_range("2024-01-01", periods=300, tz="America/New_York"))
 
     def history(symbol, period):
@@ -151,7 +277,7 @@ def test_young_listings_are_left_out_but_not_requested_again(monkeypatch, tmp_pa
     from scripts import evaluate_price_signals as script
 
     asked = []
-    bars = pd.DataFrame({name: 1.0 for name in script.COLUMNS},
+    bars = pd.DataFrame(dict.fromkeys(script.COLUMNS, 1.0),
                         index=pd.bdate_range("2026-10-01", periods=50, tz="America/New_York"))
     monkeypatch.setattr(script, "PRICE_CACHE", tmp_path)
     monkeypatch.setattr(script.market_data, "warm_up", lambda *_, **__: None)

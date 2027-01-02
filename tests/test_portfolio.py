@@ -664,8 +664,10 @@ ROOT = Path(__file__).resolve().parents[1]
 PORTFOLIO_FILES = {
     "src/models/portfolio.py", "src/models/__init__.py",
     *(f"src/gui/tabs/portfolio/{name}.py" for name in (
-        "__init__", "advice", "common", "crisis", "forms", "layout", "news", "overview_callbacks", "trade_callbacks", "views")),
+        "__init__", "advice", "common", "crisis", "entry", "forms", "layout", "news", "overview_callbacks", "trade_callbacks", "views")),
     "src/gui/tabs/portfolio_simulation.py", "src/gui/tabs/dashboard_portfolio.py",
+    *(f"src/gui/tabs/trade/{name}.py" for name in ("__init__", "callbacks", "data", "layout", "reminder", "views")),
+    "src/services/day_trading.py",
     *(f"src/services/portfolio_{name}.py" for name in (
         "advice", "crisis", "csv", "ledger", "paste", "simulation", "valuation")),
 }
@@ -698,7 +700,9 @@ def test_only_the_portfolio_tab_reads_portfolio_data():
         str(path.relative_to(ROOT)) for folder in ("src", "scripts") for path in (ROOT / folder).rglob("*.py")
         if _references_private_portfolio(path.read_text(encoding="utf-8"))
     }
-    assert users - {"scripts/db/init_database.py"} <= PORTFOLIO_FILES
+    # seed.py only writes made-up trades, and only to the temporary database of the screenshots
+    scripts = {"scripts/db/init_database.py", "scripts/dev/screenshots/seed.py"}
+    assert users - scripts <= PORTFOLIO_FILES
 
 
 def test_portfolio_code_has_no_other_way_out():
@@ -818,7 +822,7 @@ def plan(monkeypatch):
     signals = {s.entity_id: s for s in (signal("UP", 0.3), signal("DOWN", -0.3), signal("NEW", 0.4),
                                         signal("WEAK", 0.01))}
     monkeypatch.setattr(advice, "load_portfolio", lambda base: SimpleNamespace(
-        holdings=held, cash_value=lambda: 1500.0, fx=SimpleNamespace(rate=lambda currency: 0.5)))
+        holdings=held, cash_value=lambda: 1500.0, cash=[], transactions=[], fx=SimpleNamespace(rate=lambda currency: 0.5)))
     monkeypatch.setattr(advice, "get_scoped_session", lambda: nullcontext())
     monkeypatch.setattr(advice, "load_signals", lambda db: signals)
     monkeypatch.setattr(advice, "market_data", SimpleNamespace(get_multiple_quotes=lambda symbols: {
@@ -855,6 +859,9 @@ def test_failing_signals_are_no_reason_to_sell(plan):
     result, item = down((500, 0.45))
     assert (item.action, item.amount) == ("hold", 0.0)
     assert "coin toss" in _advice_reasons(item, result)[0]
+    result, item = down((99, 0.9))
+    assert item.action == "hold" and result.spent == 0 and "too few" in _advice_reasons(item, result)[0]
+    assert down((100, 0.9))[1].action == "reduce"
 
 
 def test_an_idea_without_an_amount_has_a_reason(plan):

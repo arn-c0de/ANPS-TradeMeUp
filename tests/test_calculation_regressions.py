@@ -361,6 +361,7 @@ def test_a_running_trade_keeps_its_entry_when_simulated_again():
         engine._find_simulation = lambda *_: None
         engine._get_latest_regime = lambda *_: None
         engine._resolve_actual_return = lambda *_: (None, None)
+        engine._past_entry = lambda *_: (False, None)  # the horizon is not over
         engine._get_market_snapshot = lambda _: {
             "price": price, "currency": "USD", "volume": 5_000_000, "timestamp": when, "change_percent": 1.0}
         prediction = SimpleNamespace(

@@ -291,10 +291,10 @@ def test_prediction_list_and_summary_handle_existing_data(client):
 
     timestamp = datetime(2026, 3, 1, tzinfo=UTC)
     db.add_all([
-        Prediction(entity_id=tag, timestamp=timestamp, horizon="1d",
+        Prediction(entity_id=tag, timestamp=timestamp, created_at=timestamp, horizon="1d",
                    direction_probabilities={"up": 10**400}, expected_return={"mean": 0.01},
                    confidence=float("nan"), model_version="test"),
-        Prediction(entity_id=tag, timestamp=timestamp + timedelta(hours=1), horizon="1d",
+        Prediction(entity_id=tag, timestamp=timestamp, created_at=timestamp + timedelta(hours=1), horizon="1d",
                    direction_probabilities='{"down": 1.0}', expected_return='{"mean": -0.02}',
                    confidence=0.75, model_version="test"),
     ])

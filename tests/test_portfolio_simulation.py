@@ -21,7 +21,7 @@ def security(symbol, prices=None, **columns):
     """Bars from ten weekdays before the start; ``prices`` are those since the start."""
     days = pd.bdate_range(end=END, periods=20)
     closes = [100.0] * 10 + list(prices or [100.0] * 10)
-    bars = pd.DataFrame({name: closes for name in ("Open", "High", "Low", "Close")}, index=days, dtype=float)
+    bars = pd.DataFrame(dict.fromkeys(("Open", "High", "Low", "Close"), closes), index=days, dtype=float)
     for name, values in columns.items():
         bars.loc[bars.index[10:], name] = values
     return Security(symbol, symbol, "Technology", "EQUITY", 1e10, bars)
@@ -142,7 +142,7 @@ def test_the_capital_is_the_real_value_of_the_portfolio(monkeypatch):
     from src.gui.tabs import portfolio_simulation as tab
 
     held = [replace(holding("ACME"), value=1000.123), holding("GONE")]
-    portfolio = SimpleNamespace(holdings=held, cash_value=lambda: 500.0)
+    portfolio = SimpleNamespace(holdings=held, cash_value=lambda: 500.0, cash=[], transactions=[])
     monkeypatch.setattr(tab, "load_portfolio", lambda currency: portfolio)
     value, note = tab.own_capital("EUR")
     assert value == 1500.12 and "GONE" in note
@@ -241,7 +241,7 @@ def test_signals_use_only_predictions_from_before_the_day():
 def stored(monkeypatch):
     """A portfolio of 10 ACME and 500 in cash, and no predictions."""
     fx = SimpleNamespace(base="EUR")
-    portfolio = SimpleNamespace(holdings=[holding("ACME"), holding("GONE")], cash_value=lambda: 500.0, fx=fx)
+    portfolio = SimpleNamespace(holdings=[holding("ACME"), holding("GONE")], cash_value=lambda: 500.0, cash=[], transactions=[], fx=fx)
     monkeypatch.setattr(simulation, "load_portfolio", lambda base: portfolio)
     monkeypatch.setattr(simulation, "load_past_predictions", lambda since: [])
     monkeypatch.setattr(simulation, "first_prediction_time", lambda: datetime(2026, 3, 1, 12, tzinfo=UTC))

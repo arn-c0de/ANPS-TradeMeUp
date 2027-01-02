@@ -11,7 +11,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.services.market_crisis import (  # noqa: E402
+from src.services.market_crisis import (
     SESSIONS,
     SHOCK_FALL,
     SHOCK_VIX,

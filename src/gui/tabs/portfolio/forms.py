@@ -11,7 +11,7 @@ from src.models.database import get_scoped_session
 from src.models.entities import Entity
 from src.models.portfolio import PortfolioAsset
 from src.services.market_data import market_data
-from src.services.portfolio_csv import trade_numbers
+from src.services.portfolio_csv import form_number, trade_numbers
 from src.services.portfolio_ledger import (
     PortfolioInputError,
     complete_amounts,
@@ -108,8 +108,8 @@ def _paste_preview(positions: list, form: str, currency: str, traded_on: date) -
         rows.append(html.Tr([
             html.Td(position.name), cell("symbol", symbol or "", style={"minWidth": "8rem"}),
             html.Td(quote["name"] if quote else "", className="text-muted"),
-            cell("quantity", None if quantity is None else plain_number(quantity).replace(",", "")),
-            cell("price", None if price is None else plain_number(price).replace(",", "")),
+            cell("quantity", form_number(quantity)),
+            cell("price", form_number(price)),
             html.Td(format_money(now, currency)), html.Td(hint, className="text-warning small"),
         ]))
     return _table(["Your list", "Symbol", "Found", "Quantity", "Purchase price", "Price today", "Please check"], rows)

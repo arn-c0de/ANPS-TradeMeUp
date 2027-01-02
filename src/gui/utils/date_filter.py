@@ -8,7 +8,7 @@ from src.gui.utils.time_format import day_end, day_start
 
 # The day a filter was last known to end on; at first the day the page was loaded
 _FOLLOW_TODAY = """
-function(tick, end, id) {
+function(tick, end, id, named) {
     const day = time => {
         const date = new Date(time);
         return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(n => String(n).padStart(2, '0')).join('-');
@@ -16,7 +16,7 @@ function(tick, end, id) {
     const days = window.tradeMeUpFilterDays || (window.tradeMeUpFilterDays = {});
     const before = days[id] || day(window.performance.timeOrigin);
     const today = days[id] = day(Date.now());
-    return today > before && end && end.slice(0, 10) === before ? today : window.dash_clientside.no_update;
+    return !named && today > before && end && end.slice(0, 10) === before ? today : window.dash_clientside.no_update;
 }
 """
 
@@ -50,11 +50,12 @@ def date_range_picker(picker_id: str, *, days: int | None = None, start: date | 
     return dcc.DatePickerRange(id=picker_id, start_date=start, end_date=end, **options)
 
 
-def follow_today(app, filter_id: str, tab: str) -> None:
+def follow_today(app, filter_id: str, tab: str, *, unless: str | None = None) -> None:
     """Move the end of a date filter along when a page stays open over midnight.
 
     The end is a fixed date, so everything new would be missing from the next day on.
-    An end before today was picked on purpose and stays.
+    An end before today was picked on purpose and stays. While the store ``unless`` holds
+    the name of a range, the tab moves both dates itself.
     """
     app.clientside_callback(
         _FOLLOW_TODAY,
@@ -62,6 +63,7 @@ def follow_today(app, filter_id: str, tab: str) -> None:
         tab_tick(tab),
         State(filter_id, "end_date"),
         State(filter_id, "id"),
+        *([State(unless, "data")] if unless else []),
         prevent_initial_call=True,
     )
 

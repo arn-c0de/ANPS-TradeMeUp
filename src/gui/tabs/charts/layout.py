@@ -9,6 +9,14 @@ from src.gui.tabs.charts.chart_options import CHART_TOGGLES, CHART_TYPES, TIMEFR
 from src.gui.utils.icons import icon, icon_text
 from src.gui.utils.options import CHART_TIMEFRAME_OPTIONS
 
+# Type of the button -> store that receives its clicks
+PANEL_BUTTONS = {
+    "panel-settings-btn": "chart-clicked-settings",
+    "overlay-manage-btn": "chart-clicked-levels",
+    "overlay-list-item": "chart-clicked-chip",
+    "chart-news": "chart-clicked-news",
+}
+
 CHART_TYPE_CHOICES = [{"label": label, "value": kind} for kind, (label, _, _) in CHART_TYPES.items()]
 
 
@@ -136,6 +144,10 @@ def create_layout():
         dcc.Store(id='chart-clicked-prediction', storage_type='memory'),
         dcc.Store(id='chart-clicked-level', storage_type='memory'),
         dcc.Store(id='chart-moved-line', storage_type='memory'),
+
+        # Written by price_charts.js: last clicked button of a chart. The buttons themselves are no inputs of
+        # the server: after a partial redraw, Dash sends the old clicks of the unchanged charts again
+        *(dcc.Store(id=store, storage_type='memory') for store in PANEL_BUTTONS.values()),
 
         # Indicators of a chart that has not chosen any, for price_charts.js
         dcc.Store(id='chart-toggle-defaults', storage_type='memory',

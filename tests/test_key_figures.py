@@ -167,7 +167,7 @@ def test_connections_card(monkeypatch):
 def test_track_record_compares_with_buying_everything(calls):
     data = load_track_record(engine, "5d", [calls])
     assert data["total"] == [3, 2, pytest.approx(3.0), 2, 0.5]  # one of the two followed calls saw a rise
-    assert data["market"] == pytest.approx((2 - 4 + 9) / 3)
+    assert data["market"] == pytest.approx((2 - 4) / 2)  # the same two calls
     assert [band[:3] for band in data["bands"]] == [["70% or more", 3, 2]]
     assert data["best"] == data["worst"] == []  # too few for a company
     assert "Always buying instead" in _text(track_record(data))

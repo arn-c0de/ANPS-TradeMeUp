@@ -13,7 +13,6 @@
      - `get_live_price()` - current price, volume, changes
      - `get_historical_data()` - historical OHLCV data
      - `get_intraday_data()` - 1-minute interval intraday data
-     - `get_market_indices()` - S&P 500, Dow Jones, NASDAQ, VIX
      - `search_symbol()` - symbol search
 
 2. **`src/gui/charts/live_charts.py`**

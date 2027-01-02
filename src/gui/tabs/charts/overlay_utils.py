@@ -114,8 +114,8 @@ def _read_chart(db, chart):
     return lines
 
 
-def load_overlays_from_db():
-    """Load persisted chart overlays per symbol, in creation order."""
+def load_overlays_from_db() -> dict | None:
+    """Load persisted chart overlays per symbol, in creation order; None if they cannot be read."""
     result = {"tabs": {}}
     try:
         with Session(engine) as db:
@@ -124,6 +124,7 @@ def load_overlays_from_db():
                 _add_stored_line(groups, overlay)
     except Exception as exc:
         logger.error("Could not load chart overlays (%s)", type(exc).__name__)
+        return None
     return result
 
 

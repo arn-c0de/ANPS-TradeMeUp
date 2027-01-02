@@ -28,9 +28,14 @@ def normalize_database_url(database_url: str) -> str:
 
 database_url = normalize_database_url(settings.database_url)
 
+# Seconds to wait for a connection. The driver waits 130, and an error that is logged
+# meanwhile blocks its thread for as long, see DBLogHandler.
+CONNECT_TIMEOUT_SECONDS = 10
+
 # Create SQLAlchemy engine with larger pool for concurrent GUI callbacks
 engine = create_engine(
     database_url,
+    connect_args={"connect_timeout": CONNECT_TIMEOUT_SECONDS},
     pool_pre_ping=True,
     pool_size=20,  # Increased from 10 to handle concurrent Dash callbacks
     max_overflow=30,  # Increased from 20

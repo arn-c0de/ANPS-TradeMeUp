@@ -20,6 +20,12 @@ def protect_dashboard(server, *, inline_script_hashes: Sequence[str] = ()):
     if origins and not password:
         raise ValueError("DASH_ALLOWED_ORIGINS requires DASH_PASSWORD")
 
+    # A client in the network can claim the host "localhost", so the host check is no protection there
+    if os.getenv("DASH_PUBLISHED_ON", "127.0.0.1") not in (*LOOPBACK_HOSTS, "::1") and not password:
+        raise ValueError("Publishing the dashboard in the network (HTTPS_BIND) requires DASH_PASSWORD")
+    # Behind the proxy of docker-compose.yml, which accepts only HTTPS
+    https_proxy = os.getenv("DASH_HTTPS_PROXY") == "1"
+
     trusted_hosts = list(LOOPBACK_HOSTS)
     for origin in origins:
         parsed = urlsplit(origin)
@@ -71,7 +77,8 @@ def protect_dashboard(server, *, inline_script_hashes: Sequence[str] = ()):
             origin = request.headers.get("Origin")
             host = urlsplit(request.host_url).hostname
             if host in {"localhost", "127.0.0.1", "::1"}:
-                if origin == request.host_url.rstrip("/"):
+                own = f"https://{request.host}" if https_proxy else request.host_url.rstrip("/")
+                if origin == own:
                     return
             if origin not in origins or urlsplit(origin).netloc != request.host:
                 abort(403)

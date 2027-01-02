@@ -5,6 +5,7 @@ Modular design for easy expansion as new agents are added
 
 import traceback
 from datetime import UTC, datetime
+from time import monotonic
 
 import dash
 import dash_bootstrap_components as dbc
@@ -252,7 +253,7 @@ def test_agent(agent_key):
     if not agent_info:
         return False, "Agent configuration not found", {}
 
-    start_time = datetime.now()
+    started = monotonic()
 
     try:
         # Dynamic import
@@ -282,7 +283,7 @@ def test_agent(agent_key):
             # Agent-specific tests
             test_result = run_agent_specific_test(agent, agent_key)
 
-        duration = (datetime.now() - start_time).total_seconds()
+        duration = monotonic() - started
 
         if test_result["success"]:
             return True, f"Test passed in {duration:.2f}s", test_result
@@ -502,14 +503,14 @@ def register_callbacks(app):
                 Output("store-test-results", "data", allow_duplicate=True),
             ],
             Input(f"btn-test-{agent_key}", "n_clicks"),
-            State("store-test-results", "data"),
             prevent_initial_call=True,
         )
-        def _test_single_agent(n_clicks, test_results, _key=agent_key):
+        def _test_single_agent(n_clicks, _key=agent_key):
             if not n_clicks:
                 return dash.no_update
             success, message, details = test_agent(_key)
-            test_results = test_results or {}
+            # Only its own entry: another test can end meanwhile
+            test_results = dash.Patch()
             test_results[_key] = {
                 "success": success,
                 "message": message,

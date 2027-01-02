@@ -236,7 +236,7 @@ def _news_mood(db_engine) -> dict:
     """Sentiment, most mentioned companies and topics, without reprints."""
     score = sentiment_overall_sql()
     with Session(db_engine) as db:
-        for hours, label in _MOOD_WINDOWS:
+        for hours, label in _MOOD_WINDOWS:  # noqa: B007 (the last one is used below)
             original = (RawNews.fetched_at >= utc_now() - timedelta(hours=hours),
                         DataQualityScore.duplicate_of.is_(None))
             positive, negative, scored, total = db.execute(

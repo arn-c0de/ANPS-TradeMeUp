@@ -10,7 +10,7 @@ from src.gui.utils.article_companies import company_logos
 from src.gui.utils.article_list import article_row, articles_about
 from src.models.database import get_scoped_session
 from src.models.portfolio import PortfolioAsset, PortfolioTransaction
-from src.services.portfolio_advice import link_news, load_signals
+from src.services.portfolio_advice import link_news, load_news_names
 from src.services.portfolio_ledger import replay
 from src.services.portfolio_valuation import Holding
 
@@ -42,7 +42,7 @@ def held_securities() -> list[HeldSecurity]:
         ]
         return [HeldSecurity(h.symbol, h.prediction_ticker, h.name,
                              not h.is_fund and h.asset_type not in _NO_REPORTS)
-                for h in link_news(holdings, load_signals(db))]
+                for h in link_news(holdings, load_news_names(db))]
 
 
 def news_names(holdings: list[Holding]) -> dict[str, str]:
@@ -52,7 +52,7 @@ def news_names(holdings: list[Holding]) -> dict[str, str]:
 
 def holdings_news(holdings: list[Holding], limit: int = 12) -> html.Div:
     with get_scoped_session() as db:
-        names = news_names(link_news(holdings, load_signals(db)))
+        names = news_names(link_news(holdings, load_news_names(db)))
         articles = articles_about(db, names, NEWS_DAYS, limit)
     if not articles:
         return html.Div(f"No news about your holdings in the last {NEWS_DAYS} days.", className="text-muted small")

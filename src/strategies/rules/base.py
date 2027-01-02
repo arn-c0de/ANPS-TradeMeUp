@@ -15,6 +15,10 @@ from dataclasses import dataclass
 
 import pandas as pd
 
+# Sessions a monthly rule holds. February has no more, and a position that still
+# runs at the next change would take the place of the new one.
+SHORTEST_MONTH = 19
+
 PRICE, RANK, OPEN, CALENDAR = "price", "rank", "open", "calendar"
 
 

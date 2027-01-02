@@ -176,8 +176,3 @@ def _format_server_logs(lines: list) -> str:
     if not lines:
         return "No logs yet. Start the pipeline or wait for activity...\n"
     return strip_emoji("\n".join(redact_text(line) for line in lines)) + "\n"
-
-
-def get_server_logs(limit: int):
-    """Get recent server logs as a formatted string."""
-    return _format_server_logs(_get_server_log_lines(limit))

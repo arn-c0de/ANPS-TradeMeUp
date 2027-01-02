@@ -9,6 +9,7 @@ from src.gui.utils.filter_reset import reset_button
 from src.gui.utils.icons import icon_text
 from src.gui.utils.key_figures import key_figure_row
 from src.gui.utils.options import HORIZON_FILTER_OPTIONS
+from src.gui.utils.tables import page_buttons
 
 
 def create_layout():
@@ -271,7 +272,8 @@ def _create_trading_layout():
                                 id="simulation-table",
                                 className="load-area",
                                 style={"maxHeight": "calc(100vh - 280px)", "minHeight": "320px", "overflow": "auto"}
-                            )
+                            ),
+                            page_buttons("simulation-pages"),
                         ], className="py-1")
                     ])
                 ], width=12)

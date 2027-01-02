@@ -14,9 +14,11 @@ from decimal import Decimal, InvalidOperation
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from src.models.database import utc_now
 from src.models.portfolio import PortfolioAsset, PortfolioCash, PortfolioTransaction
 
 KINDS = ("buy", "sell", "dividend", "split")
+DAY_TRADE_NOTE = "Day trade"  # a purchase whose note begins like this is to be sold in the same session
 # A split applies before the market opens; the time of other trades is unknown, so
 # purchases of a day count before its sales
 _DAY_ORDER = {"split": 0, "buy": 1, "sell": 2, "dividend": 3}
@@ -303,6 +305,7 @@ def set_cash(db: Session, *, broker, currency, amount) -> None:
             db.delete(entry)
     elif entry is not None:
         entry.amount = amount
+        entry.updated_at = utc_now()  # also if it is confirmed unchanged: trades since then count against it
     else:
         db.add(PortfolioCash(broker=broker, currency=currency, amount=amount))
     db.flush()

@@ -4,6 +4,8 @@ import logging
 import re
 from pathlib import Path
 
+from src.services.market_data import yahoo_symbol
+
 logger = logging.getLogger(__name__)
 
 # Values the extractor emits when it has no ticker to offer. They arrive as
@@ -18,7 +20,7 @@ _TICKER_PATTERN = re.compile(
 )
 
 # Other spellings of a listed share class; one company must not become two entities
-_SAME_SHARE = {'BRK': 'BRK.B', 'BRK-B': 'BRK.B'}
+_SAME_SHARE = {'BRK': 'BRK.B', 'BRK-B': 'BRK.B', 'BRK.B': 'BRK.B'}
 
 def normalize_ticker_symbol(value: str | None) -> str | None:
     """Return ``value`` as a well-formed ticker, or None if it is not one.
@@ -33,7 +35,8 @@ def normalize_ticker_symbol(value: str | None) -> str | None:
     if symbol in _NULL_TICKER_STRINGS:
         return None
 
-    symbol = _SAME_SHARE.get(symbol, symbol)
+    # Yahoo writes share classes with a dash: BF.B is BF-B there
+    symbol = _SAME_SHARE.get(symbol) or yahoo_symbol(symbol)
     return symbol if _TICKER_PATTERN.match(symbol) else None
 
 def _load_known_tickers() -> frozenset:

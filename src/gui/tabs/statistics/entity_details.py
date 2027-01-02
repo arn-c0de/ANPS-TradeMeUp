@@ -8,6 +8,7 @@ from dash import html
 from sqlalchemy import and_, desc, func, select
 from sqlalchemy.orm import Session
 
+from src.gui.utils.event_names import event_name
 from src.gui.utils.icons import icon_text
 from src.gui.utils.time_format import local_time
 from src.models.analysis import ImpactScore
@@ -130,7 +131,7 @@ def _event_types_column(event_types: dict) -> dbc.Col:
     """Build the event types column with the ten most frequent types."""
     if event_types:
         content = html.Div([
-            dbc.Badge(f"{event_type}: {count}", color="info", className="me-1 mb-1")
+            dbc.Badge(f"{event_name(event_type)}: {count}", color="info", className="me-1 mb-1")
             for event_type, count in sorted(event_types.items(), key=lambda x: x[1], reverse=True)[:10]
         ])
     else:
@@ -200,7 +201,7 @@ def _entity_news_card(mapping) -> dbc.Card:
                 ], className="d-flex justify-content-between align-items-start mb-2"),
                 html.Div([
                     dbc.Badge(mapping.source or "Unknown", color="info", className="me-2"),
-                    dbc.Badge(mapping.event_type or "No type", color="secondary", className="me-2") if mapping.event_type else None,
+                    dbc.Badge(event_name(mapping.event_type), color="secondary", className="me-2") if mapping.event_type else None,
                     _news_sentiment_badge(mapping.sentiment),
                     _news_impact_badge(mapping.impact_score),
                     dbc.Badge(f"{mapping.exposure_type}", color="warning", className="me-2") if mapping.exposure_type else None,
@@ -218,11 +219,11 @@ def _entity_news_card(mapping) -> dbc.Card:
     ], className="mb-2")
 
 
-def get_entity_full_details(engine, entity_name):
+def get_entity_full_details(engine, entity_id):
     """Get comprehensive entity details for modal display"""
     try:
         with Session(engine) as db:
-            entity = db.scalar(select(Entity).where(Entity.entity_name == entity_name).limit(1))
+            entity = db.get(Entity, entity_id)
             if not entity:
                 return "Entity not found", html.P("No data available", className="text-muted")
 
@@ -239,7 +240,7 @@ def get_entity_full_details(engine, entity_name):
         newest = f", newest {len(news_mappings)}" if total_mentions > len(news_mappings) else ""
 
         title = html.Div([
-            html.H4(entity_name, className="mb-0"),
+            html.H4(entity.entity_name, className="mb-0"),
             html.Small(f"{entity.entity_type.upper()} | {entity.entity_id}", className="text-muted")
         ])
 
@@ -269,5 +270,5 @@ def get_entity_full_details(engine, entity_name):
 
         return title, body
     except Exception as e:
-        logger.error(f"Error loading entity details for {entity_name}: {e}", exc_info=True)
+        logger.error(f"Error loading entity details for {entity_id}: {e}", exc_info=True)
         return "Error", html.P(LOAD_FAILED_TEXT, className="text-danger")

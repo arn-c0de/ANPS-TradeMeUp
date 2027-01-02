@@ -136,7 +136,9 @@ def _build_news_section(db: Session, pred: Prediction):
                    className="text-muted d-block", style={"maxHeight": "120px", "overflowY": "auto"}),
             html.Hr(className="my-2") if processed else None,
             html.Small([
-                *_sentiment_scores(_ensure_dict(processed.sentiment, {})),
+                # A failed analysis only holds placeholders
+                *_sentiment_scores({} if _ensure_dict(processed.llm_metadata, {}).get("fallback")
+                                   else _ensure_dict(processed.sentiment, {})),
                 " | ",
                 html.Strong("Event: "),
                 dbc.Badge(processed.event_type, color="primary", className="py-0 px-1") if processed.event_type else ""

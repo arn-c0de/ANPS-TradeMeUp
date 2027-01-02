@@ -1,5 +1,6 @@
 """Runtime entrypoint for the TradeMeUp dashboard."""
 
+import gc
 import sys
 from pathlib import Path
 
@@ -31,6 +32,11 @@ if __name__ == "__main__":
     print(f"[URL] Listening on: {host}:8050")
     print("\n[INFO] Press CTRL+C to stop the server\n")
     print("=" * 80)
+
+    # The modules and callbacks stay until the end. Without them, the garbage collector
+    # has far less to search each time a callback reads thousands of rows
+    gc.collect()
+    gc.freeze()
 
     app.run(
         debug=False,

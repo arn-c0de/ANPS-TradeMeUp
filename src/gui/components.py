@@ -64,8 +64,7 @@ def _market_clock() -> html.Div:
                 html.Div([
                     html.Div("Upcoming holidays and short days", className="market-heading"),
                     html.Ul(id="market-events", className="market-list"),
-                    html.Div("Index levels can be delayed by 15 minutes or more. Lunar holidays in Hong Kong "
-                             "and Shanghai are not listed.", className="market-sub"),
+                    html.Div("Index levels can be delayed by 15 minutes or more.", className="market-sub"),
                 ], className="market-panel-foot"),
             ], className="market-panel"),
         ], id="market-menu", className="market-menu"),

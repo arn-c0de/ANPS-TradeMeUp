@@ -98,12 +98,9 @@ def get_index_trends(engine):
         indices = _load_index_constituents()
 
         with Session(engine) as db:
-            pred_counts = {
-                entity_id: count
-                for entity_id, count in db.execute(select(
+            pred_counts = dict(db.execute(select(
                     Prediction.entity_id, func.count()
-                ).group_by(Prediction.entity_id))
-            }
+                ).group_by(Prediction.entity_id)).tuples().all())
 
         # Only indices that are actually shown cost a price lookup
         shown = [(name, data["index_symbol"], stocks) for name, data in indices.items()
@@ -212,7 +209,7 @@ def _stock_summary_card(total: int, avg_confidence: float, entity: Entity) -> db
                 ], width=4),
                 dbc.Col([
                     html.H4(entity.entity_name, className="mb-0"),
-                    html.Small("Symbol", className="text-muted")
+                    html.Small("Company", className="text-muted")
                 ], width=4)
             ])
         ])
@@ -229,30 +226,24 @@ def get_stock_predictions_detail(engine, stock_symbol):
             if not entity:
                 return f"{stock_symbol} - Not Found", html.P("Stock not found in database", className="text-muted")
 
-            # Limit to the 5 most recent predictions for performance
-            predictions = db.scalars(select(Prediction).where(
-                Prediction.entity_id == entity.entity_id
+            # Limit to the 5 most recent predictions with a return. Same rule as the
+            # prediction modal: performance is only formatted from a saved outcome
+            predictions = db.execute(select(Prediction, PredictionOutcome).join(
+                PredictionOutcome, PredictionOutcome.prediction_id == Prediction.prediction_id
+            ).where(
+                Prediction.entity_id == entity.entity_id, PredictionOutcome.actual_return.is_not(None)
             ).order_by(desc(Prediction.created_at)).limit(5)).all()
-
-            if not predictions:
-                return f"{stock_symbol} - No Predictions", html.P("No predictions found for this stock", className="text-muted")
 
             # Over all predictions, not only the five that are listed
             total, avg_confidence = db.execute(select(
                 func.count(), func.avg(Prediction.confidence)
             ).where(Prediction.entity_id == entity.entity_id)).one()
+            if not total:
+                return f"{stock_symbol} - No Predictions", html.P("No predictions found for this stock", className="text-muted")
 
             pred_cards = []
-            for pred in predictions:
+            for pred, outcome in predictions:
                 try:
-                    outcome = db.scalar(select(PredictionOutcome).where(
-                        PredictionOutcome.prediction_id == pred.prediction_id
-                    ).limit(1))
-                    # Same rule as the prediction modal: performance is only
-                    # formatted from a saved outcome
-                    if outcome is None or outcome.actual_return is None:
-                        continue
-
                     # Always load live prices for this modal (limited to 5 predictions)
                     perf_data = _format_saved_performance(pred, entity, outcome, load_live_prices=True)
                     if not perf_data:
@@ -269,7 +260,7 @@ def get_stock_predictions_detail(engine, stock_symbol):
 
             body = html.Div([
                 _stock_summary_card(total, avg_confidence or 0, entity),
-                html.H5("Latest Predictions", className="mt-3 mb-3"),
+                html.H5("Latest Predictions with a Return", className="mt-3 mb-3"),
                 html.Div(pred_cards, style={"maxHeight": "600px", "overflowY": "auto"})
             ])
 

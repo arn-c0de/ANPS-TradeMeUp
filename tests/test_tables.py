@@ -2,7 +2,7 @@ import dash_bootstrap_components as dbc
 import pytest
 from dash import html
 
-from src.gui.utils.tables import hide_on_phones, stack_on_phones
+from src.gui.utils.tables import PAGE_SIZE, hide_on_phones, page_count, page_offset, stack_on_phones
 
 
 def table():
@@ -69,7 +69,7 @@ def test_an_entity_in_both_lists_has_two_ids():
     """Dash answers only one of two buttons with the same id."""
     from src.gui.tabs.statistics.entities import _rank_entity_row
 
-    stats = {"avg": 0.1, "total": 2, "positive": 1, "neutral": 0, "negative": 1}
+    stats = {"name": "Rail", "avg": 0.1, "total": 2, "positive": 1, "neutral": 0, "negative": 1}
     rows = [str(_rank_entity_row(1, "Rail", stats, direction)) for direction in ("positive", "negative")]
     assert "'list': 'positive'" in rows[0] and "'list': 'negative'" in rows[1]
 
@@ -174,3 +174,50 @@ def test_saved_figures_do_not_pass_as_live_ones():
     waiting = str(_build_performance_section(saved, pred, False, live_pending=True))
     assert "+1.11%" in waiting and "Loading current prices" in waiting and "0.00%" not in waiting
     assert "Loading live performance" in str(_build_performance_section(None, pred, False, live_pending=True))
+
+
+def test_pages_cover_all_rows():
+    assert [page_count(total) for total in (0, 1, PAGE_SIZE, PAGE_SIZE + 1, 10 * PAGE_SIZE)] == [
+        (1, True), (1, True), (1, True), (2, False), (10, False)]
+    assert [page_offset(page) for page in (None, 0, 1, 2)] == [0, 0, 0, PAGE_SIZE]
+
+
+@pytest.mark.requires_database
+def test_each_row_is_on_one_page_even_if_all_have_the_same_time():
+    import re
+    import uuid
+    from datetime import UTC, datetime
+
+    from sqlalchemy import delete
+
+    from src.gui.tabs.predictions.table import get_predictions_table
+    from src.gui.tabs.simulations.table import get_simulation_table
+    from src.models.database import SessionLocal, engine
+    from src.models.entities import Entity
+    from src.models.predictions import Prediction
+    from src.models.trading_simulation import TradingSimulation
+
+    run, now = uuid.uuid4().hex[:12].upper(), datetime.now(UTC)
+    ids = [uuid.uuid4() for _ in range(PAGE_SIZE + 7)]
+    with SessionLocal() as db:
+        try:
+            db.add(Entity(entity_id=run, entity_name=run, entity_type="company"))
+            db.flush()
+            for number in ids:
+                db.add(Prediction(prediction_id=number, entity_id=run, timestamp=now, created_at=now, horizon="5d",
+                                  confidence=0.5, expected_return={"mean": 1}, model_version="test",
+                                  direction_probabilities={"up": 0.6, "flat": 0.2, "down": 0.2}))
+            db.flush()
+            for number in ids:
+                db.add(TradingSimulation(prediction_id=number, entity_id=run, horizon="5d", created_at=now, decision="buy"))
+            db.commit()
+            for load, button in ((get_predictions_table, "pred-detail-btn"), (get_simulation_table, "sim-detail-btn")):
+                pages = [re.findall(rf"'type': '{button}', 'index': '([^']+)'", str(load(engine, entity_filter=[run], page=page)))
+                         for page in (1, 2)]
+                assert [len(page) for page in pages] == [PAGE_SIZE, 7]
+                assert {*pages[0], *pages[1]} == set(map(str, ids))
+        finally:
+            db.rollback()
+            for model in (TradingSimulation, Prediction, Entity):
+                db.execute(delete(model).where(model.entity_id == run))
+            db.commit()

@@ -13,10 +13,12 @@ from src.gui.tabs.dashboard_overview import chart_link, note
 from src.gui.utils.article_companies import company_logos
 from src.gui.utils.article_list import mood_icon
 from src.gui.utils.icons import direction_icon, icon
+from src.gui.utils.key_figures import counted
 from src.gui.utils.price_format import percent_change
 from src.gui.utils.time_format import day_end, day_start, local_time
 from src.services.event_calendar import CalendarEvent, economic_coverage
-from src.services.portfolio_advice import MIN_SCORED
+from src.services.event_hit_rate import CALM, DAYS, Score
+from src.services.portfolio_advice import MIN_SCORED, waiting_time, yardstick
 from src.strategies.catalog import load_strategies
 from src.strategies.schedule import INTRADAY, dated
 from src.utils.company_names import short_name
@@ -156,11 +158,14 @@ def _cell(day: date, events: list[CalendarEvent], month: int, selected: date, to
 def month_grid(events: list[CalendarEvent], selected: date, today: date) -> html.Div:
     start, end = grid_range(selected)
     by_day = _by_day(events)
-    days = [start + timedelta(days=offset) for offset in range((end - start).days + 1)]
-    return html.Div([
-        *(html.Div(name, className="cal-weekday") for name in _WEEKDAYS),
-        *(_cell(day, by_day.get(day, []), selected.month, selected, today) for day in days),
-    ], className="cal-grid")
+    rows = [html.Div(className="cal-weekday"), *(html.Div(name, className="cal-weekday") for name in _WEEKDAYS)]
+    for offset in range(0, (end - start).days + 1, 7):
+        week = [start + timedelta(days=offset + place) for place in range(7)]
+        opened = next((day for day in (selected, today) if day in week), week[0])
+        number = week[0].isocalendar().week
+        rows.append(_open_button(str(number), WEEK, opened, "number", "cal-week-number", f"Show week {number}"))
+        rows.extend(_cell(day, by_day.get(day, []), selected.month, selected, today) for day in week)
+    return html.Div(rows, className="cal-grid")
 
 
 def _expected(verdict: Verdict) -> str:
@@ -175,10 +180,11 @@ def verdict_chips(event: CalendarEvent, outlook: Outlook) -> html.Div | None:
         # Said only for a single company; for many, silence says the same
         return (html.Div("Predictions: no clear direction", className="small text-muted")
                 if event.verdicts and len(event.companies) == 1 else None)
+    named = event.kind != "earnings"  # a report names its only company already
     return html.Div([
         *(html.Span([direction_icon("up" if verdict.action == BUY else "down"),
-                     f" {verdict.name}: {outlook.word(verdict.action)}"],
-                    className=f"cal-verdict {verdict.action}", title=_expected(verdict))
+                     f" {verdict.name if named else 'Predictions'}: {outlook.word(verdict.action)}"],
+                    className=f"cal-verdict {verdict.action}" if outlook.proven else "cal-verdict", title=_expected(verdict))
           for verdict in clear[:_VERDICTS_PER_EVENT]),
         html.Small(f"+{len(clear) - _VERDICTS_PER_EVENT} more", className="text-muted")
         if len(clear) > _VERDICTS_PER_EVENT else None,
@@ -203,8 +209,14 @@ def event_row(event: CalendarEvent, numbers: Iterator[int], outlook: Outlook = O
         html.Div([
             html.Div(title, className="cal-title"),
             html.Div(event.detail, className=f"small {event.tone or 'text-muted'}") if event.detail else None,
+            html.Div([html.Strong("Not a signal: "), "only a date in the plan of this strategy. Nothing to do unless you follow it."],
+                     className="cal-advice") if event.kind == "strategy" else None,
+            html.Div([html.Strong("Check first: "), "the Trade tab shows whether this rule did better than the average in our "
+                      "test. Only then does it name an amount."], className="cal-advice")
+            if event.kind == "signal" and event.strategy_id else None,
             companies,
             chips,
+            score_note(event, outlook),
         ], className="cal-text"),
         _held_icon(event),
         mood_icon(event.sentiment),
@@ -239,9 +251,50 @@ def next_row(events: list[CalendarEvent], today: date) -> html.Div | None:
 def _hit_rate(outlook: Outlook) -> str:
     count, rate, _ = outlook.hits
     if count < MIN_SCORED or rate is None:
-        return f"Too few predictions have ended to judge them ({count})."
+        return f"Too few predictions have ended to judge them ({count} of {MIN_SCORED}). {waiting_time(outlook.judged)}"
     text = f"{rate:.0%} of the last {count:,} predictions of a rise or fall were right"
-    return f"{text}, no better than the yardstick, so this is no advice to buy or sell." if outlook.failing else f"{text}."
+    return f"{text}, no better than the yardstick, so they are no reason to trade." if outlook.failing else f"{text}."
+
+
+def _score_text(score: Score, calm: bool = False) -> tuple[str, str]:
+    """Hit rate and its color; no number while it would be chance."""
+    if not score.judged(calm):
+        return "too few to judge", "text-muted"
+    return f"{score.rate:.0%}", "text-danger" if score.failing else "text-success"
+
+
+def score_note(event: CalendarEvent, outlook: Outlook) -> html.Div | None:
+    """How predictions did around earlier events of this kind."""
+    score = outlook.score_of(event)
+    if score is None or not score.judged():
+        return None
+    text, tone = _score_text(score)
+    return html.Div(["Predictions around such events: ", html.Span(f"{text} right", className=tone),
+                     f", {yardstick(score.always_up)} is the yardstick"], className="small text-muted",
+                    title=f"{score.count:,} predictions around {score.events} events")
+
+
+def scores_part(outlook: Outlook) -> html.Details | None:
+    """Hit rates around every kind of event next to those without any."""
+    if not outlook.around:
+        return None
+    rows = []
+    for kind in sorted(outlook.around, key=lambda kind: (kind == CALM, kind)):
+        score, calm = outlook.around[kind], kind == CALM
+        text, tone = _score_text(score, calm)
+        about = f"{score.count:,} predictions" + ("" if calm else f", {counted(score.events, 'event')}")
+        rows.append(html.Div([
+            html.Span([kind, html.Small(about, className="text-muted d-block")]),
+            html.Span([html.Strong(text, className=tone),
+                       html.Small(f"all rising: {score.always_up:.0%}", className="text-muted d-block")
+                       if score.judged(calm) else None], className="text-end"),
+        ], className="kv-row"))
+    return html.Details([
+        html.Summary("Right around events"), *rows,
+        html.Small(f"1 and 5 day predictions of a rise or fall in the last {DAYS} days, by what happened before they ended. "
+                   "Green beats a coin toss and buying everything. Predictions around one event share its outcome, so "
+                   "a lead can still be luck.", className="text-muted"),
+    ], className="cal-routines")
 
 
 def event_rows(events: list[CalendarEvent], numbers: Iterator[int], outlook: Outlook) -> list:
@@ -253,6 +306,15 @@ def event_rows(events: list[CalendarEvent], numbers: Iterator[int], outlook: Out
     return [*others, html.Details([html.Summary(f"{len(planned)} strategies"),
                                    *(event_row(event, numbers, outlook) for event in planned)],
                                   open=not others, className="cal-routines")]
+
+
+def what_to_do(outlook: Outlook) -> html.Div:
+    """The conclusion from the predictions, above everything else of a day."""
+    if outlook.proven:
+        return html.Div([html.Strong("What to do: "), "see the Trade tab for what fits your money and limits."],
+                        className="cal-advice")
+    return html.Div([html.Strong("What to do: nothing. "), "Do not buy or sell because of these predictions."],
+                    className="cal-advice")
 
 
 def outlook_part(outlook: Outlook, day: date, today: date, symbols=None, regions=()) -> html.Div | None:
@@ -271,7 +333,8 @@ def outlook_part(outlook: Outlook, day: date, today: date, symbols=None, regions
                         html.Strong(percent_change(verdict.expected)[0], className=percent_change(verdict.expected)[1])],
                        className="kv-row", title=_expected(verdict)) for verdict in verdicts[:_STRONGEST]),
         ], className="cal-side") for action, verdicts in sides if verdicts),
-        html.Small(_hit_rate(outlook), className="text-warning" if outlook.failing else "text-muted"),
+        html.Small(_hit_rate(outlook), className="text-muted" if outlook.proven else "text-warning"),
+        scores_part(outlook),
     ], className="cal-outlook")
 
 
@@ -286,6 +349,7 @@ def day_panel(events: list[CalendarEvent], selected: date, today: date, outlook:
         html.Div([html.H6(_day_name(selected, today)),
                   _open_button("Open day", DAY, selected, "panel", "cal-crumb small", "Show this day with its times")],
                  className="cal-panel-head"),
+        what_to_do(outlook) if suggestions else None,
         *(special or ([] if routine else [note("No events on this day with these filters.")])),
         html.Details([html.Summary(f"{len(routine)} daily times"), *routine], open=not special,
                      className="cal-routines") if routine else None,
@@ -360,12 +424,12 @@ def day_view(events: list[CalendarEvent], day: date, today: date, now: datetime,
     ])
     if bars is None and suggestions is None:
         return content
-    return dbc.Row([
+    return html.Div([what_to_do(outlook) if suggestions else None, dbc.Row([
         dbc.Col([html.H6("Times of the day"), bars,
                  note("Trading hours, and for each strategy the time from the first entry to the last exit, by your clock. "
                       "Click a line for details.")] if bars else suggestions, lg=7),
         dbc.Col([suggestions if bars else None, content], lg=5),
-    ], className="row-gap-3")
+    ], className="row-gap-3")])
 
 
 def week_view(events: list[CalendarEvent], selected: date, today: date) -> html.Div:
@@ -373,7 +437,8 @@ def week_view(events: list[CalendarEvent], selected: date, today: date) -> html.
     by_day = _by_day(events)
     columns = []
     for day in (start + timedelta(days=offset) for offset in range(7)):
-        classes = ["cal-column", "weekend" if day.weekday() > 4 else "", "today" if day == today else ""]
+        classes = ["cal-column", "weekend" if day.weekday() > 4 else "", "today" if day == today else "",
+                   "selected" if day == selected else ""]
         lines = [html.Span([html.Small(f"{local_time(event.at):%H:%M}", className="cal-week-time")
                             if event and event.at else None, line],
                            className=f"cal-week-event {'cal-' + event.kind if event else 'cal-summed'}")
@@ -384,14 +449,15 @@ def week_view(events: list[CalendarEvent], selected: date, today: date) -> html.
     return html.Div(columns, className="cal-week")
 
 
-def _year_day(day: date, events: list[CalendarEvent], today: date) -> html.Button:
+def _year_day(day: date, events: list[CalendarEvent], selected: date, today: date) -> html.Button:
     kinds = list(dict.fromkeys(event.kind for event in events))
     title = f"{day:%A, %d %B}" + "".join(f"\n{event.title}" for event in events[:8]) + (
         f"\nand {len(events) - 8} more" if len(events) > 8 else "")
     return _open_button(
         [html.Span(day.day), html.Span([html.Span(className=f"cal-dot cal-{kind}") for kind in kinds[:_DOTS_PER_DAY]],
                                        className="cal-dots")],
-        DAY, day, "year", "cal-year-day" + (" today" if day == today else "") + (" weekend" if day.weekday() > 4 else ""), title)
+        DAY, day, "year", "cal-year-day" + (" today" if day == today else "") + (" weekend" if day.weekday() > 4 else "")
+        + (" selected" if day == selected else ""), title)
 
 
 def year_view(events: list[CalendarEvent], selected: date, today: date) -> html.Div:
@@ -402,14 +468,15 @@ def year_view(events: list[CalendarEvent], selected: date, today: date) -> html.
         first, last = month_range(date(selected.year, month, 1))
         days = [first + timedelta(days=offset) for offset in range(last.day)]
         number = sum(len(by_day.get(day, [])) for day in days)
+        opened = next((day for day in (selected, today) if first <= day <= last), first)
         months.append(html.Section([
-            html.Div([_open_button(f"{first:%B}", MONTH, today if (today.year, today.month) == (first.year, month) else first,
+            html.Div([_open_button(f"{first:%B}", MONTH, opened,
                                    "year", "cal-crumb", "Show this month"),
                       html.Small(f"{number:,}", className="text-muted", title="Events in this month")], className="cal-year-head"),
             html.Div([*(html.Span(name[0], className="cal-year-name") for name in _WEEKDAYS),
                       *(html.Span() for _ in range(first.weekday())),
-                      *(_year_day(day, by_day.get(day, []), today) for day in days)], className="cal-year-grid"),
-        ], className="cal-year-month"))
+                      *(_year_day(day, by_day.get(day, []), selected, today) for day in days)], className="cal-year-grid"),
+        ], id={"type": "calendar-month", "day": opened.isoformat()}, className="cal-year-month"))
     return html.Div([html.Div(months, className="cal-year"),
                      note("Without news, trading hours and what strategies do every day or week.")])
 
@@ -472,4 +539,6 @@ def calendar_view(view: str, events: list[CalendarEvent], selected: date, now: d
             dbc.Col(month_grid(events, selected, today), lg=8, xxl=9),
             dbc.Col(day_panel(events, selected, today, outlook, suggestions), lg=4, xxl=3),
         ], className="row-gap-3")
+    # assets/calendar_zoom.js reads the view and the day from here
+    content = html.Div(content, className="cal-content", **{"data-view": view, "data-day": selected.isoformat()})
     return html.Div([hint, next_row(coming, today), content, coverage_note(selected, kinds, view)])

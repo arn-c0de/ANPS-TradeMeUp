@@ -66,8 +66,8 @@ Test only against your own installation.
 
 | Component | Default exposure | Authentication |
 | --------- | ---------------- | -------------- |
-| Dashboard (8050) | Loopback only | None locally unless `DASH_PASSWORD` is set; required for remote origins |
-| API (8000) | Loopback only | None; the API is read-only and validates hostnames |
+| Dashboard (8050) | Loopback only, HTTPS | None locally unless `DASH_PASSWORD` is set; required for remote origins |
+| API (8000) | Loopback only, HTTPS | None; the API is read-only and validates hostnames |
 | PostgreSQL (5432) | Loopback only | Password from `.env` |
 | Redis (6379) | Loopback only | `REDIS_PASSWORD` on new Compose installations |
 
@@ -98,8 +98,11 @@ Built-in safeguards:
 ### Dashboard
 
 - The dashboard is published on loopback. For remote access, set `DASH_ALLOWED_ORIGINS` to the space-separated HTTPS origins and set a strong `DASH_PASSWORD`. Sign in as `admin`.
+- Compose publishes the dashboard and the API only through an HTTPS proxy, which redirects plain HTTP. Between the containers the traffic is unencrypted and stays on this computer.
+- To open the dashboard to the local network, also set `HTTPS_BIND=0.0.0.0`. It does not start without `DASH_PASSWORD` then. Docker publishes ports past `ufw`, so a `ufw` rule does not limit who can connect. Do not forward the port to the internet.
+- `scripts/docker/make-certificates.sh` creates the certificate authority and the certificate in `certs/`, which Git ignores. Devices that open the dashboard import `certs/ca/ca.crt`. Never pass on `certs/ca/ca.key`; the authority is limited to local names and private addresses. `./run.sh start` renews the certificate when the address of the computer changes or it expires soon.
 - Compose uses separate networks for the dashboard, REST API and pipeline worker. They reach only their required shared services directly.
-- The HTTPS reverse proxy must preserve the public `Host` header and forward authentication to the dashboard.
+- An HTTPS reverse proxy of your own must preserve the public `Host` header and forward authentication to the dashboard.
 - Set the variables in Compose's `.env`, or export them before a local launch.
 - New Compose installations give the dashboard a datasource login that can read and write application rows, including the operator's portfolio, without administering the live database or its schema.
 - Existing installations can enable the login with `DASHBOARD_POSTGRES_USER` and `DASHBOARD_POSTGRES_PASSWORD`. Stop any running backtest before the switch. Initialization prepares the separate backtest database and, for an existing TradeMeUp schema owned by the database initializer, transfers only the backtest database and its application tables to the dashboard role. An unrelated owner or unrecognized set of tables stops the change.
@@ -112,7 +115,7 @@ Built-in safeguards:
 - The Compose API health check uses `/ready` to verify access to the database. `/health` reports that the process is running.
 - New Compose installations use a dedicated login that can read only the tables needed by the REST endpoints. A one-shot database initialization service applies migrations and provisions that login. API logs go to container output in this mode.
 - To enable the dedicated login on an existing installation, set `API_POSTGRES_USER` to an unused role name and set a separate strong `API_POSTGRES_PASSWORD` in `.env`, then recreate the stack. The initializer refuses to take over an unrelated role or enable an API role with extra permissions through `PUBLIC`. Installations without either setting continue to use their existing database login.
-- Compose publishes the API on loopback. Keep that mapping when setting up the proxy.
+- Compose publishes the API on loopback, also with `HTTPS_BIND`. Keep that mapping when setting up a proxy of your own.
 - Compose supplies market data and LLM API keys only to the dashboard and worker.
 
 ### Database and Backups

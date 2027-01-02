@@ -7,10 +7,12 @@ from datetime import datetime
 import dash_bootstrap_components as dbc
 from dash import Output, html
 
+from src.gui.tabs.market_entry import entry_view
 from src.gui.utils.callbacks import safe_callback
 from src.gui.utils.icons import icon_text
 from src.gui.utils.ticks import calm_tick, live_callback
 from src.gui.utils.time_format import local_time
+from src.models.database import utc_now
 from src.services.market_crisis import (
     ALERT,
     BASELINE_DAYS,
@@ -26,6 +28,7 @@ from src.services.market_crisis import (
     load_situation,
 )
 from src.services.market_data import serve_stale
+from src.services.market_entry import Entry, load_entry
 from src.utils.urls import public_web_link
 
 LEVEL_COLORS = ("success", "info", "warning", "danger")
@@ -179,14 +182,34 @@ def situation_view(situation: Situation) -> list:
     ]
 
 
-def banner(situation: Situation) -> dbc.Alert | None:
+def _key_figures(situation: Situation, entry: Entry | None) -> list[str]:
+    """The figures behind the level in a few words each."""
+    news, markets = situation.news, situation.markets
+    usual = "" if news.usual_share is None else f" (usually {news.usual_share:.0%})"
+    figures = ["Too few news to judge" if news.level is None else f"Alarming news {news.share:.0%}{usual}"]
+    figures += [f"S&P 500 {markets.change:+.1f}%", f"VIX {markets.vix:.0f}"] if markets else ["No current prices"]
+    if entry and entry.cheap:
+        reached = sum(step.reached is not None for step in entry.steps)
+        figures.append(f"{reached} of {len(entry.steps)} buying steps reached")
+    return figures
+
+
+def banner(situation: Situation, entry: Entry | None = None) -> dbc.Alert | None:
+    """One line with the level and its figures; a click on it opens the explanation."""
     if situation.level < ALERT:
         return None
-    return dbc.Alert([
-        html.H5(icon_text("triangle-alert", "Crisis warning"), className="mb-2"),
-        *situation_view(situation),
-        html.A("What it means for your portfolio", href="#portfolio", className="alert-link small"),
-    ], color=LEVEL_COLORS[situation.level], className="mb-3")
+    return dbc.Alert(html.Details([
+        html.Summary([
+            html.Strong(icon_text("triangle-alert", f"Crisis warning: {situation.name}")),
+            *[html.Span(text) for text in _key_figures(situation, entry)],
+            html.A("Your portfolio", href="#portfolio", className="alert-link",
+                   title="What it means for your portfolio"),
+        ]),
+        html.Div([
+            *situation_view(situation),
+            *([html.H6("Buying at low prices", className="mt-3 mb-1"), *entry_view(entry)] if entry else []),
+        ], className="mt-2"),
+    ]), color=LEVEL_COLORS[situation.level], className="crisis-banner mb-3")
 
 
 def register_callbacks(app) -> None:
@@ -194,4 +217,5 @@ def register_callbacks(app) -> None:
     @safe_callback(default_return=None)
     @serve_stale()
     def update_crisis_banner(_tick):
-        return banner(load_situation())
+        situation = load_situation()
+        return banner(situation, load_entry(utc_now().date()) if situation.level >= ALERT else None)

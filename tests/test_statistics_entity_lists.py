@@ -8,7 +8,7 @@ def _stats(avg, positive=2, negative=2):
 
 
 def test_each_entity_is_only_in_the_list_of_its_average():
-    stats = {"Good": _stats(0.3), "Bad": _stats(-0.3), "Even": _stats(-0.002), "Better": _stats(0.6)}
+    stats = {name: {**row, "name": name} for name, row in {"Good": _stats(0.3), "Bad": _stats(-0.3), "Even": _stats(-0.002), "Better": _stats(0.6)}.items()}
     assert [name for name, _ in _rank_by_sentiment(stats, "positive")] == ["Better", "Good"]
     assert [name for name, _ in _rank_by_sentiment(stats, "negative")] == ["Bad"]
 

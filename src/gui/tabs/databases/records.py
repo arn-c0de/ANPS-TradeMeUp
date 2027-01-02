@@ -2,7 +2,6 @@
 
 import json
 import logging
-import re
 
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, joinedload
@@ -30,11 +29,6 @@ PAGE_SIZE = 20
 # Table stats are a COUNT(*) per table; cache them briefly so tab switches do
 # not re-run the whole set. The refresh button invalidates the entry.
 DB_STATS_TTL = 10
-
-
-_UUID_RE = re.compile(
-    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I
-)
 
 
 @cached_query(key_prefix="databases:table_stats", ttl=DB_STATS_TTL)

@@ -86,6 +86,57 @@ def test_share_counts_in_thousands_or_millions_are_repaired():
     assert fs._single_shares(pd.Series([700.0, 710.0])).empty
 
 
+def test_future_share_counts_do_not_change_earlier_unit_corrections():
+    counts = pd.Series([4.3e3, 4.3e6, 4.2e3, 4.31e9])
+    prefix = fs._single_shares(counts.iloc[:3])
+    pd.testing.assert_series_equal(prefix, fs._single_shares(counts).iloc[:len(prefix)])
+    assert prefix.tolist() == pytest.approx([4.3e6, 4.2e6])
+
+
+def test_free_cash_flow_yield_uses_a_matched_filing_and_adjusts_for_splits():
+    annual = ("2024-01-01", "2024-12-31")
+    days = pd.bdate_range("2025-02-10", "2025-03-10")
+    bars = pd.DataFrame({"Close": 5.0, "Stock Splits": 0.0}, index=days)
+    bars.loc["2025-03-03", "Stock Splits"] = 2.0
+    reports = facts(
+        NetCashProvidedByUsedInOperatingActivities=[
+            dict(row(*annual, 12e6, "2025-02-10", "10-K"), accn="original"),
+            dict(row(*annual, 10e6, "2025-02-21", "10-K/A"), accn="amended"),
+        ],
+        PaymentsToAcquirePropertyPlantAndEquipment=[
+            dict(row(*annual, 2e6, "2025-02-10", "10-K"), accn="original"),
+            dict(row(*annual, 9e6, "2025-02-21", "10-K/A"), accn="other"),
+            dict(row(*annual, 4e6, "2025-02-21", "10-K/A"), accn="amended"),
+        ],
+        CommonStockSharesOutstanding=[
+            row(None, annual[1], 10e6, "2025-02-10", "10-K"),
+        ],
+    )
+    signal = fs.compute_free_cash_flow_yield(reports, bars)
+    assert pd.isna(signal.loc["2025-02-10"])
+    assert (signal.loc["2025-02-11":"2025-02-21"] == 0.10).all()
+    assert (signal.loc["2025-02-24":] == 0.06).all()
+
+
+def test_free_cash_flow_yield_keeps_missing_inputs_unknown():
+    annual = ("2024-01-01", "2024-12-31")
+    bars = pd.DataFrame({"Close": [5.0]}, index=pd.DatetimeIndex(["2025-02-11"]))
+    reports = facts(
+        NetCashProvidedByUsedInOperatingActivities=[
+            row(*annual, 12e6, "2025-02-10", "10-K"),
+        ],
+        PaymentsToAcquirePropertyPlantAndEquipment=[
+            row(*annual, 2e6, "2025-02-10", "10-K"),
+        ],
+    )
+    assert fs.compute_free_cash_flow_yield(reports, bars).isna().all()
+    reports["us-gaap"].update(facts(CommonStockSharesOutstanding=[
+        row(None, annual[1], 10e6, "2025-02-10", "10-K"),
+    ])["us-gaap"])
+    reports["us-gaap"].pop("PaymentsToAcquirePropertyPlantAndEquipment")
+    assert fs.compute_free_cash_flow_yield(reports, bars).isna().all()
+
+
 class Response:
     def __init__(self, status, content=None):
         self.status_code, self.content = status, json.dumps(content).encode()

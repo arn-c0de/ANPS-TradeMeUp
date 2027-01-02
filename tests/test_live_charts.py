@@ -1,5 +1,5 @@
 """Live charts: figures, saved position, settings and loading of older bars."""
-from datetime import datetime
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import numpy as np
@@ -292,7 +292,7 @@ def test_price_axis_includes_prediction_markers():
 
 def test_forgotten_quote_is_loaded_again_and_stays_as_fallback(monkeypatch):
     provider = MarketDataProvider()
-    answers = [{"price": 1.0, "timestamp": datetime.now()}, None]
+    answers = [{"price": 1.0, "timestamp": datetime.now(UTC)}, None]
     monkeypatch.setattr(provider, "_fetch_live_price", lambda _: answers.pop(0))
     assert provider.get_live_price("X")["price"] == provider.get_live_price("X")["price"] == 1
     provider.forget_quote("X")
@@ -316,11 +316,11 @@ def test_older_bars_arrive_in_portions_across_weekends(monkeypatch):
     monkeypatch.setattr(chart_data_manager.market_data, "get_historical_data", lambda *_, **__: bars)
     manager = chart_data_manager.ChartDataManager()
     monday = bars.index[2000]
-    assert monday.dayofweek == 0
+    assert monday.day_of_week == 0
     older = manager.load_more_historical("X", "1mo", monday)
     assert older.index[-1] == bars.index[1999]
     assert 60 < len(older) < 70  # 90 days
-    assert manager.load_more_historical("X", "1mo", bars.index[0]) is None
+    assert manager.load_more_historical("X", "1mo", bars.index[0]).empty
     merged = manager.merge(older, bars.iloc[1990:2010] + 1)
     assert merged.index.is_unique and merged.index.is_monotonic_increasing
     assert merged["Close"].iloc[-1] == bars["Close"].iloc[2009] + 1

@@ -40,19 +40,23 @@ Kinds: `route`, `table`, `api`, `env`, `def`, `mod`, `id` (Dash component ids), 
 | Databases tab: browse, export, import | `src/gui/tabs/databases/` | File format and import: `transfer.py`; exported tables: `tables.py` |
 | Tickers, sectors, themes and their funds | `src/agents/entity_catalog.py` | Used by `src/agents/entity_mapping_agent.py` |
 | Own portfolio: trades, value, suggestions | `src/services/portfolio_ledger.py` | Holdings follow from the trades and are never stored. Prices and currencies: `src/services/portfolio_valuation.py`; suggestions and order sizes: `make_plan()` in `src/services/portfolio_advice.py`, also shown in the prediction dialog; CSV: `src/services/portfolio_csv.py`; check of the signals: `scripts/evaluate_portfolio_signals.py`; tab: `src/gui/tabs/portfolio/` |
+| Trade tab: all suggestions for the next session | `src/gui/tabs/trade/` | `data.py` collects them and gives out the money once; day trades with stop and size: `src/services/day_trading.py`; reminder on the dashboard: `reminder.py`. Reads the money and limits from the fields of the Portfolio tab |
 | Crisis level, emergency mode | `src/services/market_crisis.py` | News and markets only; the sales are planned in `src/services/portfolio_crisis.py`, shown by `src/gui/tabs/portfolio/crisis.py`; warning on the dashboard: `src/gui/tabs/dashboard_crisis.py`. Check of the shock rule: `scripts/evaluate_crisis_rule.py` |
+| Buying at low prices, steps below the high | `src/services/market_entry.py` | Shown by `src/gui/tabs/market_entry.py` in the crisis warning; amounts for the own cash: `src/gui/tabs/portfolio/entry.py`. Markets and their past results: `MARKETS`, measured by `scripts/evaluate_entry_rule.py --all` |
 | Replay of the past with the own portfolio or an amount | `src/services/portfolio_simulation.py` | Trades what `advise()` in `src/services/portfolio_advice.py` suggests, on real prices; results are never stored. Card of the Simulations tab: `src/gui/tabs/portfolio_simulation.py` |
 | Database schema, migration | `src/models/` | Alembic revisions: `migrations/versions/` |
 | API and worker database permissions | `scripts/db/configure_runtime_roles.py` | Compose runs it after migrations in `db-init`. Keep the table allowlists in sync with the REST routes and pipeline phases. |
 | GUI tab, layout, callbacks | `src/gui/tabs/` | Each tab has `create_layout()` and `register_callbacks(app)`; wired up in `src/gui/app.py` |
 | Dashboard tab, cards that sum up other tabs | `src/gui/tabs/dashboard/` | Cards: `src/gui/tabs/dashboard_overview.py`; portfolio card: `src/gui/tabs/dashboard_portfolio.py`, whose figures must not reach a log or `cached_query` (Redis); coming events: `src/gui/tabs/dashboard_calendar.py` |
-| Calendar tab: events, filters, views | `src/gui/tabs/calendar/` | Events without a database: `src/services/event_calendar.py`; kinds and their icons: `kinds.py`; earnings, news, predictions, filters: `data.py`; file for other calendars: `export.py`; views and their navigation: `views.py`; buy and sell signals of an event: `recommendations.py`; times and days of the strategies: `src/strategies/schedule.py`. Dates of central banks and US data: `config/economic_calendar.json`, to be renewed every year from the sources named there |
+| Calendar tab: events, filters, views | `src/gui/tabs/calendar/` | Events without a database: `src/services/event_calendar.py`; kinds and their icons: `kinds.py`; earnings, news, predictions, filters: `data.py`; file for other calendars: `export.py`; views and their navigation: `views.py`; zoom with wheel, keys and buttons: `src/gui/assets/calendar_zoom.js`; buy and sell signals of an event: `recommendations.py`; times and days of the strategies: `src/strategies/schedule.py`. Reminders in every tab: `reminders.py`, browser part: `src/gui/assets/calendar_reminders.js`. Hit rate around events: `src/services/event_hit_rate.py`, which needs the `past` dates in the file below. Dates of central banks and US data: `config/economic_calendar.json`, to be renewed every year from the sources named there |
 | Live charts, overlays, panels | `src/gui/tabs/charts/` | Figure: `price_figure.py`; panel: `panel.py`; settings: `chart_options.py`; indicators: `indicators.py`; keys: `SHORTCUTS` in `layout.py`; browser part: `src/gui/assets/price_charts.js`; callbacks by topic in `callbacks/` |
 | Relationship graph, influence between companies, topics | `src/services/relationship_graph.py` | Tab: `src/gui/tabs/graph.py`; 3D view: `src/gui/assets/relationship_graph.js`; relation types and topics: `src/utils/news_relations.py`, also named in `config/prompts/content_understanding.txt`; older articles: `scripts/backfill_relations.py`; 3D library: rebuild with `scripts/dev/build_graph_vendor.sh` |
 | REST endpoint | `src/api/routers/` | App setup: `src/api/main.py` |
 | Trading hours and holidays of exchanges, clock in the top bar | `src/services/market_hours.py` | Lunar holidays, once a year: `config/exchange_holidays.json`. Index levels: `src/services/market_indices.py`; browser part: `src/gui/assets/market_clock.js`; markup: `create_navbar()` in `src/gui/components.py` |
 | Settings, environment variables | `src/config/settings.py` | Document new variables in `.env.example` |
 | Docker, start, stop, logs, smoke test | `run.sh` | Compose file: `docker-compose.yml` |
+| Screenshots of the README, demo data | `scripts/dev/render_screenshots.sh` | Renders the last commit with made-up data in a temporary database; data: `seed.py` and `prices.py` in `scripts/dev/screenshots/`. Never take them from the real database |
+| HTTPS, certificates, access from the local network | `scripts/docker/nginx.conf` | Service `proxy` in `docker-compose.yml`; certificates: `scripts/docker/make-certificates.sh`; origins and password: `src/gui/access.py` |
 | Desktop icon, start menu entry | `scripts/desktop/` | `install.sh` creates both, `launcher.sh` calls `run.sh` in a terminal |
 
 ## Reuse before writing
@@ -66,6 +70,7 @@ Kinds: `route`, `table`, `api`, `env`, `def`, `mod`, `id` (Dash component ids), 
 | Numbers and text from an LLM reply | `bounded_number()`, `plain_text()` in `src/utils/json_helpers.py`; `ClippedString` in `src/models/types.py` for the column |
 | Direction and expected return of a prediction | `src/utils/prediction_math.py` |
 | Id of a clicked Dash component | `parse_component_id()` in `src/gui/utils/triggers.py`; never `split(".")`, tickers such as `BRK.B` contain dots |
+| Click on a button inside a chart panel | a store in `PANEL_BUTTONS` of `src/gui/tabs/charts/layout.py`; never the button as an `Input`: after a partial redraw Dash sends old clicks again |
 | Parallel LLM calls in a batch | `map_llm_calls()` in `src/services/llm_service.py`; the call must not use a database session |
 | Figure styling, "no data" and loading figures | `src/gui/utils/plot_theme.py`; give every `dcc.Graph` a `figure`, otherwise it starts white |
 | Placeholder while a container loads | CSS class `load-area` on the empty container |
@@ -94,6 +99,8 @@ Kinds: `route`, `table`, `api`, `env`, `def`, `mod`, `id` (Dash component ids), 
 | Logo or initials of a company | `company_logo()`, `company_label()` in `src/gui/utils/company_logos.py`; icons in `config/company_logos.json`, refreshed by `scripts/dev/update_company_logos.py`; own images in `config/logos/` stay out of Git |
 | Row of key figures above a table, gray for few results | `key_figure_row()`, `share_figure()`, `return_figure()` in `src/gui/utils/key_figures.py`; cards per tab: `figures.py` in its package, `src/gui/tabs/news_figures.py` |
 | Predictions whose horizon still runs, in SQL | `still_running()` in `src/services/outcome_queries.py` |
+| Whether predictions may lead to a suggestion to trade | `signals_unproven()` in `src/services/portfolio_advice.py`, also true while too few have ended; `signals_fail()` only says that they did badly |
+| Entities with recent predictions, to link holdings with their news | `load_news_names()` in `src/services/portfolio_advice.py`; `load_signals()` combines thousands of predictions, only for their direction |
 | Return of following a prediction, in SQL | `followed_position()` in `src/services/outcome_queries.py`; stored returns are moves of the market |
 | Key figure that filters the list below when clicked | `figure_filter()`, `clicked_filter()` in `src/gui/utils/key_figures.py` |
 | List of the latest articles about some companies | `articles_about()`, `article_row()` in `src/gui/utils/article_list.py` |
@@ -101,6 +108,7 @@ Kinds: `route`, `table`, `api`, `env`, `def`, `mod`, `id` (Dash component ids), 
 | Companies of an article as logos | `companies_of()`, `company_logos()` in `src/gui/utils/article_companies.py` |
 | Key figure card, colors, spacing | `metric_card()` in `src/gui/components.py`; tokens in `src/gui/assets/theme_dark.css` |
 | Leave out table columns on phones, or show each row in two lines there | `hide_on_phones()`, `stack_on_phones()` in `src/gui/utils/tables.py` |
+| Pages of a long table | `page_buttons()`, `register_pages()`, `page_count()` in `src/gui/utils/tables.py`; Dash asks every mounted component on every change, so keep tables short |
 | Name of an event type | `event_name()` in `src/gui/utils/event_names.py` |
 | Paginated table with delete dialog | `src/gui/helpers/record_browser.py` |
 

@@ -1,16 +1,18 @@
 """Calendar tab: callbacks."""
 from collections import Counter
+from dataclasses import replace
 from datetime import date, timedelta
 
 import dash_bootstrap_components as dbc
 from dash import ALL, Input, Output, State, ctx, dcc, no_update
 from dash.exceptions import PreventUpdate
 
-from src.gui.tabs.calendar.data import Filters, load_events, next_events, symbols_of
+from src.gui.tabs.calendar.data import Filters, load_events, load_scores, next_events, symbols_of
 from src.gui.tabs.calendar.export import EXPORTED, EXPORTED_DAYS, to_ics
 from src.gui.tabs.calendar.kinds import KINDS, PRESETS
 from src.gui.tabs.calendar.layout import ACTION_OPTIONS, REGION_OPTIONS, kind_options
 from src.gui.tabs.calendar.recommendations import load_outlook
+from src.gui.tabs.calendar.reminders import reminders_json
 from src.gui.tabs.calendar.views import (
     DAY,
     MONTH,
@@ -78,12 +80,18 @@ def register_callbacks(app) -> None:
         Output("calendar-filters", "className"), Input("calendar-more", "n_clicks"), prevent_initial_call=True,
     )
 
+    app.clientside_callback(
+        f"view => [view === '{YEAR}', view === '{DAY}']",
+        Output("calendar-zoom-out", "disabled"), Output("calendar-zoom-in", "disabled"), Input("calendar-view", "value"),
+    )
+
     @app.callback(
         Output("calendar-day", "data"), Output("calendar-view", "value"), Output("calendar-goto", "value"),
         Input("calendar-previous", "n_clicks"),
         Input("calendar-next", "n_clicks"),
         Input("calendar-today", "n_clicks"),
         Input("calendar-goto", "value"),
+        Input("calendar-zoom", "data"),
         Input({"type": "calendar-cell", "day": ALL}, "n_clicks"),
         Input({"type": "calendar-jump", "kind": ALL, "day": ALL}, "n_clicks"),
         Input({"type": "calendar-open", "view": ALL, "day": ALL, "place": ALL}, "n_clicks"),
@@ -91,7 +99,7 @@ def register_callbacks(app) -> None:
         prevent_initial_call=True,
     )
     @safe_callback()
-    def navigate(_previous, _next, _today, goto, _cells, _jumps, _opens, selected, view):
+    def navigate(_previous, _next, _today, goto, zoom, _cells, _jumps, _opens, selected, view):
         # A refresh adds new cells, which also triggers this callback
         source = ctx.triggered_id
         if not source or not ctx.triggered[0]["value"]:
@@ -108,6 +116,10 @@ def register_callbacks(app) -> None:
             other = source["view"] if "view" in source else DAY if view == YEAR else no_update
             return source["day"], other, source["day"]
         today = local_time(utc_now()).date()
+        if source == "calendar-zoom":
+            # Without a day the calendar follows the date, also after midnight
+            day = None if zoom["day"] == today.isoformat() else zoom["day"]
+            return day, zoom["view"], day
         day = date.fromisoformat(selected) if selected else today
         day = step(view or MONTH, day, source == "calendar-next", today).isoformat()
         return day, no_update, day
@@ -134,7 +146,7 @@ def register_callbacks(app) -> None:
         kinds = set(filters.kinds) - (NOT_IN_YEAR if view == YEAR else set())
         holdings = held_securities()
         held = symbols_of(holdings)
-        outlook = load_outlook(held)
+        outlook = replace(load_outlook(held), around=load_scores())
         events, loading = load_events(start, end, now, _filters(kinds, *values[1:]), outlook, holdings)
         numbers = Counter(dict.fromkeys(kinds, 0))
         numbers.update(event.kind for event in events if first <= event.day <= last)
@@ -166,6 +178,11 @@ def register_callbacks(app) -> None:
         if "name" in source:
             return list(PRESETS[source["name"]][1]), *[no_update] * (len(_DEFAULTS) - 1)
         return tuple(value if component == source["filter"] else no_update for component, value in _DEFAULTS.items())
+
+    @app.callback(Output("calendar-reminders", "children"), Input("calendar-reminders-interval", "n_intervals"))
+    @safe_callback(log_traceback=False)
+    def update_reminders(_ticks):
+        return reminders_json(utc_now(), held_securities())
 
     @app.callback(
         Output("calendar-download", "data"), Input("calendar-export", "n_clicks"),

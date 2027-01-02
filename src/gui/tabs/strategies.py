@@ -121,11 +121,11 @@ def latest_results() -> dict[str, dict]:
     """The newest result of every strategy: ``alone`` over years, and ``news`` with its horizon."""
     found: dict[str, dict] = {}
     for job in jobs.finished_tests(kind=jobs.STRATEGIES):
-        result = job["result"]
+        result, outdated = job["result"], jobs.is_outdated(job)
         for name, card in result["alone"]["rows"].items():
-            found.setdefault(name, {}).setdefault("alone", card)
+            found.setdefault(name, {}).setdefault("alone", {**card, "outdated": outdated})
         for name, row in result["news"].get("rows", {}).items():
-            found.setdefault(name, {}).setdefault("news", {**row, "horizon": result["horizon"]})
+            found.setdefault(name, {}).setdefault("news", {**row, "horizon": result["horizon"], "outdated": outdated})
     return found
 
 
@@ -209,6 +209,9 @@ def _test_part(strategy: Strategy, result: dict) -> html.Div:
             html.Span(f" With news ({row['horizon']}): {percent(together.get('net_bps'))} per trade, "
                       f"{counted(together['trades'], 'trade')}"),
         ], className="small mb-1"))
+    if any(part.get("outdated") for part in result.values()):
+        rows.append(html.Div("From an earlier version of the calculation. Compare it again for a current result.",
+                             className="small text-warning mb-1"))
     return _part(
         "Our test", html.P(strategy.test_note, className="small text-muted mb-1"), *rows,
         dbc.Button(icon_text("flask-conical", "Compare with news"), id={"type": "strategy-test", "index": strategy.id},
@@ -230,7 +233,7 @@ def strategy_card(strategy: Strategy, result: dict, now: html.Div | None = None,
                 dbc.Badge("Running", color="primary") if running else None,
                 dbc.Badge(strategy.category, color="secondary"),
                 dbc.Badge(f"Evidence: {EVIDENCE[strategy.evidence].lower()}", color=EVIDENCE_COLORS[strategy.evidence]),
-                verdict_badge(result["alone"]["verdict"]) if "alone" in result else None,
+                verdict_badge(result["alone"]["verdict"]) if "alone" in result and not result["alone"].get("outdated") else None,
             ], className="strategy-badges"),
         ]),
         html.Div([

@@ -90,7 +90,7 @@ def scorecard(trades: pd.DataFrame, days: pd.Index, sessions: int, tests: int = 
     halves = [trades.loc[part, "net"].mean() for part in (trades["day"] < middle, trades["day"] >= middle)]
     if not enough(trades, sessions, min_trades):
         verdict = "too little data"
-    elif low > 0 and min(halves) > 0:
+    elif low > 0 and all(half > 0 for half in halves):  # a half without trades is NaN
         verdict = "better than the market"
     elif high < 0:
         verdict = "worse than the market"

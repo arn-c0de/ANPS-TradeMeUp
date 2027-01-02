@@ -73,3 +73,95 @@ surprises and more labelled news.
 Same stocks and days with and without it, trained on earlier years only. It goes into the
 predictions when the gain in IC is at least 0.005, clear in both t-values, present in both
 halves, and still there after 10 to 25 basis points per trade.
+
+## What held up across calendar years?
+
+On 2027-01-02, the ETF comparison used Yahoo Finance dividend-adjusted US dollar closes.
+All four pairs have two full calendar years in common. Drawdowns use daily closing values.
+
+| Pair | Annualized return, 2025–2026 | Years ahead | Maximum drawdown, fund / benchmark |
+|---|---:|---:|---:|
+| RSP / SPY | 12.16% / 12.37% | 1 of 2 | −15.96% / −18.76% |
+| VFLO / VONV | 21.67% / 18.80% | 2 of 2 | −17.22% / −14.64% |
+| NIXT / DFAT | 17.31% / 8.65% | 1 of 2 | −25.26% / −22.66% |
+| AVUV / IWN | 8.48% / 10.69% | 1 of 2 | −25.08% / −21.92% |
+
+Over 2020–2026, AVUV led IWN in six of seven years and returned 12.45% annualized versus 8.09%,
+with a deeper maximum drawdown of −49.37% versus −44.56%. RSP led SPY in three of seven years
+and returned 11.02% annualized versus 13.85%. VFLO had three full years of data, 2024–2026,
+and led in each year. NIXT's cumulative advantage was concentrated in 2026.
+
+Fund-level comparisons measure the combined effect of index membership, selection, weighting and fund
+implementation. Applying the feature gate still requires point-in-time stock-level inputs and a test
+of the predictions with and without each candidate. Run the same periods with
+`venv/bin/python scripts/backtest.py portfolios --start-year 2020 --year 2026` or change the first
+year to 2025 for the common window. [Backtest guide](../technical/BACKTESTING.md)
+
+## Does trailing free cash flow yield improve stock predictions?
+
+The January 2, 2027 run covered 129 US stocks from February 2017 through December 2026.
+The signal was available on 98,177 of 290,600 stock-days, across 58 stocks. It divides trailing
+operating cash flow less reported property, plant and equipment purchases by equity market
+capitalization. Both cash-flow inputs must match the same filing and fiscal period. Figures
+are available from the next day. This test uses trailing cash flow and equity market value.
+The VFLO screen also uses forecasts, enterprise value and a growth filter.
+
+| Holding period | Standalone rank IC | Change in walk-forward model rank IC |
+|---|---:|---:|
+| 1 session | +0.002 | −0.002 |
+| 5 sessions | −0.006 | −0.002 |
+| 20 sessions | −0.009 | +0.002 |
+
+The model comparison uses the same covered stock-days for both models, with price signals
+and the existing fundamental signals as the baseline. At each year boundary, training
+uses only returns whose actual exit session has passed, including for stocks with gaps in
+their prices. Share-count unit corrections use the history available on each filing day.
+The model difference stays below the +0.005 minimum at all three horizons. At 20 sessions,
+the difference was −0.001 in the first half and +0.004
+in the second half.
+The historical universe is drawn from today's listed companies.
+
+The cost test compares long-only portfolios using the top fifth of stocks from the same
+daily universe. It uses non-overlapping holding windows and charges for turnover.
+Differences are changes in mean net return per holding window, in basis points.
+
+| Holding period | Priced windows | Difference at 10 bp round trip | Difference at 25 bp round trip | Adjusted 95% interval at 25 bp |
+|---|---:|---:|---:|---:|
+| 1 session | 1,756 of 1,756 | −0.5 | −0.1 | [−4.0, +3.8] |
+| 5 sessions | 351 of 351 | +2.5 | +2.5 | [−16.7, +21.7] |
+| 20 sessions | 87 of 87 | −52.4 | −52.3 | [−128.2, +23.7] |
+
+Every interval includes zero. The 20-session portfolio earned less with the signal despite
+a small increase in rank IC. [Cost test methodology](../technical/BACKTESTING.md#cost-sensitivity-of-model-scores)
+
+```bash
+venv/bin/python scripts/evaluate_price_signals.py --cash-flow --model --costs
+```
+
+## Does 12–1 momentum improve the ranked portfolio?
+
+The January 2, 2027 comparison adds just `momentum_12_1` to the baseline of volatility
+and 5- and 20-session momentum. The candidate had values for 260,024 stock-days across
+129 stocks. The walk-forward gain in rank IC was +0.011, +0.010 and +0.010 over the
+1-, 5- and 20-session horizons. The t-values after the hindsight correction were
++0.8, +0.4 and −0.2, below the required +2.0 at each horizon.
+
+All scheduled portfolio windows and their equal-weight references could be priced.
+The table gives mean net basis points per window at 25 basis points round-trip cost.
+The reference rebalances across every eligible stock at the same frequency.
+
+| Holding period | Windows | Baseline | With momentum | Equal weight | With momentum vs equal weight, adjusted 95% interval |
+|---|---:|---:|---:|---:|---:|
+| 1 session | 1,503 | −9.2 | −3.0 | +5.6 | −8.6 [−14.4, −2.8] |
+| 5 sessions | 300 | +8.9 | +14.0 | +28.6 | −14.7 [−45.7, +16.3] |
+| 20 sessions | 75 | +2.8 | +69.4 | +110.8 | −41.4 [−156.8, +74.0] |
+
+The one-session improvement over the baseline was +6.1 bp with a paired interval of
+[+0.2, +12.1] at 25 bp cost. At 10 bp cost it was +3.5 bp with an interval of
+[−2.5, +9.4]. The augmented model trailed equal weighting on average at both cost
+levels and all three horizons. The candidate was selected from a previous screen of
+this history, so this is a historical follow-up on the same universe.
+
+```bash
+venv/bin/python scripts/evaluate_price_signals.py --candidate momentum_12_1 --model --costs
+```

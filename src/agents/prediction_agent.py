@@ -19,7 +19,7 @@ from sqlalchemy import any_, cast, select
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Session
 
-from src.agents.confidence_calibration_agent import ConfidenceCalibrationAgent
+from src.agents.confidence_calibration_agent import confidence_calibrator
 from src.config.settings import settings
 from src.ml.feature_engineering import FeatureEngineer
 from src.models.analysis import ImpactScore
@@ -444,64 +444,6 @@ class PredictionAgent:
             'source': 'heuristic',
         }
 
-    def generate_prediction(
-        self,
-        entity_id: str,
-        news_id: str,
-        horizon: str = '5d'
-    ) -> Prediction | None:
-        """
-        Generate a single prediction for an entity based on a news article.
-
-        PUBLIC API: Use this for single predictions with auto-commit.
-        For batch processing, use process_batch() instead.
-
-        Args:
-            entity_id: Entity ticker/identifier
-            news_id: UUID of news article
-            horizon: Prediction horizon ('1d', '5d', '20d')
-
-        Returns:
-            Prediction object or None if failed
-        """
-        with get_scoped_session() as db:
-            try:
-                # Get impact score for this news
-                impact = db.scalar(select(ImpactScore).where(
-                    ImpactScore.news_id == news_id,
-                    ImpactScore.entity_id == entity_id
-                ).limit(1))
-
-                if not impact:
-                    logger.warning(f"No impact score found for {entity_id}/{news_id}")
-                    return None
-
-                # Create feature engineer
-                feature_engineer = FeatureEngineer(db)
-
-                # Generate prediction
-                prediction = self._generate_prediction_no_commit(
-                    db=db,
-                    feature_engineer=feature_engineer,
-                    entity_id=entity_id,
-                    news_id=news_id,
-                    horizon=horizon,
-                    impact=impact
-                )
-
-                if prediction:
-                    db.add(prediction)
-                    db.commit()
-                    logger.info(f"✓ Created prediction for {entity_id} ({horizon})")
-                    return prediction
-                else:
-                    return None
-
-            except Exception as e:
-                logger.error(f"Error generating prediction: {e}")
-                db.rollback()
-                return None
-
     def process_batch(self, limit: int = 20) -> dict:
         """
         Generate predictions for high-impact news.
@@ -520,7 +462,7 @@ class PredictionAgent:
         with get_scoped_session() as db:
             tickers = {i.entity_id for i in self._find_impact_without_predictions(db, limit)}
         market_data.warm_up(tickers, period=FeatureEngineer.PRICE_HISTORY_PERIOD)
-        calibrate = self._confidence_calibrator() if tickers else None
+        calibrate = confidence_calibrator() if tickers else None
 
         # Use scoped session for isolation
         with get_scoped_session() as db:
@@ -616,21 +558,6 @@ class PredictionAgent:
             logger.info(f"Prediction generation complete. Stats: {stats}")
             return stats
 
-    @staticmethod
-    def _confidence_calibrator():
-        """Function that calibrates a confidence, or None if that is switched off.
-
-        Simulations are made right after the predictions, long before the
-        calibration phase, which also covers only the newest few.
-        """
-        if not settings.enable_calibration:
-            return None
-        agent = ConfidenceCalibrationAgent()
-        calibration = agent.calculate_calibration_error(lookback_days=90)
-        if 'error' in calibration:
-            return None
-        return lambda confidence: agent.calibrate_confidence(confidence, calibration=calibration)
-
     def _find_impact_without_predictions(
         self,
         db: Session,
@@ -653,37 +580,40 @@ class PredictionAgent:
         # Use configurable threshold (default 0.4, can be lowered to 0.3 for more predictions)
         min_impact_threshold = settings.min_prediction_impact_threshold
 
-        impact_scores = db.scalars(select(ImpactScore).where(
+        candidates = select(ImpactScore).where(
             *awaits_prediction(cutoff_date)
-        ).order_by(
-            ImpactScore.created_at.desc()  # Newest first
-        ).limit(limit * 5)).all()  # Get more candidates for filtering
+        ).order_by(ImpactScore.created_at.desc(), ImpactScore.score_id)  # Newest first
 
-        if not impact_scores:
+        to_predict = []
+        all_horizons = set(self.horizons)
+        page = max(limit, 1) * 5
+        checked = 0
+        seen = set()  # a score added meanwhile moves the others to the next page
+
+        # Page by page: the newest scores can all have their predictions already,
+        # and a fixed number of candidates hid every older one behind them.
+        while len(to_predict) < limit:
+            impact_scores = db.scalars(candidates.offset(checked).limit(page)).all()
+            checked += len(impact_scores)
+
+            # One query for the whole page, not one per candidate and horizon
+            covered = self._existing_horizons_by_news(db, impact_scores)
+            for impact in impact_scores:
+                missing_horizons = all_horizons - covered.get((impact.entity_id, str(impact.news_id)), set())
+                if missing_horizons and impact.score_id not in seen:
+                    seen.add(impact.score_id)
+                    logger.debug(f"Entity {impact.entity_id} missing predictions for {missing_horizons}")
+                    to_predict.append(impact)
+                    if len(to_predict) >= limit:
+                        break
+            if len(impact_scores) < page:
+                break
+
+        if not checked:
             logger.info(f"No high-impact scores found (impact >= {min_impact_threshold})")
             return []
 
-        logger.info(f"Found {len(impact_scores)} high-impact scores to check")
-
-        # Build the coverage map once for every candidate entity. This used to
-        # be a query per candidate per horizon - roughly 300 round trips, each
-        # loading every prediction the entity ever had.
-        covered = self._existing_horizons_by_news(db, impact_scores)
-
-        # Filter out those that already have predictions for ALL horizons
-        to_predict = []
-        all_horizons = set(self.horizons)
-
-        for impact in impact_scores:
-            key = (impact.entity_id, str(impact.news_id))
-            missing_horizons = all_horizons - covered.get(key, set())
-            if missing_horizons:
-                logger.debug(f"Entity {impact.entity_id} missing predictions for {missing_horizons}")
-                to_predict.append(impact)
-                if len(to_predict) >= limit:
-                    break
-
-        logger.info(f"Found {len(to_predict)} impact scores needing predictions")
+        logger.info(f"Found {len(to_predict)} impact scores needing predictions ({checked} checked)")
         return to_predict
 
     def _existing_horizons_by_news(self, db: Session, impacts: list[ImpactScore]) -> dict:

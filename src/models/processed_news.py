@@ -45,14 +45,21 @@ class ProcessedNews(Base):
 SENTIMENT_THRESHOLD = 0.3
 
 
+def analysis_failed_sql():
+    """Whether the model gave no usable answer; such a row only holds placeholders."""
+    return func.coalesce(ProcessedNews.llm_metadata["fallback"].astext, "") == "true"
+
+
 def sentiment_overall_sql():
     """The overall sentiment score as a SQL expression.
 
-    NULL unless ``sentiment`` is an object with a numeric ``overall``. The CASE
+    NULL for a failed analysis, whose 0.0 is no neutral mood, and unless
+    ``sentiment`` is an object with a numeric ``overall``. The CASE
     keeps the cast away from any other JSON type, which would raise.
     """
     overall = ProcessedNews.sentiment["overall"]
     return case(
+        (analysis_failed_sql(), None),
         (func.jsonb_typeof(overall) == "number", cast(overall.astext, Float)),
         else_=None,
     )

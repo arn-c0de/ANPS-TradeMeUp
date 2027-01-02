@@ -14,7 +14,7 @@ from src.gui.utils.date_filter import in_date_range
 from src.gui.utils.decision_style import decision_color, risk_color
 from src.gui.utils.icons import direction_icon, icon, icon_text
 from src.gui.utils.price_format import percent_change
-from src.gui.utils.tables import hide_on_phones, stack_on_phones
+from src.gui.utils.tables import PAGE_SIZE, hide_on_phones, page_offset, stack_on_phones
 from src.gui.utils.time_format import format_time_ago, local_time
 from src.models.analysis import SurpriseScore
 from src.models.entities import Entity
@@ -29,9 +29,6 @@ logger = logging.getLogger(__name__)
 
 # Seconds the options of a filter are reused; they list every entity with rows
 _OPTIONS_TTL = 60
-
-# The table shows the newest; the key figures count all
-MAX_ROWS = 200
 
 
 def _average_surprise():
@@ -72,7 +69,8 @@ def _simulation_cells(simulation: TradingSimulation | None) -> tuple[html.Td, ht
     if simulation:
         decision = simulation.decision or "hold"
         decision_display = html.Td(
-            dbc.Badge(decision.upper(), color=decision_color(decision), className="px-2")
+            dbc.Badge(decision.upper(), color=decision_color(decision), className="px-2",
+                      title="What the simulation did with play money, no advice. Suggestions are in the Trade tab.")
         )
 
         risk_score = simulation.risk_score
@@ -91,10 +89,18 @@ def _simulation_cells(simulation: TradingSimulation | None) -> tuple[html.Td, ht
 
 
 def _performance_cells(pred: Prediction) -> tuple[html.Td, html.Td]:
-    """Return so far and whether the call was right."""
+    """Return and whether the call was right: at the end of the horizon, until then so far."""
     # Access outcome from eager-loaded relationship (no separate query!)
     outcome = pred.outcome[0] if pred.outcome else None
 
+    if outcome and outcome.horizon_return is not None and outcome.horizon_correct is not None:
+        return_text, return_color = percent_change(outcome.horizon_return)
+        return (
+            html.Td([html.Span(return_text, className=return_color), html.Small("at the end", className="text-muted ms-2")],
+                    className="cell-number", title="Return over the horizon of the prediction. The details show the live return"),
+            html.Td(icon("circle-check", "text-success") if outcome.horizon_correct else icon("circle-x", "text-danger"),
+                    className="text-center", title="Result at the end of the horizon"),
+        )
     if outcome and outcome.actual_return is not None:
         # Show ONLY saved performance data - NEVER recalculate on refresh
         # actual_return is already stored as percentage (e.g., -17.03 = -17.03%)
@@ -224,8 +230,8 @@ def filter_predictions(stmt, entity_filter=None, date_range=None, min_confidence
     return stmt
 
 
-def get_predictions_table(engine, entity_filter=None, date_range=None, min_confidence=0, horizon='5d', surprise_filter='all', refreshing_prediction_id=None):
-    """Get predictions table with filters
+def get_predictions_table(engine, entity_filter=None, date_range=None, min_confidence=0, horizon='5d', surprise_filter='all', refreshing_prediction_id=None, page=1):
+    """One page of the predictions that match the filters, the newest first
 
     Args:
         engine: Database engine
@@ -235,6 +241,7 @@ def get_predictions_table(engine, entity_filter=None, date_range=None, min_confi
         horizon: Prediction horizon (1d, 5d, 20d)
         surprise_filter: Filter by surprise score ('all', 'high', 'medium', 'low')
         refreshing_prediction_id: ID of prediction currently being refreshed (for visual feedback)
+        page: Number of the page, from 1
     """
     try:
         # CRITICAL: Use a new connection to ensure we bypass any stale transaction state in the connection pool
@@ -251,10 +258,10 @@ def get_predictions_table(engine, entity_filter=None, date_range=None, min_confi
                 joinedload(Prediction.outcome)
             ).join(
                 Entity, Prediction.entity_id == Entity.entity_id
-            ).order_by(desc(Prediction.created_at))
+            ).order_by(desc(Prediction.created_at), Prediction.prediction_id)
 
             stmt = filter_predictions(stmt, entity_filter, date_range, min_confidence, horizon, surprise_filter)
-            predictions = db.scalars(stmt.limit(MAX_ROWS)).unique().all()
+            predictions = db.scalars(stmt.limit(PAGE_SIZE).offset(page_offset(page))).unique().all()
 
             if not predictions:
                 if db.scalar(select(Prediction.prediction_id).limit(1)) is None:

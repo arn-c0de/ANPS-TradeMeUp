@@ -75,7 +75,8 @@ def redact_text(value: str) -> str:
     value = _AUTH_HEADER.sub(r"\1" + _MASK, value)
     value = _COOKIE_HEADER.sub(r"\1" + _MASK, value)
     value = _ENCODED_QUERY_FIELD.sub(_redact_encoded_query_field, value)
-    return _CREDENTIAL.sub(r"\1" + _MASK, value).replace("\x00", "\\x00")
+    return _CREDENTIAL.sub(r"\1" + _MASK, value).replace("\x00", "\\x00").encode(
+        "utf-8", "replace").decode("utf-8")  # the database refuses half an emoji, and then the whole batch of logs
 
 
 def redact_log_details(value, *, depth: int = 0):

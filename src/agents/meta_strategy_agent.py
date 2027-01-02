@@ -2,10 +2,12 @@
 import logging
 import math
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, select
 
+from src.agents.confidence_calibration_agent import confidence_calibrator
 from src.models.database import SessionLocal
 from src.models.predictions import Prediction, PredictionOutcome
 from src.services.entity_queries import most_mentioned_companies
@@ -147,9 +149,9 @@ class MetaStrategyAgent:
         used to become a 100% one. The variance is that of the mixture, so the
         interval widens when the inputs disagree.
         """
-        # A model with no measured history still gets a say, at the weight it
-        # would have if every prediction here were equally trusted.
-        fallback_weight = 1.0 / len(model_predictions)
+        # A model with no measured history still gets a say, at the weight of an
+        # average model. The weights are per model, not per prediction.
+        fallback_weight = sum(weights.values()) / len(weights) if weights else 1.0
         raw_weights = [
             weights.get(pred.model_version, fallback_weight) for pred in model_predictions
         ]
@@ -161,7 +163,7 @@ class MetaStrategyAgent:
         if total_weight > 0:
             normalized = [weight / total_weight for weight in raw_weights]
         else:
-            normalized = [fallback_weight] * len(model_predictions)
+            normalized = [1.0 / len(model_predictions)] * len(model_predictions)
 
         ensemble_return = 0.0
         flat_band = 0.0
@@ -203,6 +205,7 @@ class MetaStrategyAgent:
         entity_id: str,
         horizon: str = '1d',
         weights: dict[str, float] | None = None,
+        calibrate: Callable[[float], float] | None = None,
     ) -> Prediction | None:
         """
         Create ensemble prediction from multiple models.
@@ -213,6 +216,8 @@ class MetaStrategyAgent:
             weights: Pre-computed output of :meth:`calculate_model_weights`. Pass
                 it when building many ensembles - recomputing it per entity
                 re-scans the full lookback window every single time.
+            calibrate: Output of :func:`confidence_calibrator`. Simulations use the
+                ensemble before the calibration phase reaches it, if it ever does.
 
         Returns:
             Ensemble prediction, or None if there is nothing new to combine
@@ -260,6 +265,7 @@ class MetaStrategyAgent:
                     direction_probabilities=probabilities,
                     expected_return=expected_return,
                     confidence=ensemble_confidence,
+                    calibrated_confidence=calibrate(ensemble_confidence) if calibrate else None,
                     model_contributions={'model_weights': weights},
                     created_at=now
                 )
@@ -300,10 +306,12 @@ class MetaStrategyAgent:
             # re-ran a 30-day scan per entity.
             weights = self.calculate_model_weights()
 
+            calibrate = confidence_calibrator()
+
             for entity_id in top_entities:
                 # An entity with no recent per-model predictions is skipped,
                 # not failed - there is simply nothing to ensemble yet.
-                if self.create_ensemble_prediction(entity_id, '1d', weights=weights):
+                if self.create_ensemble_prediction(entity_id, '1d', weights=weights, calibrate=calibrate):
                     stats['processed'] += 1
                 else:
                     stats['skipped'] += 1

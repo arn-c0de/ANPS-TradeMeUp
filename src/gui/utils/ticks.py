@@ -18,7 +18,7 @@ from plotly.utils import PlotlyJSONEncoder
 
 LIVE_TABS = (
     "dashboard", "news", "predictions", "simulations", "statistics", "control", "system",
-    "portfolio", "graph", "calendar",
+    "portfolio", "trade", "graph", "calendar",
 )
 
 # Tabs with callbacks that run when the tab is opened, but not on every tick
@@ -29,7 +29,7 @@ _TABS_LOADED_ON_OPENING = ("predictions", "simulations", "strategies", "charts",
 # quotes behind the portfolio are cached for a minute. The simulation table is
 # built from 200 rows each time, and only a pipeline run adds to it; what the
 # user changes refreshes it at once.
-_SLOW_TABS = {"statistics": 30, "portfolio": 60, "simulations": 15, "graph": 120, "calendar": 15}
+_SLOW_TABS = {"statistics": 30, "portfolio": 60, "trade": 30, "simulations": 15, "graph": 120, "calendar": 15}
 
 # Opening a tab always refreshes it. Half an interval of tolerance keeps timer
 # jitter from delaying a slow refresh by a whole interval.

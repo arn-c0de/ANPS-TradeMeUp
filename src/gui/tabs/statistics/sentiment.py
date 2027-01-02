@@ -36,16 +36,18 @@ def _sentiment_bucket_counts(score) -> tuple:
 def _query_entity_sentiment_stats(db: Session, start_date, end_date) -> dict:
     """Per-entity sentiment stats in range, aggregated by the database.
 
+    By id: two funds or companies can have the same name.
+
     Returns:
-        Dict entity_name -> {symbol, positive, neutral, negative, total, avg}, in name
+        Dict entity_id -> {name, positive, neutral, negative, total, avg}, in name
         order so that ties rank the same on every refresh.
     """
     # What the article means for the company; the mood of the article only stands in for it
     score = func.coalesce(NewsEntityMapping.sentiment, sentiment_overall_sql())
     positive, neutral, negative = _sentiment_bucket_counts(score)
     stmt = select(
+        Entity.entity_id,
         Entity.entity_name,
-        func.min(Entity.entity_id).label("symbol"),
         positive.label("positive"),
         neutral.label("neutral"),
         negative.label("negative"),
@@ -64,10 +66,10 @@ def _query_entity_sentiment_stats(db: Session, start_date, end_date) -> dict:
         stmt = stmt.where(RawNews.fetched_at >= start_date)
     if end_date:
         stmt = stmt.where(RawNews.fetched_at <= end_date)
-    rows = db.execute(stmt.group_by(Entity.entity_name).order_by(Entity.entity_name)).all()
+    rows = db.execute(stmt.group_by(Entity.entity_id, Entity.entity_name).order_by(Entity.entity_name, Entity.entity_id)).all()
     return {
-        row.entity_name: {
-            "symbol": row.symbol,
+        row.entity_id: {
+            "name": row.entity_name,
             "positive": row.positive,
             "neutral": row.neutral,
             "negative": row.negative,

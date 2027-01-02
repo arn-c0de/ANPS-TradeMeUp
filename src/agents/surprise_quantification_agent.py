@@ -5,10 +5,11 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
 import pandas as pd
-from sqlalchemy import ColumnElement, and_, func, select
+from sqlalchemy import ColumnElement, and_, delete, func, select
 
-from src.models.analysis import SurpriseScore
+from src.models.analysis import ImpactScore, SignalDecayModel, SurpriseScore
 from src.models.entities import Entity, NewsEntityMapping
+from src.models.predictions import Prediction
 from src.models.processed_news import ProcessedNews
 from src.models.raw_news import RawNews
 from src.services.market_data import WARM_UP_WORKERS, market_data
@@ -84,7 +85,6 @@ class SurpriseQuantificationAgent:
 
         Note: Uses scoped sessions internally for better isolation.
         """
-        pass
 
     def _usual_surprise(self, earlier: pd.DataFrame, estimate: float) -> float:
         """How far the reports of a company usually miss the estimate, in dollars per share."""
@@ -280,6 +280,13 @@ class SurpriseQuantificationAgent:
                 select(RawNews.news_id).where(RawNews.news_id.in_([s.news_id for s in scores]))
             )) if scores else set()
             db.add_all([score for score in scores if score.news_id in kept])
+            # The impact is usually scored before the result is known. It counts the
+            # surprise, so the next phase repeats it, unless a prediction was made from it.
+            outdated = [news_id for news_id in kept if not db.scalar(select(
+                Prediction.prediction_id
+            ).where(Prediction.related_news_ids.contains([str(news_id)])).limit(1))]
+            for model in (ImpactScore, SignalDecayModel) if outdated else ():
+                db.execute(delete(model).where(model.news_id.in_(outdated)))
 
         # Articles without a report stay open, so they do not count as processed
         stats = {'processed': len(kept), 'surprises_found': len(kept), 'errors': errors}

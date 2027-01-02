@@ -107,7 +107,7 @@ def cci_correction(bars):
     # Armed by an extreme against the bias that came after the last crossing of zero
     extreme = pd.Series(np.select([fast < -100, fast > 100], [1.0, -1.0], np.nan), index=bars.index)
     up, down = _crosses(fast, 0), _crosses(-fast, 0)
-    armed = extreme.ffill(limit=20).shift(1)
+    armed = extreme.groupby((up | down).cumsum()).ffill(limit=20).shift(1)
     return long_short(up & (armed > 0) & (bias > 0), down & (armed < 0) & (bias < 0))
 
 

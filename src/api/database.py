@@ -1,6 +1,8 @@
 """Database sessions for the REST API's read-only routes."""
 from collections.abc import Iterator
+from typing import Annotated
 
+from fastapi import Depends
 from sqlalchemy import Connection, event, text
 from sqlalchemy.orm import Session
 
@@ -27,3 +29,6 @@ def _limit_statement_time(connection: Connection) -> None:
 def get_api_db() -> Iterator[Session]:
     with SessionLocal(bind=_read_only_engine) as db:
         yield db
+
+
+ApiSession = Annotated[Session, Depends(get_api_db)]

@@ -68,10 +68,11 @@ def clean_bars(bars: pd.DataFrame, until: date | None = None) -> pd.DataFrame:
 
 
 def load_bars(symbols: Iterable[str], period: str = "10y", folder: Path | None = None,
-              until: date | None = None) -> dict[str, pd.DataFrame]:
+              until: date | None = None, *, required_close: date | None = None) -> dict[str, pd.DataFrame]:
     """Daily bars adjusted for splits and dividends. What Yahoo does not deliver is left out.
 
-    With ``until``, the last finished session, they are only reused if they contain it.
+    ``until`` caps downloads at the last finished session. A missing ``required_close``
+    triggers a refresh even during the retry cooldown, retaining cached bars on failure.
     """
     folder = folder or ARCHIVE
     folder.mkdir(parents=True, exist_ok=True)
@@ -79,8 +80,13 @@ def load_bars(symbols: Iterable[str], period: str = "10y", folder: Path | None =
     if not _PERIOD.fullmatch(period) or any(not _SYMBOL.fullmatch(symbol) for symbol in symbols):
         raise ValueError("invalid symbol or period")
     paths = {symbol: folder / f"{symbol}.{period}.csv" for symbol in symbols}
-    loaded = {symbol: bars for symbol, path in paths.items() if (bars := _read(path, until)) is not None}
-    missing = [symbol for symbol in symbols if symbol not in loaded][:MAX_DOWNLOADS]
+    freshness_day = required_close if required_close is not None else until
+    loaded = {symbol: bars for symbol, path in paths.items() if (bars := _read(path, freshness_day)) is not None}
+    required_day = pd.Timestamp(required_close) if required_close is not None else None
+    missing = [
+        symbol for symbol in symbols
+        if symbol not in loaded or (required_day is not None and required_day not in loaded[symbol].index)
+    ][:MAX_DOWNLOADS]
     for start in range(0, len(missing), _PART):
         part = missing[start:start + _PART]
         logger.info("Loading prices, %d of %d", start, len(missing))
@@ -90,9 +96,12 @@ def load_bars(symbols: Iterable[str], period: str = "10y", folder: Path | None =
             bars = market_data.get_historical_data(symbol, period=period)
             if bars is None:
                 continue
+            cleaned = clean_bars(bars, until)
+            if required_day is not None and required_day not in cleaned.index and symbol in loaded:
+                continue
             received += 1
-            loaded[symbol] = clean_bars(bars, until)
-            _write(paths[symbol], loaded[symbol])
+            loaded[symbol] = cleaned
+            _write(paths[symbol], cleaned)
         if len(part) >= 20 and received < len(part) / 2:
             logger.warning("Yahoo refuses more prices; going on with %d of %d", len(loaded), len(symbols))
             break

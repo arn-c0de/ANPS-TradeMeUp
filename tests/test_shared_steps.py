@@ -23,7 +23,7 @@ def test_decision_color():
 
 @pytest.mark.parametrize("score, color", [(0.31, "success"), (0.3, "secondary"), (-0.3, "secondary"), (-0.31, "danger")])
 def test_sentiment_badge_limits(score, color):
-    assert _sentiment_badge(SimpleNamespace(sentiment={"overall": score})).color == color
+    assert _sentiment_badge(SimpleNamespace(llm_metadata=None, sentiment={"overall": score})).color == color
 
 
 def test_state_of_an_article_wins_over_its_impact():

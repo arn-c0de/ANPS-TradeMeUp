@@ -146,7 +146,7 @@
 
     document.addEventListener('click', function (event) {
         if (!event.target.matches('input[type="date"]:not(:disabled):not([readonly])')) { return; }
-        event.target.max = isoDay(0);  // all of them are dates of trades
+        if (event.target.id.includes('portfolio-')) { event.target.max = isoDay(0); }  // a trade is never in the future
         try { event.target.showPicker(); } catch (error) { /* not supported: the icon still opens it */ }
     });
 })();

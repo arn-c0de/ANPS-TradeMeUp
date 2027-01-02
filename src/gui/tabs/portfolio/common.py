@@ -13,6 +13,7 @@ from src.services.portfolio_ledger import plain_number
 from src.services.portfolio_valuation import Holding
 
 TAB = "portfolio"
+DAY_TRADE_PLACE = "trade-day"  # where the buttons are that record a day trade
 
 
 DEFAULT_BASE = "EUR"

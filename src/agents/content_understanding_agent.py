@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from src.config.settings import settings
 from src.models.database import get_scoped_session
-from src.models.processed_news import ENTITIES_KEY, ProcessedNews
+from src.models.processed_news import ENTITIES_KEY, ProcessedNews, sentiment_overall_sql
 from src.models.raw_news import RawNews
 from src.services.llm_service import (
     llm_service,
@@ -397,7 +397,7 @@ Respond ONLY with JSON."""
 
         Uses scoped session for isolation.
         """
-        from sqlalchemy import Float, func
+        from sqlalchemy import func
 
         with get_scoped_session() as db:
             total_processed = db.scalar(select(func.count()).select_from(ProcessedNews))
@@ -408,16 +408,8 @@ Respond ONLY with JSON."""
                 func.count(ProcessedNews.news_id).label('count')
             ).group_by(ProcessedNews.event_type)).all()
 
-            # Average sentiment
-            # PostgreSQL uses ->> operator for JSONB text extraction
-            avg_sentiment = db.scalar(select(
-                func.avg(
-                    func.cast(
-                        ProcessedNews.sentiment.op('->>')('overall'),
-                        Float
-                    )
-                )
-            ))
+            # Average sentiment, without the failed analyses
+            avg_sentiment = db.scalar(select(func.avg(sentiment_overall_sql())))
 
             return {
                 'total_processed': total_processed,

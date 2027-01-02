@@ -149,9 +149,11 @@ def test_views_explain_the_plan(monkeypatch):
     from src.gui.tabs import dashboard_crisis
     from src.gui.tabs.portfolio import crisis as tab
     assert dashboard_crisis.banner(Situation(news(0), QUIET)) is None
-    assert "Crisis warning" in str(dashboard_crisis.banner(Situation(news(25), None)))
+    line, details = dashboard_crisis.banner(Situation(news(25), None)).children.children  # closed at first
+    assert "Crisis warning" in str(line) and "#portfolio" in str(line) and "No current prices" in str(line)
+    assert "Why this level" in str(details)
     plan = SimpleNamespace(holdings=[holding("BIG", 900), holding("X", 100)], signals={}, limits=Limits(0.5),
-                           rules=OrderRules(), cash=0.0, failing=True, hit_count=200, hit_rate=0.45,
+                           rules=OrderRules(), cash=0.0, failing=True, unproven=True, hit_count=200, hit_rate=0.45,
                            yardstick="a coin toss")
     calls = []
     monkeypatch.setattr(tab, "make_plan", lambda *args: calls.append(args) or plan)
@@ -160,7 +162,7 @@ def test_views_explain_the_plan(monkeypatch):
     shown = str(tab.emergency_view("EUR", "on", None, Limits(), OrderRules()))
     assert "above your 50% limit" in shown and "portfolio-order" in shown and "coin toss" in shown
     assert "90.0% of your holdings and cash" in shown and "45% of 200" in shown
-    assert calls[0][-1] is True  # purchases are paused
+    assert calls[0][4] is True  # purchases are paused
 
 
 def test_the_warning_can_be_traced_to_figures_and_articles():

@@ -4,6 +4,7 @@ import re
 import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Hashable
+from datetime import datetime, timedelta
 
 # Share of common three-word sequences from which two texts tell the same story
 NEAR_DUPLICATE_THRESHOLD = 0.8
@@ -11,6 +12,9 @@ NEAR_DUPLICATE_THRESHOLD = 0.8
 MIN_BODY_WORDS = 20
 # Two reports with the same body still need headlines on the same subject
 MIN_TITLE_OVERLAP = 0.5
+# The same text counts as one report for this long. Central banks publish theirs
+# under the same headline every few weeks.
+DUPLICATE_WINDOW = timedelta(days=2)
 # Agencies and papers share the opening of a story; the rest only costs time
 MAX_COMPARED_WORDS = 400
 
@@ -94,12 +98,17 @@ def _names_only_in(words: list[str], others: list[str]) -> set[str]:
 class StoryIndex:
     """Finds the earliest stored report of a story without comparing every pair."""
 
-    def __init__(self):
+    def __init__(self, window: timedelta | None = None):
+        """Articles published further apart than ``window`` are not compared."""
+        self._window = window
+        self._published: dict[Hashable, datetime] = {}
         self._stories: dict[Hashable, tuple[tuple, StoryText]] = {}
         self._by_shingle: dict[tuple[str, ...], list[Hashable]] = defaultdict(list)
 
-    def add(self, key: Hashable, order: tuple, story: StoryText) -> None:
+    def add(self, key: Hashable, order: tuple, story: StoryText, published_at: datetime | None = None) -> None:
         """``order`` sorts the articles by arrival."""
+        if published_at is not None:
+            self._published[key] = published_at
         self._stories[key] = (order, story)
         for shingle in story.full_shingles:
             self._by_shingle[shingle].append(key)
@@ -116,7 +125,11 @@ class StoryIndex:
         needed = len(story.full_shingles) * 0.4
         matches = [
             (self._stories[other][0], other) for other, count in shared.items()
-            if count >= needed and self._stories[other][0] < order
+            if count >= needed and self._stories[other][0] < order and self._within_window(key, other)
             and story.same_story(self._stories[other][1])
         ]
         return min(matches)[1] if matches else None
+
+    def _within_window(self, key: Hashable, other: Hashable) -> bool:
+        mine, theirs = self._published.get(key), self._published.get(other)
+        return self._window is None or mine is None or theirs is None or abs(mine - theirs) <= self._window

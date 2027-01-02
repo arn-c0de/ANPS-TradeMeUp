@@ -150,4 +150,7 @@ def monthly_floor_pivot_reclaim(bars):
                          for values in (pivot, 2 * pivot - last["Low"]))
     close = bars["Close"]
     same_month = pd.Series(month == month.to_series().shift(1).to_numpy(), index=bars.index)
+    # The purchase is at the next open, when the levels of a new month apply
+    following = month.to_series().shift(-1).to_numpy()
+    same_month &= pd.isna(following) | (following == month)
     return long_short(same_month & (close.shift(1) <= level) & (close > level) & (close < resistance))

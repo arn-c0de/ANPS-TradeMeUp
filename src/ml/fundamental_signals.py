@@ -22,6 +22,9 @@ REVENUE = ("RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues", "S
 COSTS = ("CostOfRevenue", "CostOfGoodsAndServicesSold", "CostOfGoodsSold")
 EARNINGS = ("NetIncomeLoss", "ProfitLoss", "NetIncomeLossAvailableToCommonStockholdersBasic")
 CASH_FLOW = ("NetCashProvidedByUsedInOperatingActivities",)
+CAPITAL_EXPENDITURE = "PaymentsToAcquirePropertyPlantAndEquipment"
+COMMON_SHARES = ("CommonStockSharesOutstanding",)
+FREE_CASH_FLOW_YIELD = "free_cash_flow_yield"
 GROSS_PROFIT = ("GrossProfit",)
 ASSETS = ("Assets",)
 SHARES = ("WeightedAverageNumberOfDilutedSharesOutstanding",
@@ -76,10 +79,11 @@ def _as_filed(facts: dict, names: tuple[str, ...], kind: str) -> pd.Series:
     """A figure by filing day, as known on that day.
 
     ``kind`` is "flow" (last twelve months), "stock" (at the end of the quarter)
-    or "shares". Companies change the name they report a figure under, so the one
+    or "shares" (weighted average), or "shares_outstanding" (at a point in time).
+    Companies change the name they report a figure under, so the one
     with the newest period counts.
     """
-    unit = "shares" if kind == "shares" else "USD"
+    unit = "shares" if kind in ("shares", "shares_outstanding") else "USD"
     tables = [table for name in names if (table := _rows(facts, name, unit)) is not None]
     if not tables:
         return pd.Series(dtype=float)
@@ -98,8 +102,11 @@ def _as_filed(facts: dict, names: tuple[str, ...], kind: str) -> pd.Series:
                 if kind == "shares":  # the quarter alone is more current than the year
                     latest = latest[latest["days"] == latest["days"].min()]
                 value = float(latest["val"].iloc[-1])
+            if value is None:  # another name of the figure may have the whole year
+                values.setdefault(day, np.nan)
+                continue
             newest = known["end"].max()
-            values[day] = np.nan if value is None else value
+            values[day] = value
     return pd.Series(values, dtype=float)
 
 
@@ -136,13 +143,13 @@ def _single_shares(shares: pd.Series) -> pd.Series:
     """Repair counts stated in thousands or millions.
 
     Coca-Cola and McDonald's, among others, do so in some reports and not in others.
-    The mistake only makes a count smaller, so the largest one shows the right size.
+    Compare with the largest count reported up to that filing. Leave early
+    counts unknown until there is a usable reference.
     """
-    shares = shares[shares > 0]
-    if shares.empty or shares.max() < MIN_SHARES:
-        return pd.Series(dtype=float)
-    thousands = np.round(np.log10(shares.max() / shares) / 3).clip(0, 2)
-    return shares * 1000.0 ** thousands
+    shares = shares[(shares > 0) & np.isfinite(shares)].sort_index(kind="stable")
+    reference = shares.cummax()
+    thousands = np.round(np.log10(reference / shares) / 3).clip(0, 2)
+    return (shares * 1000.0 ** thousands)[reference >= MIN_SHARES]
 
 
 def _daily(filed: pd.Series, days: pd.DatetimeIndex) -> pd.Series:
@@ -160,6 +167,39 @@ def _against_own_past(values: pd.Series) -> pd.Series:
     window = values.rolling(VALUE_WINDOW, min_periods=MIN_VALUE_HISTORY)
     deviation = window.std()
     return (values - window.mean()) / deviation.where(deviation > 0)
+
+
+def compute_free_cash_flow_yield(facts: dict, bars: pd.DataFrame) -> pd.Series:
+    """Trailing operating cash flow less reported capex, divided by equity market value.
+
+    Both cash-flow figures must refer to the same period in the same filing. Share
+    counts use the reported common shares outstanding, with no later unit inference.
+    """
+    days = bars.index
+    empty = pd.Series(np.nan, index=days, name=FREE_CASH_FLOW_YIELD)
+    operating = _rows(facts, CASH_FLOW[0], "USD")
+    capex = _rows(facts, CAPITAL_EXPENDITURE, "USD")
+    if operating is None or capex is None:
+        return empty
+    keys = ["filed", "start", "end", "days"]
+    if "accn" in operating and "accn" in capex:
+        keys.append("accn")
+    operating = operating.dropna(subset=keys).drop_duplicates(keys, keep="last")
+    capex = capex.dropna(subset=keys).drop_duplicates(keys, keep="last")
+    matched = operating[keys + ["val"]].merge(capex[keys + ["val"]], on=keys, suffixes=("_operating", "_capex"))
+    if matched.empty:
+        return empty
+    matched["val"] = matched["val_operating"] - matched["val_capex"].where(matched["val_capex"] >= 0)
+    periods = {
+        filed: _last_twelve_months(matched[matched["filed"] <= filed])
+        for filed in matched["filed"].unique()
+    }
+    cash_flow = _daily(pd.Series(periods, dtype=float), days)
+    shares = _as_filed(facts, COMMON_SHARES, "shares_outstanding")
+    shares = _daily(_shares_of_today(shares, bars), days)
+    value = paid_prices(bars) * shares
+    result = cash_flow / value.where(value > 0)
+    return result.where(np.isfinite(result)).rename(FREE_CASH_FLOW_YIELD)
 
 
 def compute_fundamental_signals(facts: dict, bars: pd.DataFrame) -> pd.DataFrame:

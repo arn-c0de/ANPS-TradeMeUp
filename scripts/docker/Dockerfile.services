@@ -12,3 +12,15 @@ RUN apk upgrade --no-cache
 COPY --chmod=755 scripts/docker/redis-entrypoint.sh /usr/local/bin/trademeup-redis-entrypoint
 ENTRYPOINT ["trademeup-redis-entrypoint"]
 CMD ["redis-server"]
+
+FROM nginx:stable-alpine AS proxy
+
+# Apply Alpine security updates while upstream rebuilds its image.
+RUN apk upgrade --no-cache
+COPY --chmod=644 scripts/docker/nginx.conf /etc/nginx/nginx.conf
+# The private key of the certificate is readable for its owner on the host only.
+ARG APP_UID=1000
+ARG APP_GID=1000
+USER ${APP_UID}:${APP_GID}
+ENTRYPOINT ["nginx"]
+CMD ["-g", "daemon off;"]

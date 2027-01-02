@@ -65,7 +65,7 @@ def register_tab_management_callbacks(app):
         chart = resolve_overlay_chart(button["tab"], tabs_data) if button and any(n_clicks) else None
         if chart is None:
             return (dash.no_update,) * 4
-        price = next((price for item, price in zip(price_ids, prices)
+        price = next((price for item, price in zip(price_ids, prices, strict=True)
                       if (item["group"], item["index"]) == (button["group"], button["index"])), None)
         tabs_data, tab = open_chart(tabs_data, button["tab"], *chart)
         views = view_data if price is None else view_with_level(view_data, tab, price)

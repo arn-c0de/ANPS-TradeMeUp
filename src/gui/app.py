@@ -30,6 +30,7 @@ from src.gui.tabs import (
     strategies,
     system,
     testing,
+    trade,
 )
 from src.gui.tabs import settings as settings_tab
 from src.gui.utils.page_load import cache_versioned_assets
@@ -141,6 +142,7 @@ def serve_layout() -> html.Div:
                 # "nav-group" starts a group; its heading comes from theme_dark.css
                 _nav_tab(dashboard, "Dashboard", "dashboard", "layout-dashboard", group="overview"),
                 _nav_tab(news, "News Feed", "news", "newspaper"),
+                _nav_tab(trade, "Trade", "trade", "coins"),
                 _nav_tab(portfolio, "Portfolio", "portfolio", "briefcase"),
                 _nav_tab(calendar, "Calendar", "calendar", "calendar-days"),
                 _nav_tab(predictions, "Predictions", "predictions", "target", group="analysis"),
@@ -172,6 +174,7 @@ predictions.register_callbacks(app)
 simulations.register_callbacks(app)
 strategies.register_callbacks(app)
 portfolio.register_callbacks(app)
+trade.register_callbacks(app)
 calendar.register_callbacks(app)
 statistics.register_callbacks(app)
 graph.register_callbacks(app)

@@ -68,7 +68,7 @@ def get_top_entities_list(engine, date_range=None):
                     html.Span(i, className="text-muted small me-2"),
                     dbc.Button(
                         company_label(entity_id, name),
-                        id={"type": "entity-detail-btn", "list": "details", "index": name},
+                        id={"type": "entity-detail-btn", "list": "details", "index": entity_id},
                         color="link",
                         className="text-light p-0 text-start",
                         style={"textDecoration": "none", "flex": "1", "justifyContent": "flex-start"}
@@ -86,7 +86,7 @@ def get_top_entities_list(engine, date_range=None):
 
 # Top positive/negative entities
 
-def _rank_entity_row(rank: int, name: str, stats: dict, direction: str) -> html.Div:
+def _rank_entity_row(rank: int, entity_id: str, stats: dict, direction: str) -> html.Div:
     """Build one ranked entity row for the top positive/negative lists."""
     if direction == "positive":
         badge_order = ["positive", "neutral", "negative"]
@@ -98,7 +98,8 @@ def _rank_entity_row(rank: int, name: str, stats: dict, direction: str) -> html.
 
     return html.Div([
         html.Span(rank, className="text-muted"),
-        dbc.Button(company_label(stats.get("symbol") or name, name), id={"type": "entity-detail-btn", "list": direction, "index": name}, color="link",
+        dbc.Button(company_label(entity_id, stats["name"]), id={"type": "entity-detail-btn", "list": direction, "index": entity_id},
+                   title=entity_id, color="link",
                    className="text-light justify-content-start"),
         html.Div([
             *[
@@ -122,9 +123,9 @@ def _rank_by_sentiment(entity_stats: dict, direction: str) -> list[tuple[str, di
     def strength(stats):
         return sign * stats['avg'] * stats['total'] / (stats['total'] + FEW_ARTICLES)
 
-    matching = [(name, stats) for name, stats in entity_stats.items()
+    matching = [(entity_id, stats) for entity_id, stats in entity_stats.items()
                 if stats[direction] > 0 and sign * round(stats['avg'], 2) > 0]
-    return sorted(matching, key=lambda item: (-round(strength(item[1]), 6), item[0]))
+    return sorted(matching, key=lambda item: (-round(strength(item[1]), 6), item[1]["name"], item[0]))
 
 
 def _get_top_entities(engine, direction: str, search_term: str = "", show_all: bool = False,
@@ -160,7 +161,7 @@ def _get_top_entities(engine, direction: str, search_term: str = "", show_all: b
 
         if search_term:
             search_lower = search_term.lower()
-            ranked = [(name, stats) for name, stats in ranked if search_lower in name.lower()]
+            ranked = [(entity_id, stats) for entity_id, stats in ranked if search_lower in stats["name"].lower()]
 
         total_count = len(ranked)
         ranked = ranked[:limit]
@@ -182,8 +183,8 @@ def _get_top_entities(engine, direction: str, search_term: str = "", show_all: b
                            className="text-info mb-2")
             ]))
 
-        for rank, (name, stats) in enumerate(ranked, 1):
-            rows.append(_rank_entity_row(rank, name, stats, direction))
+        for rank, (entity_id, stats) in enumerate(ranked, 1):
+            rows.append(_rank_entity_row(rank, entity_id, stats, direction))
 
         # Scroll trigger element at the end when there are more entities to load
         if len(ranked) < total_count:

@@ -27,6 +27,7 @@ from src.services.portfolio_advice import (
     OrderRules,
     Signal,
     advise,
+    available_cash,
     combine_predictions,
     first_prediction_time,
     idea_signals,
@@ -541,7 +542,7 @@ def simulate(
     holdings, cash, fx = [], 0.0, CurrencyConverter(settings.base)
     if settings.own_portfolio:
         portfolio = load_portfolio(settings.base)
-        holdings, cash, fx = combine_brokers(portfolio.holdings), portfolio.cash_value(), portfolio.fx
+        holdings, cash, fx = combine_brokers(portfolio.holdings), available_cash(portfolio), portfolio.fx
         if settings.as_held_then:
             holdings = holdings_on(portfolio, start)
             if not holdings:

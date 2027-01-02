@@ -166,12 +166,12 @@ services:
       POSTGRES_PASSWORD: ${API_POSTGRES_PASSWORD:-${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}}
       API_POSTGRES_USER: ${API_POSTGRES_USER:-}
       REDIS_PASSWORD: ""
+      # Only the proxy reaches the API, and it tells that the request came by HTTPS
+      FORWARDED_ALLOW_IPS: "*"
     command: ["/app/scripts/docker/entrypoint.sh", "api-server"]
     depends_on:
       db-init:
         condition: service_completed_successfully
-    ports:
-      - "127.0.0.1:8000:8000"
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://localhost:8000/ready >/dev/null || exit 1"]
       interval: 10s
@@ -188,6 +188,9 @@ services:
       TRADEMEUP_CONTAINER: "1"
       DASH_ALLOWED_ORIGINS: ${DASH_ALLOWED_ORIGINS:-}
       DASH_PASSWORD: ${DASH_PASSWORD:-}
+      DASH_HTTPS_PROXY: "1"
+      # The dashboard refuses to start without a password if this is not loopback
+      DASH_PUBLISHED_ON: ${HTTPS_BIND:-127.0.0.1}
     container_name: trademeup_gui
     command: ["/app/scripts/docker/entrypoint.sh", "gui"]
     depends_on:
@@ -197,8 +200,42 @@ services:
         condition: service_started
       api:
         condition: service_healthy
+
+  # The only way in from the host: HTTPS for the dashboard and the API. Create the
+  # certificates first with scripts/docker/make-certificates.sh; run.sh does it.
+  proxy:
+    build:
+      context: .
+      dockerfile: scripts/docker/Dockerfile.services
+      target: proxy
+    container_name: trademeup_proxy
+    networks: [default, api]
+    volumes:
+      - ${TRADEMEUP_CERT_DIR:-./certs}/server:/certs:ro
     ports:
-      - "127.0.0.1:8050:8050"
+      # Loopback by default. HTTPS_BIND=0.0.0.0 opens the dashboard to the local
+      # network; that needs DASH_PASSWORD and DASH_ALLOWED_ORIGINS, see SECURITY.md.
+      - "${HTTPS_BIND:-127.0.0.1}:8050:8050"
+      # The API has no login, so it stays on this computer
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    depends_on:
+      api:
+        condition: service_healthy
+      gui:
+        condition: service_started
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=64m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
 
   worker:
     <<: *app-common

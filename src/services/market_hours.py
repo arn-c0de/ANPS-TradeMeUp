@@ -70,15 +70,19 @@ def _add_substitute(days: Holidays, day: date, name: str) -> None:
 
 def _new_york(year: int) -> Holidays:
     days = {
-        _nth(year, 1, MONDAY, 3): "Martin Luther King Day",
         _nth(year, 2, MONDAY, 3): "Presidents' Day",
         _nth(year, 5, MONDAY, -1): "Memorial Day",
         _nth(year, 9, MONDAY, 1): "Labor Day",
         _nth(year, 11, THURSDAY, 4): "Thanksgiving",
         **_easter(year, Good_Friday=-2),
     }
+    # The strategies are tested on decades in which the exchange was still open on these days
+    if year >= 1998:
+        days[_nth(year, 1, MONDAY, 3)] = "Martin Luther King Day"
     for month, day, name in ((1, 1, "New Year's Day"), (6, 19, "Juneteenth"),
                              (7, 4, "Independence Day"), (12, 25, "Christmas Day")):
+        if name == "Juneteenth" and year < 2022:
+            continue
         actual = date(year, month, day)
         # A New Year's Day on a Saturday is not made up for on the last day of the old year
         if actual.weekday() == SATURDAY and month != 1:
@@ -258,6 +262,14 @@ def phases_of(exchange: Exchange, day: date) -> list[tuple[str, str, str]]:
         phases.insert(0, ("pre", start, sessions[0][0]))
         phases.append(("post", sessions[-1][1], "17:00" if early else end))
     return phases
+
+
+@lru_cache(maxsize=4096)
+def new_york_close(day: date) -> datetime:
+    """Close in New York, which is early on some days; the usual time on days without a session."""
+    exchange = EXCHANGES[0]
+    ends = [end for kind, _, end in phases_of(exchange, day) if kind == "open"]
+    return datetime.combine(day, time.fromisoformat(ends[-1] if ends else exchange.hours[-1][1]), ZoneInfo(exchange.timezone))
 
 
 def last_close(exchange: Exchange, now: datetime) -> datetime | None:

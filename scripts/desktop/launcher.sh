@@ -10,8 +10,8 @@ set -uo pipefail
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 ROOT="$(cd "$(dirname "$SELF")/../.." && pwd)"
 ICON="$ROOT/scripts/desktop/icon.png"
-PORT="${GUI_PORT:-8050}"  # published by the gui service in docker-compose.yml
-URL="http://127.0.0.1:$PORT"
+PORT="${GUI_PORT:-8050}"  # published by the proxy service in docker-compose.yml
+URL="https://localhost:$PORT"
 
 # Asks the port, not Docker, which would need the password just for the dialog
 running() { (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; }

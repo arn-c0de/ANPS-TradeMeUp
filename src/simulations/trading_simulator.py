@@ -1,9 +1,11 @@
 """Trading simulation engine that converts predictions into trade decisions."""
 import json
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pandas as pd
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -14,7 +16,15 @@ from src.models.predictions import Prediction, PredictionOutcome
 from src.models.processed_news import ProcessedNews
 from src.models.trading_simulation import TradingSimulation
 from src.services.entity_queries import priced_entity_ids
-from src.services.market_data import MINOR_UNITS, MarketDataProvider
+from src.services.horizon_outcomes import (
+    HORIZON_SESSIONS,
+    SESSION_CLOSE,
+    entry_position,
+    forward_return,
+    naive_utc,
+    normalize_daily_bars,
+)
+from src.services.market_data import MINOR_UNITS, MarketDataProvider, period_covering
 from src.services.market_regime import latest_regime
 from src.services.prediction_performance_service import PredictionPerformanceService
 from src.simulations.exit_strategy import ATR_HISTORY_PERIOD, ExitStrategyCalculator
@@ -48,6 +58,21 @@ LONGER_HORIZON_EVENT_TYPES = ("earnings", "guidance")
 # Portfolio and position the simulation assumes before the risk adjustment
 ASSUMED_PORTFOLIO_USD = 5000
 BASELINE_POSITION_USD = 250
+
+# Sessions of an average volume, as in the quotes of Yahoo, and calendar days that surely contain them
+VOLUME_SESSIONS = 63
+DAYS_BEFORE_ENTRY = 110
+
+
+@dataclass(frozen=True)
+class PastEntry:
+    """What was known when a trade that has ended meanwhile was opened."""
+    snapshot: dict  # like a live quote, with the exchange rate of that day as "usd_rate"
+    bars: pd.DataFrame  # the sessions before the entry
+
+    def get_historical_data(self, ticker: str, period: str = "", interval: str = "1d") -> pd.DataFrame:
+        """Takes the place of the provider for the exit levels, which need the volatility before the entry."""
+        return self.bars
 
 
 class TradingSimulationEngine(TransactionCostModel):
@@ -163,8 +188,8 @@ class TradingSimulationEngine(TransactionCostModel):
         """Most likely direction for this prediction."""
         return get_predicted_direction(prediction)
 
-    def _get_latest_regime(self, db: Session) -> MarketRegime | None:
-        return latest_regime(db)
+    def _get_latest_regime(self, db: Session, as_of: datetime | None = None) -> MarketRegime | None:
+        return latest_regime(db, as_of)
 
     def _regime_liquidity_stress(self, regime: MarketRegime | None) -> float:
         if not regime or not isinstance(regime.regime, dict):
@@ -189,6 +214,59 @@ class TradingSimulationEngine(TransactionCostModel):
         self._market_cache[ticker] = {"timestamp": now, "data": data}
         return data
 
+    def _daily_bars(self, symbol: str, since: datetime) -> pd.DataFrame | None:
+        """Daily bars that begin long enough before ``since`` for averages."""
+        days = (datetime.now(UTC) - since).days + DAYS_BEFORE_ENTRY
+        return normalize_daily_bars(self.market_data_provider.get_historical_data(
+            symbol, period=period_covering(days), interval="1d"))
+
+    def _past_entry(self, prediction: Prediction, known_to_have_ended: bool) -> tuple[bool, PastEntry | None]:
+        """Whether the horizon of a prediction is over, and then the entry its return counts from.
+
+        The entry is None if prices are missing. Such a trade must not be opened at
+        today's price, which has nothing to do with its result.
+        """
+        sessions, made_at = HORIZON_SESSIONS.get(prediction.horizon), getattr(prediction, "created_at", None)
+        if sessions is None or made_at is None:
+            return known_to_have_ended, None
+        made_at = made_at if made_at.tzinfo else made_at.replace(tzinfo=UTC)
+        # A session never takes less than a calendar day, so new predictions need no download
+        if not known_to_have_ended and datetime.now(UTC) - made_at < timedelta(days=sessions):
+            return False, None
+
+        bars = self._daily_bars(prediction.entity_id, made_at)
+        if bars is None:
+            return True, None  # it may be over, so today's price could be the wrong one
+        position = entry_position(bars, made_at)
+        last = position + sessions
+        if last >= len(bars) or bars.index[last] + SESSION_CLOSE > naive_utc(datetime.now(UTC)):
+            return known_to_have_ended, None
+        if forward_return(bars, made_at, sessions) is None:
+            return True, None  # the last session has closed, but its price is not final yet
+        quote = self._get_market_snapshot(prediction.entity_id)  # only it knows the currency
+        if position == 0 or not quote:
+            return True, None
+
+        before, entered_at = bars.iloc[:position], bars.index[position] + SESSION_CLOSE
+        price, previous = float(bars["Close"].iloc[position]), float(before["Close"].iloc[-1])
+        volume = before["Volume"].tail(VOLUME_SESSIONS).mean() if "Volume" in before else None
+        currency = quote.get("currency") or "USD"
+        return True, PastEntry({
+            "price": price,
+            "currency": quote.get("currency"),
+            "usd_rate": self._past_usd_rate(MINOR_UNITS.get(currency, currency), made_at),
+            "change_percent": (price / previous - 1) * 100 if previous > 0 else None,
+            "average_volume": None if volume is None or pd.isna(volume) else float(volume),
+            "timestamp": entered_at.to_pydatetime().replace(tzinfo=UTC),
+        }, before)
+
+    def _past_usd_rate(self, currency: str, at: datetime) -> float | None:
+        if currency == "USD":
+            return 1.0
+        rates = self._daily_bars(f"{currency}USD=X", at)
+        position = 0 if rates is None else entry_position(rates, at)
+        return float(rates["Close"].iloc[position - 1]) if position else None
+
     def _price_in_usd(self, snapshot: dict | None) -> float | None:
         """Price of a quote in USD, in which the costs and limits are; None without an exchange rate."""
         price, currency = (snapshot or {}).get("price") or 0.0, (snapshot or {}).get("currency") or "USD"
@@ -196,7 +274,10 @@ class TradingSimulationEngine(TransactionCostModel):
             price, currency = price / 100, MINOR_UNITS[currency]
         if currency == "USD":
             return price
-        rate = (self._get_market_snapshot(f"{currency}USD=X") or {}).get("price")
+        if "usd_rate" in snapshot:
+            rate = snapshot["usd_rate"]
+        else:
+            rate = (self._get_market_snapshot(f"{currency}USD=X") or {}).get("price")
         return price * rate if rate else None
 
     def _calculate_decision(
@@ -400,20 +481,30 @@ class TradingSimulationEngine(TransactionCostModel):
         if existing and existing.decision and performance and performance.get("horizon_ended"):
             return self._finish_simulation(existing, actual_return_pct, divergence_pct)
 
+        ended, past = self._past_entry(prediction, bool(performance and performance.get("horizon_ended")))
+        if ended:
+            if self._opening_quote(existing):
+                # Only its result is missing; the rest would be worked out from today's market
+                return existing if actual_return_pct is None else self._finish_simulation(
+                    existing, actual_return_pct, divergence_pct)
+            if past is None:
+                logger.warning(f"Skipping simulation for {entity.entity_id}: no prices from the time of its prediction")
+                return existing
+
         # Convert numpy types to Python native types for PostgreSQL compatibility
         actual_return_pct = to_python_type(actual_return_pct)
         divergence_pct = to_python_type(divergence_pct)
         expected_return_pct = to_python_type(expected_return_pct)
         confidence = to_python_type(confidence)
 
-        regime = self._get_latest_regime(db)
+        regime = self._get_latest_regime(db, prediction.created_at) if past else self._get_latest_regime(db)
         volatility_regime = None
         regime_confidence = None
         if regime:
             volatility_regime = (regime.regime or {}).get("volatility")
             regime_confidence = (regime.regime_probabilities or {}).get("current_regime_confidence")
 
-        market_snapshot = self._get_market_snapshot(entity.entity_id)
+        market_snapshot = past.snapshot if past else self._get_market_snapshot(entity.entity_id)
         if market_snapshot is None and existing and existing.decision:
             # A failed download says nothing about the price. Treating it as an
             # invalid price replaced a stored trade with an empty "hold".
@@ -519,7 +610,7 @@ class TradingSimulationEngine(TransactionCostModel):
             risk_score=risk_score,
             confidence=confidence,
             horizon=prediction.horizon,
-            market_data_provider=self.market_data_provider,
+            market_data_provider=past or self.market_data_provider,
             ticker=entity.entity_id,
             price_usd=price_usd,
         )

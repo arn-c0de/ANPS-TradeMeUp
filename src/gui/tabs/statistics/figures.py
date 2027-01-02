@@ -101,7 +101,7 @@ def entity_sentiment_figure(entities: list[dict], limit: int = 15) -> go.Figure:
 
 def fill_gaps(counts: list[tuple], step: timedelta) -> list[tuple]:
     """Add the days or hours without articles, which the query does not return."""
-    known = {moment: count for moment, count in counts}
+    known = dict(counts)
     moment, last = min(known), max(known)
     filled = []
     while moment <= last:

@@ -10,7 +10,7 @@ from src.models.data_quality import MIN_ANALYSIS_QUALITY, DataQualityScore
 from src.models.database import utc_now
 from src.models.entities import NewsEntityMapping, NewsRelation, NewsTopic
 from src.models.news_fingerprint import NewsFingerprint
-from src.models.processed_news import ProcessedNews
+from src.models.processed_news import ProcessedNews, analysis_failed_sql
 from src.models.raw_news import RawNews
 
 # Tables whose rows point at raw_news.news_id. They have to be emptied before the
@@ -33,7 +33,7 @@ def processing_state():
     The statement has to outer join ProcessedNews and DataQualityScore.
     """
     return case(
-        (ProcessedNews.llm_metadata["fallback"].astext == "true", "failed"),
+        (analysis_failed_sql(), "failed"),
         (ProcessedNews.news_id.isnot(None), "analyzed"),
         (DataQualityScore.duplicate_of.isnot(None), "duplicate"),
         (DataQualityScore.quality_score < MIN_ANALYSIS_QUALITY, "skipped"),

@@ -1,6 +1,6 @@
 """Agent 1.5: Data Quality Agent - Validates and scores news quality."""
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 from langdetect import LangDetectException, detect
 from sqlalchemy import func, select
@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from src.models.data_quality import MIN_ANALYSIS_QUALITY, DataQualityScore
 from src.models.raw_news import RawNews
-from src.utils.news_identity import StoryIndex, StoryText
+from src.utils.news_identity import DUPLICATE_WINDOW, StoryIndex, StoryText
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +41,7 @@ class DataQualityAgent:
     MIN_WORD_COUNT = 50
     MAX_WORD_COUNT = 10000
     # Reprints of a story appear within this time
-    DUPLICATE_WINDOW = timedelta(days=2)
+    DUPLICATE_WINDOW = DUPLICATE_WINDOW
 
     def __init__(self):
         """
@@ -49,7 +49,6 @@ class DataQualityAgent:
 
         Note: Uses scoped sessions internally for better isolation.
         """
-        pass
 
     def _count_words(self, text: str) -> int:
         """Count words in text."""
@@ -97,7 +96,9 @@ class DataQualityAgent:
             logger.warning("Language detection failed")
             return "unknown", 0.0
 
-    def _check_duplicate_by_hash(self, db: Session, content_hash: str, news_id: str) -> str | None:
+    def _check_duplicate_by_hash(
+        self, db: Session, content_hash: str, news_id: str, published_at: datetime
+    ) -> str | None:
         """
         Check if article is duplicate by content hash.
 
@@ -105,13 +106,16 @@ class DataQualityAgent:
             db: Database session
             content_hash: SHA-256 hash of content
             news_id: Current article ID
+            published_at: Its publication; a later release can have the same text
 
         Returns:
             UUID of duplicate article if found, None otherwise
         """
         duplicate = db.scalar(select(RawNews).where(
             RawNews.content_hash == content_hash,
-            RawNews.news_id != news_id
+            RawNews.news_id != news_id,
+            RawNews.published_at.between(
+                published_at - self.DUPLICATE_WINDOW, published_at + self.DUPLICATE_WINDOW),
         ).limit(1))
 
         if duplicate:
@@ -145,15 +149,16 @@ class DataQualityAgent:
 
     def _build_story_index(self, db: Session, articles: list[RawNews]) -> StoryIndex:
         """Index the articles published around the same time as ``articles``."""
-        index = StoryIndex()
+        index = StoryIndex(self.DUPLICATE_WINDOW)
         if articles:
             published = [article.published_at for article in articles]
-            for news_id, title, full_text, source, fetched_at in db.execute(select(
-                RawNews.news_id, RawNews.title, RawNews.full_text, RawNews.source, RawNews.fetched_at
+            for news_id, title, full_text, source, fetched_at, published_at in db.execute(select(
+                RawNews.news_id, RawNews.title, RawNews.full_text, RawNews.source, RawNews.fetched_at,
+                RawNews.published_at,
             ).where(RawNews.published_at.between(
                 min(published) - self.DUPLICATE_WINDOW, max(published) + self.DUPLICATE_WINDOW
             ))):
-                index.add(news_id, (fetched_at, str(news_id)), StoryText(title, full_text, source))
+                index.add(news_id, (fetched_at, str(news_id)), StoryText(title, full_text, source), published_at)
         return index
 
     def calculate_quality_score(
@@ -259,7 +264,8 @@ class DataQualityAgent:
             quality_components.append(1.0)
 
         # 4. Duplicate detection by hash
-        duplicate_id = self._check_duplicate_by_hash(db, article.content_hash, str(article.news_id))
+        duplicate_id = self._check_duplicate_by_hash(
+            db, article.content_hash, str(article.news_id), article.published_at)
         if not duplicate_id:
             # Also check by URL
             duplicate_id = self._check_duplicate_by_url(db, article.url, str(article.news_id))
@@ -291,7 +297,7 @@ class DataQualityAgent:
 
         # Calculate overall quality score (weighted average)
         weights = [0.15, 0.15, 0.20, 0.30, 0.20]  # Sum = 1.0
-        quality_score = sum(c * w for c, w in zip(quality_components, weights))
+        quality_score = sum(c * w for c, w in zip(quality_components, weights, strict=True))
         if duplicate_id:
             # The other components alone can pass the threshold of the content analysis
             quality_score = 0.0
@@ -348,39 +354,6 @@ class DataQualityAgent:
                 created_at=datetime.now(UTC)
             )
             return quality_score
-
-    def process_article(self, news_id: str) -> DataQualityScore:
-        """
-        Process article and save quality assessment to database.
-
-        DEPRECATED: Use process_batch() for better performance.
-
-        Args:
-            news_id: UUID of article to process
-
-        Returns:
-            DataQualityScore object
-        """
-        from src.models.database import get_scoped_session
-
-        with get_scoped_session() as db:
-            try:
-                quality_score = self._process_article_no_commit(db, news_id)
-
-                if quality_score not in db:
-                    db.add(quality_score)
-
-                logger.info(
-                    f"Processed article {news_id}: "
-                    f"quality={quality_score.quality_score:.2f}, "
-                    f"valid={quality_score.validation_flags.get('is_valid', False)}"
-                )
-
-                return quality_score
-
-            except Exception as e:
-                logger.error(f"Error processing article {news_id}: {e}")
-                raise
 
     def process_batch(self, limit: int = 100) -> dict:
         """

@@ -9,10 +9,17 @@ from sqlalchemy import select
 from src.gui.utils.callbacks import handle_private_callback_error, safe_callback
 from src.gui.utils.icons import icon
 from src.gui.utils.ticks import live_callback, tab_tick
-from src.models.database import get_scoped_session
+from src.gui.utils.time_format import local_time
+from src.models.database import get_scoped_session, utc_now
 from src.models.predictions import Prediction
 from src.services.market_data import serve_stale
-from src.services.portfolio_advice import link_news, load_signals, make_plan
+from src.services.portfolio_advice import (
+    OrderRules,
+    link_news,
+    load_news_names,
+    make_plan,
+    unbooked_money,
+)
 from src.services.portfolio_ledger import plain_number
 from src.services.portfolio_valuation import (
     combine_brokers,
@@ -27,6 +34,7 @@ from src.services.portfolio_valuation import (
 from .advice import _advice, _for_entity, _settings
 from .common import _PERIODS, DEFAULT_BASE, TAB, _sum
 from .crisis import emergency_active, emergency_view
+from .entry import entry_plan
 from .news import holdings_news
 from .views import (
     _allocation,
@@ -79,7 +87,8 @@ def register_overview_callbacks(app) -> None:
         return (
             # Cash has no sector or name
             _metrics(holdings, realized, dividends,
-                     0.0 if sectors or text else portfolio.cash_value(brokers), base),
+                     0.0 if sectors or text else max(portfolio.cash_value(brokers) + unbooked_money(portfolio, brokers), 0.0),
+                     base),
             _holdings_table(_sorted(combine_brokers(holdings) if combine else holdings, sort_by),
                             _sum(h.value for h in holdings), base, empty=not portfolio.transactions),
             _allocation(holdings, base),
@@ -162,14 +171,14 @@ def register_advice_callbacks(app) -> None:
         [*_REFRESH, Input("portfolio-budget", "value"), Input("portfolio-limit-position", "value"),
          Input("portfolio-limit-sector", "value"), Input("portfolio-limit-risk", "value"),
          Input("portfolio-fee-order", "value"), Input("portfolio-whole-shares", "value"),
-         Input("portfolio-emergency-mode", "value")],
+         Input("portfolio-emergency-mode", "value"), Input("portfolio-emergency-needed", "value")],
         prevent_initial_call=True,
         on_error=handle_private_callback_error,
     )
     @serve_stale()
     def update_advice(_tick, _changed, base, budget, *settings):
-        *settings, mode = settings
-        return _advice(base, budget, *_settings(*settings), emergency_active(mode))
+        *settings, mode, needed = settings
+        return _advice(base, budget, *_settings(*settings), emergency_active(mode), None if budget is not None else needed)
 
     @live_callback(
         app, Output("portfolio-emergency", "children"),
@@ -184,6 +193,17 @@ def register_advice_callbacks(app) -> None:
     def update_emergency(_tick, _changed, base, mode, needed, *settings):
         return emergency_view(base, mode, needed, *_settings(*settings))
 
+    @live_callback(
+        app, Output("portfolio-entry", "children"),
+        [*_REFRESH, Input("portfolio-entry-market", "value"), Input("portfolio-budget", "value"),
+         Input("portfolio-emergency-needed", "value"), Input("portfolio-fee-order", "value")],
+        prevent_initial_call=True,
+        on_error=handle_private_callback_error,
+    )
+    @serve_stale()
+    def update_entry(_tick, _changed, base, market, budget, needed, fee):
+        return entry_plan(market, base, budget, needed, OrderRules(max(fee or 0, 0)))
+
     # Beside the body of the dialog, so that its export as an image leaves it out
     @app.callback(
         Output("prediction-portfolio", "children"),
@@ -191,7 +211,8 @@ def register_advice_callbacks(app) -> None:
         [State("portfolio-base", "value"), State("portfolio-budget", "value"),
          State("portfolio-limit-position", "value"), State("portfolio-limit-sector", "value"),
          State("portfolio-limit-risk", "value"), State("portfolio-fee-order", "value"),
-         State("portfolio-whole-shares", "value"), State("portfolio-emergency-mode", "value")],
+         State("portfolio-whole-shares", "value"), State("portfolio-emergency-mode", "value"),
+         State("portfolio-emergency-needed", "value")],
         # The text of the previous prediction must not stand beside the next one
         running=[(Output("prediction-portfolio", "style"), {"visibility": "hidden"}, {})],
         prevent_initial_call=True,
@@ -206,8 +227,9 @@ def register_advice_callbacks(app) -> None:
                                   .where(Prediction.prediction_id == shown["prediction_id"]))
         if entity_id is None:
             return None
-        *settings, mode = settings
-        plan = make_plan(base or DEFAULT_BASE, budget, *_settings(*settings), emergency_active(mode))
+        *settings, mode, needed = settings
+        plan = make_plan(base or DEFAULT_BASE, budget, *_settings(*settings), emergency_active(mode),
+                         local_time(utc_now()).date(), needed)
         if not plan.holdings and plan.budget <= 0 and not plan.cash:
             return None
         return dbc.Alert([icon("briefcase", "me-2"), html.Strong("Your portfolio: "),
@@ -230,8 +252,8 @@ def register_advice_callbacks(app) -> None:
             raise PreventUpdate
         keep = dash.no_update
         with get_scoped_session() as db:
-            signals = load_signals(db)
-        holdings = link_news(load_portfolio(DEFAULT_BASE).holdings, signals)
+            names = load_news_names(db)
+        holdings = link_news(load_portfolio(DEFAULT_BASE).holdings, names)
         known = {option["value"] for option in options or []}
         own = sorted({ticker for h in holdings for ticker in (h.symbol, h.prediction_ticker)} & known)
         if not own:

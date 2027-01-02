@@ -6,6 +6,12 @@ All notable changes to this project will be documented in this file.
 
 ## [1.0.6] - 2027-01-01
 
+### Changed (HTTPS only)
+- Docker publishes the dashboard and the API over HTTPS only, and plain HTTP is redirected. `run.sh` creates a
+  certificate authority for the installation; import `certs/ca/ca.crt` once in the browser. Filters and amounts that the
+  browser remembered for the HTTP address have to be entered again
+- `HTTPS_BIND=0.0.0.0` opens the dashboard to the local network. It does not start without `DASH_PASSWORD` then
+
 ### Added (calendar views, strategies and recommendations)
 - The Calendar switches between day, week, month, year and list. Back and forward follow the view, a field goes to any
   date, and month and year in the title open their view. The day shows trading hours and day trading times as bars
@@ -14,14 +20,119 @@ All notable changes to this project will be documented in this file.
   the 20 strategies that have no dates
 - Recommendations: what the predictions suggest to buy or sell at the next open, the last checked signals of the
   strategies and whether the predictions agree, and a verdict at reports and other events of a company. While the
-  predictions are no better than their yardstick, only the direction is shown
+  predictions are no better than their yardstick, or too few have ended to judge them, only the direction is shown, and
+  the Calendar says that there is nothing to do. Dates of strategies are marked as no signal
 - Rate decisions of the Bank of England, the Swiss National Bank and the Bank of Japan, US GDP with PCE inflation, and
   US retail sales for 2027
 - The filters by strategy, recommendation and region are remembered, and a note says why a chosen strategy is missing
 - On phones the filters are behind a button. The dashboard names the next rate decisions and economic data
+- The Calendar says how often 1 and 5 day predictions were right when a quarterly report, a Fed decision, US inflation or
+  the jobs report came before they ended, next to those without any of these and to buying everything
+- Reminders in every tab 10, 30 or 60 minutes before rate decisions, economic data and reports of held companies
+- The Calendar on phones: fewer rows of buttons above the month, swiping goes back and forward, a tapped day comes into view
 - Keys in the Calendar: arrows for back and forward, T for today, D, W, M, Y and L for the views
+- Zoom in the Calendar from the year to the month, week and day and back: with the mouse wheel over a month, week or day,
+  a pinch on the touchpad, the keys + and -, two fingers on a touch screen, or two buttons. The new view grows out of its place in the old one
+- The month in the Calendar has the numbers of the weeks, which open the week
+- Shift and the arrow keys move the selected day in the Calendar by a day or a week; week and year mark it
 - Many strategies on one day share a line, so that they do not hide the other events
 - New filters by strategy and recommendation, ready-made choices, and the active filters as buttons that remove them
+
+### Added (trade tab)
+- New tab Trade with everything the system suggests for the next session: what to sell and buy with amount and number
+  of shares, day trades from the one-day predictions with a stop, the signals of the strategies by stock, and the times
+  at which they trade. The money is given out once, and sources that do no better than their yardstick get no amounts.
+  The same goes for predictions, here and in the Portfolio tab, until 100 of them have ended and can be judged.
+  The tabs and the Calendar name the earliest day for that
+- It says how long a purchase is meant to last, and points out day trades and strategy signals for a stock that is to
+  be sold, which get no amount
+- Trades recorded since the cash balance was entered count against it in the tabs Trade and Portfolio, so the same money is not suggested twice, what was bought today is not suggested again, and
+  day trades that are expected to bring less than they cost get no amount
+- Money needed within a year is not spent on purchases from the news either. Purchases recorded as a day trade
+  are marked in their note and listed until they are sold, with a warning once their session is over,
+  also on the dashboard
+
+### Added (buying at low prices)
+- The crisis warning and a new card in the Portfolio tab show how far a market is below its high and which steps
+  (5, 10, 20 and 30%) were reached, with what buying in steps brought in the past. The card names an amount for the
+  own cash, draws the steps in a chart and compares eight markets. `scripts/evaluate_entry_rule.py` repeats the check
+
+### Added (screenshots)
+- `scripts/dev/render_screenshots.sh` renders the screenshots of the README from made-up data, in a temporary
+  database. New ones show the tabs Portfolio, Calendar, Strategies and Graph
+
+### Fixed (database connection)
+- An unreachable database no longer blocks for over two minutes per connection, but for 10 seconds
+- The test suite no longer hangs when a test redirects host names, nor writes its log messages to `system_logs`
+
+### Fixed (statistics)
+- The card with the index trends shows its content again instead of an error
+
+### Changed (crisis warning)
+- The warning on the dashboard is a single line with the level and its figures. A click on it opens the reasons,
+  articles and steps for buying
+
+### Fixed (logic errors)
+- Predictions: older articles are no longer skipped once the newest ones have their predictions
+- Companies: a server error of Yahoo no longer counts as an unknown ticker, only three failures in a row switch the
+  check off, BF.B and BF-B are one company, and tickers of up to 20 characters get prices and results
+- A model without results counts like an average one in the ensemble. Recurring reports are no longer taken for
+  reprints in a batch of many days. Correlations of companies that are no longer compared expire after a week
+- Strategies: Juneteenth is a holiday from 2022 and Martin Luther King Day from 1998 only, a CCI setup is used once,
+  and a half without trades no longer proves an edge. Results of earlier tests can change
+- Dashboard: "Resimulate Open" keeps amount, currency and filters, the button Prediction opens that of the company
+  shown, the calendar picks the top news per local day, and pasted trades refuse numbers such as 1.000
+- Simulations: a prediction simulated for the first time after its horizon has ended is entered at the close its
+  return counts from, with the volatility, volume, exchange rate and market regime of that time, not at today's price
+- Crisis level: labor strikes and headlines about the end of a war no longer count as alarming
+- Charts: with several charts side by side, an old click no longer selects another chart, opens a dialog or jumps to
+  the graph. Scrolled back charts have no hidden gaps, a failed download can be tried again, and saved levels return
+  after a database error. The volume fact includes the last day once the exchange has closed, and the line in the
+  other charts only marks the same bar if both exchanges have the same local time
+- News: a failed analysis no longer counts as neutral mood. Very long lists of authors and broken characters in an
+  answer of the model no longer stop an article or the log. Amazon is found in the news under its short name
+- Graph: roundups with many companies connect nobody, a shock takes the strongest path, an estimate disappears with
+  the news it was made from, and a topic counts all articles it lists
+- Databases: export and import of a time window include the older companies, articles and predictions that its
+  records need
+- Operation: `./run.sh test` fails if the tests did not run, a failed backup stops what follows, clearing the logs
+  keeps a stop request, and a skipped RSS fetch is no error
+- Backtest: rejected articles are not counted as open, and training ignores surprises scored later. "Always buying
+  instead" compares the same predictions
+- The calendar can go to a future date, and names of exported images have the local date
+- Short trading days in New York, such as the day after Thanksgiving: predictions made after the early close count
+  from the next session, and the calendar shows entries, exits and ends of predictions at 13:00
+- Strategies: monthly rules rank at the last close of a month and trade at the next open, as live signals do. The
+  Monday effect skips closed Mondays, the windows of expiry weeks and of "sell in May" have the days the strategy
+  names, and earnings strategies are only offered for US companies. Earlier backtests are marked as outdated
+- Trade tab and portfolio: day trades are matched in the order of the ledger and survive a split, an idea for a stock
+  that already has a suggestion gets no money twice, and days are local ones
+- News: regular releases with the same headline, such as those of the Fed, are no longer dropped as copies of the
+  last one (new migration). Earnings results that arrive later now reach the impact score, and a result exactly as
+  expected is no signal
+- Calibration counts many articles on one price move as one observation, so it starts later, and ensemble
+  predictions are calibrated as well. Slow rounds no longer shrink the correlation analysis
+- API: the time of a prediction is when it was made, also for filters and the count of the last 24 hours. It was the
+  time of the impact score
+- Crisis level: "Truce ends in Yemen war" and strikes of armies on a weekday count again, strikes of teachers do not
+- Graph and prediction details show a failed analysis as unknown mood, not as neutral
+- Statistics: companies and funds with the same name are no longer added up, and a click opens the right one. A quick
+  filter moves on when the page stays open over midnight, and the dialog of a stock finds results behind newer
+  predictions
+- Live Charts: the tools wrap on phones when several charts are open; the page was wider than the screen
+- Predictions: once the horizon has ended, the table shows the final return and result, not the live ones
+- Strategies: monthly and weekly rules no longer skip the period after a short month or a holiday; most trades of
+  March were missing. Old comparisons are marked as outdated on both pages
+- Training takes its samples from the whole period. With much news, the newest 1000 covered only a few days
+- Number fields read a pasted 0,125 as 0.125. Quotes do not stay current for an extra hour when the clocks go back, and
+  parallel downloads no longer break the price cache
+- Company reports: revenue given under an old and a new name is no longer lost
+
+### Changed (modern code)
+- The API uses annotated parameters with the same interface, durations come from a clock that cannot jump, and ruff
+  also checks for common mistakes (bugbear, comprehensions, FastAPI)
+- Removed code that nothing called: the unused portfolio risk calculation, the process utilities and about 20 methods
+  of agents and services
 
 ### Added (desktop icon)
 - `scripts/desktop/install.sh` puts an icon on the Linux desktop and in the start menu that opens the dashboard
@@ -71,6 +182,12 @@ All notable changes to this project will be documented in this file.
   the slowest part of several pages. The image has to be rebuilt once
 - The relationship graph, the ended and ending predictions of the calendar, and the comparison of strategies
   need a fraction of the time. Their results are the same
+- Tabs that only need to know which securities are held no longer combine all predictions for it. That happened
+  several times whenever the Calendar or the dashboard was refreshed
+- The news feed reads its articles with 3 queries instead of 103
+- Predictions and Simulations show 50 rows per page instead of the newest 200, so the browser has less to do with every
+  change. The older ones, which only filters could reach, are on the following pages
+- The HTTPS proxy compresses scripts and styles, so the first visit over the network loads far less
 
 ### Changed (date fields)
 - All date ranges work the same: the week starts on Monday, a single day can be picked, days after today are

@@ -231,5 +231,14 @@ def bounded_number(value: Any, low: float, high: float, default: float | None) -
 
 
 def plain_text(value: Any) -> str | None:
-    """Text from a language model as PostgreSQL accepts it: a string without NUL."""
-    return None if value is None else str(value).replace("\x00", "")
+    """Text from a language model as PostgreSQL accepts it: a string without NUL and half emojis."""
+    return None if value is None else encodable(str(value).replace("\x00", ""))
+
+
+def encodable(value: Any) -> Any:
+    """The same JSON value without lone surrogates, which JSON allows and UTF-8 does not."""
+    if isinstance(value, str):
+        return value.encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, dict):
+        return {encodable(key): encodable(item) for key, item in value.items()}
+    return [encodable(item) for item in value] if isinstance(value, list) else value

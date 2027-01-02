@@ -20,11 +20,11 @@ from src.services.portfolio_csv import (
     export_trades,
     form_number,
     import_rows,
-    parse_number,
     read_rows,
     trade_numbers,
 )
 from src.services.portfolio_ledger import (
+    DAY_TRADE_NOTE,
     PortfolioInputError,
     complete_amounts,
     delete_transaction,
@@ -35,7 +35,7 @@ from src.services.portfolio_ledger import (
 from src.services.portfolio_paste import read_positions
 from src.services.portfolio_valuation import quote_price, unusual_price
 
-from .common import _KIND_HELP
+from .common import _KIND_HELP, DAY_TRADE_PLACE
 from .forms import _dates_rows, _find_symbol, _paste_preview, _trade_total
 
 # Fields of the trade dialog, in the order of its callbacks
@@ -52,7 +52,7 @@ def register_trade_callbacks(app) -> None:
          *(Output(f"portfolio-{name}", "value") for name in _FORM)],
         [Input("portfolio-add", "n_clicks"),
          Input({"type": "portfolio-trade", "action": ALL, "symbol": ALL, "broker": ALL}, "n_clicks"),
-         Input({"type": "portfolio-order", "action": ALL, "symbol": ALL, "quantity": ALL, "price": ALL,
+         Input({"type": "portfolio-order", "place": ALL, "action": ALL, "symbol": ALL, "quantity": ALL, "price": ALL,
                 "currency": ALL, "broker": ALL}, "n_clicks"),
          Input({"type": "portfolio-edit", "index": ALL}, "n_clicks")],
         State("portfolio-base", "value"),
@@ -88,7 +88,8 @@ def register_trade_callbacks(app) -> None:
                            "broker": source["broker"] or None}
                 if source["type"] == "portfolio-order":
                     values |= {"quantity": form_number(source["quantity"]), "price": form_number(source["price"]),
-                               "trade-currency": source["currency"]}
+                               "trade-currency": source["currency"],
+                               "note": DAY_TRADE_NOTE if source["place"] == DAY_TRADE_PLACE else None}
                 elif latest:
                     values["trade-currency"] = latest.currency
             if values["symbol"] and (asset := db.get(PortfolioAsset, values["symbol"])):
@@ -308,7 +309,7 @@ def register_transfer_callbacks(app) -> None:
                     quotes[symbol] = quote
                 rows.append((line, {
                     "symbol": symbol, "broker": broker, "kind": "buy", "traded_on": traded_on,
-                    "quantity": parse_number(quantity), "price": parse_number(price), "currency": currency,
+                    **trade_numbers(quantity=quantity, price=price), "currency": currency,
                     "note": "Quantity and price estimated" if form == "gain" else None,
                 }))
             with get_scoped_session() as db:

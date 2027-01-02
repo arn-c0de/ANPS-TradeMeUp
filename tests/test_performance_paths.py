@@ -325,7 +325,7 @@ def test_symbol_without_data_is_retried_only_after_a_pause(monkeypatch):
 
 def test_failed_quote_falls_back_to_the_last_known_price(monkeypatch):
     provider = _provider(monkeypatch, fetch_quote=lambda *_: None)
-    old = {"price": 5.0, "timestamp": datetime.now() - timedelta(minutes=10)}
+    old = {"price": 5.0, "timestamp": datetime.now(UTC) - timedelta(minutes=10)}
     provider.cache["AAPL"] = old
     assert provider.get_live_price("AAPL") is old
     assert provider.get_live_price("AAPL") is old
@@ -496,7 +496,7 @@ def test_outdated_market_data_is_shown_while_it_is_renewed(monkeypatch):
     provider = _provider(
         monkeypatch,
         fetch_history=download("history", lambda: pd.DataFrame({"Close": [float(len(downloads))]})),
-        fetch_quote=download("quote", lambda: {"price": float(len(downloads)), "timestamp": datetime.now()}),
+        fetch_quote=download("quote", lambda: {"price": float(len(downloads)), "timestamp": datetime.now(UTC)}),
     )
     assert provider.get_live_price("ACME")["price"] == 1.0
     assert provider.get_historical_data("ACME")["Close"].tolist() == [2.0]
@@ -651,3 +651,74 @@ def test_failed_queries_are_not_kept(monkeypatch):
 
     assert [options(), options(), options()] == [[], [{"value": "ACME"}], [{"value": "ACME"}]]
     assert len(cache.values) == 1
+
+
+@pytest.mark.requires_database
+def test_news_feed_reads_no_article_on_its_own():
+    from sqlalchemy import event
+
+    from src.gui.tabs.news import get_news_feed
+    from src.models.processed_news import ProcessedNews
+
+    run, now = uuid.uuid4().hex, datetime.now(UTC)
+    with SessionLocal() as db, db.get_bind().connect() as connection:
+        outer = connection.begin()
+        statements = []
+        event.listen(connection, "before_cursor_execute", lambda *args: statements.append(args[2]))
+        try:
+            with SessionLocal(bind=connection) as own:
+                for i in range(5):
+                    news_id = uuid.uuid4()
+                    own.add(RawNews(news_id=news_id, source=run, title=f"{run}-{i}", full_text="x",
+                                    url=f"http://test/{run}{i}", content_hash=f"{run}{i}",
+                                    published_at=now, fetched_at=now))
+                    own.flush()
+                    own.add(ProcessedNews(news_id=news_id, sentiment={"overall": 0.8}))
+                own.flush()
+                statements.clear()
+                # A session on the same connection sees the rows, which are never committed
+                assert "Positive" in str(get_news_feed(connection, sources=[run]))
+        finally:
+            outer.rollback()
+    assert len(statements) <= 3  # the articles, their impact and their companies
+
+
+@pytest.mark.requires_database
+def test_names_for_linking_news_are_those_of_the_signals():
+    from src.agents.meta_strategy_agent import ENSEMBLE_MODEL_VERSION
+    from src.models.predictions import Prediction
+    from src.services.portfolio_advice import SIGNAL_MAX_AGE_DAYS, load_news_names, load_signals
+
+    run, now = uuid.uuid4().hex[:8].upper(), datetime.now(UTC)
+    usual = {"horizon": "5d", "created_at": now, "model_version": "test"}
+    cases = {
+        "GOOD": usual,
+        "SHORT": {**usual, "horizon": "1d"},
+        "OLD": {**usual, "created_at": now - timedelta(days=SIGNAL_MAX_AGE_DAYS + 1)},
+        "TWICE": {**usual, "model_version": ENSEMBLE_MODEL_VERSION},
+        "SECTOR": usual,
+    }
+    with SessionLocal() as db:
+        try:
+            for name, values in cases.items():
+                db.add(Entity(entity_id=f"{run}{name}", entity_name=f"Name {name}",
+                              entity_type="sector" if name == "SECTOR" else "company"))
+                db.flush()
+                db.add(Prediction(entity_id=f"{run}{name}", timestamp=now, confidence=0.5, expected_return={"mean": 1},
+                                  direction_probabilities={"up": 0.6, "flat": 0.2, "down": 0.2}, **values))
+            db.flush()
+            names, signals = load_news_names(db), load_signals(db)
+        finally:
+            db.rollback()
+    assert {key: (n.entity_id, n.name) for key, n in names.items()} == {
+        key: (s.entity_id, s.name) for key, s in signals.items()}
+    assert [key for key in names if key.startswith(run)] == [f"{run}GOOD"]
+
+
+@pytest.mark.requires_database
+def test_index_trends_count_the_predictions(monkeypatch):
+    from src.gui.tabs.statistics import stocks
+    from src.models.database import engine
+
+    monkeypatch.setattr(stocks, "_load_index_constituents", dict)
+    assert "No tracked stocks" in str(stocks.get_index_trends(engine))

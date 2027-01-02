@@ -38,7 +38,7 @@ def test_the_plan_counts_holdings_without_a_price(monkeypatch):
     from src.services import portfolio_advice
 
     monkeypatch.setattr(portfolio_advice, "load_portfolio", lambda base: SimpleNamespace(
-        holdings=_holdings(None), cash_value=lambda: 1_000.0, fx=None))
+        holdings=_holdings(None), cash_value=lambda: 1_000.0, cash=[], transactions=[], fx=None))
     monkeypatch.setattr(portfolio_advice, "get_scoped_session", lambda: nullcontext())
     monkeypatch.setattr(portfolio_advice, "load_signals", lambda db: {})
     monkeypatch.setattr(portfolio_advice, "load_hit_rate", lambda db: (0, None))

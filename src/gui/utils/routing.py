@@ -9,6 +9,7 @@ VALID_MAIN_TAB_IDS = {
     "simulations",
     "strategies",
     "portfolio",
+    "trade",
     "calendar",
     "statistics",
     "charts",

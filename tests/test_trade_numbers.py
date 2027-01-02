@@ -40,7 +40,7 @@ def test_the_dialog_shows_what_it_understood():
 @pytest.mark.skipif(not shutil.which("node"), reason="needs Node.js")
 def test_pasted_numbers():
     expected = {"12,5": "12.5", "1.234,56": "1234.56", "1,234.56": "1234.56", "-0,5": "-0.5",
-                "1,000": None, "12.5": None, "a,b": None}
+                "0,125": "0.125", "-0,125": "-0.125", "12345,678": "12345.678", "1,000": None, "-12,345": None, "12.5": None, "a,b": None}
     script = f"""
     global.window = {{}};
     global.document = {{addEventListener() {{}}}};

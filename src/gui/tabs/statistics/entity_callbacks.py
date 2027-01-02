@@ -156,7 +156,7 @@ def register_dialog_callbacks(app) -> None:
         if "entity-detail-btn" in trigger_id and detail_clicks and any(c for c in detail_clicks if c):
             # Earlier clicks stay counted, so only the trigger names the button
             if callback_context.triggered[0]["value"]:
-                return True, {"entity_name": parse_component_id(trigger_id)["index"]}
+                return True, {"entity_id": parse_component_id(trigger_id)["index"]}
         return dash.no_update, dash.no_update
 
     @app.callback(
@@ -167,9 +167,9 @@ def register_dialog_callbacks(app) -> None:
         prevent_initial_call=True
     )
     def update_entity_modal_content(entity_data, is_open):
-        if not is_open or not entity_data or "entity_name" not in entity_data:
+        if not is_open or not entity_data or "entity_id" not in entity_data:
             return dash.no_update, dash.no_update
-        title, body = get_entity_full_details(_engine, entity_data["entity_name"])
+        title, body = get_entity_full_details(_engine, entity_data["entity_id"])
         return title, body
 
     @app.callback(
@@ -204,10 +204,11 @@ def register_dialog_callbacks(app) -> None:
         Input({"type": "news-pred-detail-btn", "index": ALL}, "n_clicks"),
         [State({"type": "news-pred-detail-btn", "index": ALL}, "id"),
          State("prediction-modal", "is_open"),
-         State("entity-details-modal", "is_open")],
+         State("entity-details-modal", "is_open"),
+         State("selected-entity-store", "data")],
         prevent_initial_call=True
     )
-    def open_news_prediction_detail(n_clicks_list, button_ids, pred_modal_open, entity_modal_open):
+    def open_news_prediction_detail(n_clicks_list, button_ids, pred_modal_open, entity_modal_open, entity_data):
         if not n_clicks_list or not any(n_clicks_list):
             return dash.no_update, dash.no_update, dash.no_update, dash.no_update, dash.no_update
         ctx = dash.callback_context
@@ -216,10 +217,12 @@ def register_dialog_callbacks(app) -> None:
         news_id = parse_component_id(ctx.triggered[0]["prop_id"])["index"]
         try:
             with Session(_engine) as db:
-                # JSONB containment, served by idx_predictions_related_news_gin
+                # JSONB containment, served by idx_predictions_related_news_gin.
+                # An article can have predictions for several companies
                 matching_prediction = db.scalar(
                     select(Prediction)
-                    .where(Prediction.related_news_ids.contains([str(news_id)]))
+                    .where(Prediction.related_news_ids.contains([str(news_id)]),
+                           Prediction.entity_id == (entity_data or {}).get("entity_id"))
                     .order_by(Prediction.created_at)
                     .limit(1)
                 )

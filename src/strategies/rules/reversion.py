@@ -1,8 +1,8 @@
 """Buying weakness: mean reversion, panic, gaps and calm stocks."""
 import pandas as pd
 
-from src.strategies.rules.base import long_short, open_rule, price_rule, rank_rule
-from src.strategies.rules.trend import both_ends, new_month
+from src.strategies.rules.base import SHORTEST_MONTH, long_short, open_rule, price_rule, rank_rule
+from src.strategies.rules.trend import both_ends, month_end
 
 
 def rsi(close: pd.Series, length: int) -> pd.Series:
@@ -54,7 +54,7 @@ def high_volume_panic_reversal(bars):
                       & (bars["Volume"] >= before.mean() + 2 * before.std()))
 
 
-@rank_rule("weekly_short_term_reversal", hold=5)
+@rank_rule("weekly_short_term_reversal", hold=4)  # with 5, a week after a holiday was left out
 def weekly_short_term_reversal(closes):
     """Every week buys the fifth of the stocks that fell most in five sessions and sells the best fifth short."""
     week = pd.Series(closes.index.isocalendar().week.to_numpy(), index=closes.index)
@@ -63,11 +63,11 @@ def weekly_short_term_reversal(closes):
     return -both_ends(closes.pct_change(5, fill_method=None).rank(axis=1, pct=True), 0.2, last_of_week)
 
 
-@rank_rule("low_volatility_portfolio", hold=20)
+@rank_rule("low_volatility_portfolio", hold=SHORTEST_MONTH)
 def low_volatility_portfolio(closes):
     """Every month buys the fifth of the stocks with the smallest swings of the last year, in equal parts."""
     rank = closes.pct_change(fill_method=None).rolling(252).std().rank(axis=1, pct=True)
-    return (rank <= 0.2).astype(float).where(new_month(closes.index), 0.0)
+    return (rank <= 0.2).astype(float).where(month_end(closes.index), 0.0)
 
 
 def _gap(bars: pd.DataFrame) -> pd.Series:

@@ -75,6 +75,7 @@ models/*.joblib
 docker-compose.override.yml
 
 # Secrets & Credentials
+/certs/
 secrets/
 *.key
 *.pem

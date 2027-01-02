@@ -285,60 +285,6 @@ class CorrelationAnalysisAgent:
 
             return len(relationship_objects)
 
-    def detect_correlation_anomalies(
-        self,
-        db: Session,
-        entity_1: str,
-        entity_2: str,
-        window_days: int = 30
-    ) -> dict:
-        """
-        Detect unusual correlation patterns.
-
-        Args:
-            db: Database session
-            entity_1: First entity
-            entity_2: Second entity
-            window_days: Rolling window for anomaly detection
-
-        Returns:
-            Anomaly detection results
-        """
-        # Calculate correlation over different timeframes
-        corr_30d = self.calculate_price_correlation(db, entity_1, entity_2, 30)
-        corr_90d = self.calculate_price_correlation(db, entity_1, entity_2, 90)
-        corr_180d = self.calculate_price_correlation(db, entity_1, entity_2, 180)
-
-        if None in [corr_30d, corr_90d, corr_180d]:
-            return {
-                'anomaly_detected': False,
-                'reason': 'insufficient_data'
-            }
-
-        # Check for correlation breakdown
-        corr_change_30_90 = abs(corr_30d - corr_90d)
-        corr_change_90_180 = abs(corr_90d - corr_180d)
-
-        # Threshold: change > 0.3 is anomalous
-        if corr_change_30_90 > 0.3 or corr_change_90_180 > 0.3:
-            return {
-                'anomaly_detected': True,
-                'type': 'correlation_breakdown',
-                'corr_30d': corr_30d,
-                'corr_90d': corr_90d,
-                'corr_180d': corr_180d,
-                'change_30_90': corr_change_30_90,
-                'change_90_180': corr_change_90_180,
-                'severity': 'high' if max(corr_change_30_90, corr_change_90_180) > 0.5 else 'medium'
-            }
-
-        return {
-            'anomaly_detected': False,
-            'corr_30d': corr_30d,
-            'corr_90d': corr_90d,
-            'corr_180d': corr_180d
-        }
-
     def process_batch(self, limit: int = 10) -> dict:
         """
         Process batch of entities for correlation analysis.
@@ -381,6 +327,14 @@ class CorrelationAnalysisAgent:
             except Exception as e:
                 stats['errors'] += 1
                 logger.error(f"Error analyzing correlations for {entity_id}: {e}")
+
+        if bars:
+            # Companies that are no longer compared kept their last values forever
+            with get_scoped_session() as db:
+                db.execute(delete(EntityRelationship).where(
+                    EntityRelationship.relationship_type == 'correlation',
+                    EntityRelationship.created_at < datetime.now(UTC) - KEEP_UNCHECKED,
+                ))
 
         if stats['entities_processed']:
             stats['avg_relationships_per_entity'] = (

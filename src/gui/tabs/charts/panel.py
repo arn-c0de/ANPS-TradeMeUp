@@ -23,6 +23,7 @@ from src.gui.tabs.charts.price_figure import (
     MAX_COMPARED,
     build_compare_figure,
     build_price_figure,
+    last_bar_span,
     weekly_bars,
 )
 from src.gui.tabs.charts.quotes import load_quotes
@@ -31,6 +32,7 @@ from src.gui.utils.icons import direction_icon, icon, icon_text
 from src.gui.utils.price_format import format_change, format_price
 from src.gui.utils.time_format import local_time
 from src.services.market_data import market_data, period_covering
+from src.services.market_hours import EXCHANGES, last_close
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +98,10 @@ def load_bars(symbol: str, timeframe: str, extended: bool) -> tuple[pd.DataFrame
         return period, len(period), outdated
     manager = get_chart_data_manager()
     older = manager.get_cached_data(symbol, timeframe)
+    if older is not None:
+        older = manager.close_gap(symbol, timeframe, older, period)
+        if older is None:  # the older bars stay stored for the next attempt
+            return period, len(period), outdated
     # Newer values win, so the last bar keeps moving after scrolling back
     bars = manager.merge(older, period)
     manager.update_cached_data(symbol, timeframe, bars)
@@ -124,12 +130,24 @@ def change_base(symbol: str, timeframe: str, period: pd.DataFrame) -> tuple[floa
     return float(period["Close"].iloc[0]), f"Change over {TIMEFRAME_LABELS[timeframe]}"
 
 
-def volume_fact(period: pd.DataFrame) -> html.Span | None:
+def is_running(index: pd.DatetimeIndex, timeframe: str, now: datetime) -> bool:
+    """Whether the last bar still grows."""
+    if timeframe in INTRADAY_TIMEFRAMES:
+        span = last_bar_span(index, timeframe)
+        return span is None or now.timestamp() < span[1]
+    day = index[-1].date()
+    if day < (now if index.tz is None else now.astimezone(index.tz)).date():
+        return False
+    exchange = next((exchange for exchange in EXCHANGES if exchange.timezone == str(index.tz)), None)
+    closed = last_close(exchange, now) if exchange else None
+    return closed is None or closed.date() < day
+
+
+def volume_fact(period: pd.DataFrame, running: bool = True) -> html.Span | None:
     """Volume of the last finished bar against the average of the timeframe; indices have none."""
     if "Volume" not in period or len(period) < 3:
         return None
-    # The last bar is still growing while the exchange is open
-    finished = period["Volume"].iloc[:-1]
+    finished = period["Volume"].iloc[:-1] if running else period["Volume"]
     average = float(finished.mean())
     if not average > 0:
         return None
@@ -186,7 +204,7 @@ def _header(tab: dict, period: pd.DataFrame | None, base: tuple[float, str] | No
             html.Span(f"{format_change(change, last)}{percent}", className=f"chart-change {color}", title=description),
             html.Span(["High ", html.B(format_price(high, prefix), **{"data-high": high})], className="chart-fact"),
             html.Span(["Low ", html.B(format_price(low, prefix), **{"data-low": low})], className="chart-fact"),
-            volume_fact(period),
+            volume_fact(period, is_running(period.index, chart_timeframe(tab), datetime.now(UTC))),
             forecast_fact(tab["symbol"]),
         ]
     actions = []

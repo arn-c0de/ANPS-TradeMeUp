@@ -139,12 +139,6 @@ class ActivityLogger:
                           source="pipeline", component=f"Phase {phase_num}")
         self.log_activity("-" * 60, "INFO", source="pipeline")
 
-    def clear_logs(self):
-        if self.activity_log.exists():
-            self.activity_log.unlink()
-        if self.dashboard_log.exists():
-            self.dashboard_log.unlink()
-
     # ── internals ─────────────────────────────────────────────────────────────
 
     def _write_to_db(

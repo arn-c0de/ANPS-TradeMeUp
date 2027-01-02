@@ -7,6 +7,7 @@ from src.gui.utils.date_filter import date_range_picker
 from src.gui.utils.filter_reset import reset_button
 from src.gui.utils.icons import icon_text
 from src.gui.utils.key_figures import key_figure_row
+from src.gui.utils.tables import page_buttons
 
 
 def create_layout():
@@ -93,7 +94,8 @@ def create_layout():
                                 id="predictions-table",
                                 className="load-area",
                                 style={"maxHeight": "calc(100vh - 375px)", "minHeight": "320px", "overflow": "auto"}
-                            )
+                            ),
+                            page_buttons("predictions-pages"),
                         ], className="py-1")
                     ])
                 ], width=12)

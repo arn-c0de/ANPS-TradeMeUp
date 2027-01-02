@@ -13,10 +13,9 @@ import random
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, timedelta
 from statistics import mean
 from types import SimpleNamespace
-from zoneinfo import ZoneInfo
 
 import pandas as pd
 from scipy.stats import t as student_t
@@ -44,16 +43,25 @@ from src.services.horizon_outcomes import (
     naive_utc,
     normalize_daily_bars,
 )
+from src.utils.news_timing import (
+    DATE,
+    GOOGLE_NEWS_TIME,
+    OBSERVED,
+    PUBLICATION_PRECISION,
+    TIMESTAMP,
+    UNKNOWN,
+    UPDATED,
+    google_date_only,
+)
 from src.utils.prediction_math import direction_from_probabilities
 
-_GOOGLE_NEWS_TIME = ZoneInfo("America/Los_Angeles")
-DATABASE_SUFFIX = "_backtest"
 BENCHMARK = "SPY"
 
 # Raise it with every change that alters the result of a test, also in the agents that are
 # replayed. The dashboard then marks the results of earlier versions and can repeat them.
 # 2: market return over the days of the position, articles in the order they became known
-CALCULATION_VERSION = 2
+# 3: publication-time provenance and replay from observation when publication is uncertain
+CALCULATION_VERSION = 5
 
 VOLATILITY_INDEX = "^VIX"
 
@@ -160,6 +168,7 @@ class Sample:
     features: dict
     as_of: datetime
     outcomes: dict  # horizon -> SimpleNamespace(realised, market, resolved_at, day)
+    publication_precision: str = UNKNOWN
 
 
 @dataclass(frozen=True)
@@ -216,6 +225,14 @@ def market_return(closes: pd.Series, entry_day: date, exit_day: date) -> float |
     return after / before - 1
 
 
+def timing_of(news: RawNews) -> str:
+    metadata = news.metadata_
+    if isinstance(metadata, dict) and PUBLICATION_PRECISION in metadata:
+        precision = metadata[PUBLICATION_PRECISION]
+        return precision if precision in (TIMESTAMP, DATE, UPDATED, OBSERVED) else UNKNOWN
+    return DATE if google_date_only(news.source, news.published_at) else UNKNOWN
+
+
 def known_at(news: RawNews) -> datetime:
     """When an article was public for certain.
 
@@ -223,15 +240,20 @@ def known_at(news: RawNews) -> datetime:
     day is right, the time is not. Buying at the close of that day would use news
     of the evening, so such an article counts from the end of its day.
     """
-    local = news.published_at.astimezone(_GOOGLE_NEWS_TIME)
-    if "Google News" in (news.source or "") and local.time() == time.min:
+    precision = timing_of(news)
+    if precision == DATE and google_date_only(news.source, news.published_at):
+        local = news.published_at.astimezone(GOOGLE_NEWS_TIME)
         return (local + timedelta(days=1)).astimezone(UTC)  # wall clock, also when it changes
+    metadata = news.metadata_
+    if (news.fetched_at is not None and isinstance(metadata, dict) and PUBLICATION_PRECISION in metadata
+            and precision != TIMESTAMP):
+        return max(news.published_at, news.fetched_at)
     return news.published_at
 
 
 def load_samples(
     db: Session, start: datetime | None = None, end: datetime | None = None,
-    delay_minutes: int = DEFAULT_DELAY_MINUTES, now: datetime | None = None,
+    delay_minutes: int = DEFAULT_DELAY_MINUTES, now: datetime | None = None, *, exact_time: bool = False,
 ) -> tuple[list[Sample], dict]:
     """Articles published in ``[start, end)`` with their later returns, oldest first.
 
@@ -260,10 +282,14 @@ def load_samples(
     delay = timedelta(minutes=delay_minutes)
 
     samples, left_out, seen = [], defaultdict(int), set()
-    for mapping, news, processed, entity, quality, surprise in db.execute(stmt):
+    for mapping, news, processed, entity, quality, _surprise in db.execute(stmt):
         if mapping.mapping_id in seen:  # an article can have two rows of one kind
             continue
         seen.add(mapping.mapping_id)
+        precision = timing_of(news)
+        if exact_time and precision != TIMESTAMP:
+            left_out["publication time unavailable"] += 1
+            continue
         as_of = known_at(news) + delay
         history = bars.get(mapping.entity_id)
         if history is None or market is None or naive_utc(as_of) < history.index[0]:
@@ -298,6 +324,7 @@ def load_samples(
                 mapping.entity_id, mapping.news_id, as_of, placeholder),
             as_of=as_of,
             outcomes=outcomes,
+            publication_precision=precision,
         ))
     # Some articles count from later than their date, see known_at()
     samples.sort(key=lambda sample: sample.as_of)

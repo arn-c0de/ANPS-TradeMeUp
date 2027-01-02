@@ -23,6 +23,7 @@ import logging
 import os
 import sys
 import time
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote_plus
@@ -30,7 +31,7 @@ from urllib.parse import quote_plus
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from sqlalchemy import create_engine, func, select, text
+from sqlalchemy import and_, create_engine, func, select, text
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import OperationalError
 
@@ -308,7 +309,7 @@ def cmd_analyze(args, live: URL, target: URL) -> dict:
     if args.themes_only:
         return {"mapped_by_theme": _map_themes()}
     if args.stored_only:
-        return {"mapped": _map_stored(), "open": _open_articles()}
+        return {"mapped": _map_stored(), "open": _open_articles(args.start, args.end)}
 
     from src.agents.content_understanding_agent import ContentUnderstandingAgent
     from src.agents.entity_mapping_agent import EntityMappingAgent
@@ -351,7 +352,7 @@ def cmd_analyze(args, live: URL, target: URL) -> dict:
     surprises = SurpriseQuantificationAgent().process_batch(limit=500)["processed"]
     used = tokens() - start
     return {"analyzed": analyzed, "surprises": surprises, "tokens": used, "budget": args.max_tokens,
-            "budget_spent": used >= args.max_tokens, "open": _open_articles()}
+            "budget_spent": used >= args.max_tokens, "open": _open_articles(args.start, args.end)}
 
 
 def _evenly_over_days(db, articles: list, start=None, end=None) -> list:
@@ -449,13 +450,28 @@ def _forget_theme_mappings() -> None:
             row.llm_metadata = {k: v for k, v in row.llm_metadata.items() if k != BACKTEST_MARK}
 
 
-def _open_articles() -> int:
-    from src.models import ProcessedNews, RawNews
+def _is_open():
+    """Condition for articles that an analysis would still take: reprints and poor ones never are."""
+    from src.models import DataQualityScore, ProcessedNews, RawNews
+    from src.models.data_quality import MIN_ANALYSIS_QUALITY
+
+    return and_(
+        RawNews.news_id.not_in(select(ProcessedNews.news_id)),
+        RawNews.news_id.not_in(select(DataQualityScore.news_id).where(
+            DataQualityScore.quality_score < MIN_ANALYSIS_QUALITY)))
+
+
+def _open_articles(start=None, end=None) -> int:
+    from src.models import RawNews
     from src.models.database import SessionLocal
 
+    statement = select(func.count()).select_from(RawNews).where(_is_open())
+    if start:
+        statement = statement.where(RawNews.published_at >= start)
+    if end:
+        statement = statement.where(RawNews.published_at < end)
     with SessionLocal() as db:
-        return db.scalar(select(func.count()).select_from(RawNews).where(
-            ~select(ProcessedNews.news_id).where(ProcessedNews.news_id == RawNews.news_id).exists()))
+        return db.scalar(statement)
 
 
 def cmd_prices(args, live: URL, target: URL) -> dict:
@@ -536,11 +552,12 @@ def cmd_status(args, live: URL, target: URL) -> dict:
     month = func.to_char(RawNews.published_at, "YYYY-MM")
     with SessionLocal() as db:
         months = {
-            name: {"articles": articles, "analyzed": analyzed, "with_entities": mapped}
-            for name, articles, analyzed, mapped in db.execute(
+            name: {"articles": articles, "analyzed": analyzed, "with_entities": mapped, "open": still_open}
+            for name, articles, analyzed, mapped, still_open in db.execute(
                 select(month, func.count(),
                        func.count().filter(RawNews.news_id.in_(select(ProcessedNews.news_id))),
-                       func.count().filter(RawNews.news_id.in_(select(NewsEntityMapping.news_id))))
+                       func.count().filter(RawNews.news_id.in_(select(NewsEntityMapping.news_id))),
+                       func.count().filter(_is_open()))
                 .group_by(month).order_by(month))}
         tickers, newest = db.execute(select(
             func.count(MarketData.ticker.distinct()), func.max(MarketData.timestamp))).one()
@@ -582,16 +599,21 @@ def _parameters(items: list[str]) -> dict[str, float]:
     return result
 
 
-def _load(start, end, delay):
+def _load(start, end, delay, *, exact_time: bool = False):
     from src.models.database import SessionLocal
     from src.services.backtest import load_samples
 
     with SessionLocal() as db:
-        samples, left_out = load_samples(db, start, end, delay)
+        samples, left_out = load_samples(db, start, end, delay, exact_time=exact_time)
     if not samples:
         raise UsageError(f"nothing to evaluate in this period (left out: {left_out or 'no articles'}) "
                          "- see the status command")
     return samples, left_out
+
+
+def _timing_details(samples, exact_time: bool) -> dict:
+    return {"exact_time": exact_time,
+            "publication_timing": dict(Counter(sample.publication_precision for sample in samples))}
 
 
 def cmd_run(args, live: URL, target: URL) -> dict:
@@ -607,13 +629,13 @@ def cmd_run(args, live: URL, target: URL) -> dict:
 
     parameters = _parameters(args.set)
     border = holdout_start(args.holdout_days)
-    samples, left_out = _load(args.start, min(args.end or border, border), args.delay)
+    samples, left_out = _load(args.start, min(args.end or border, border), args.delay, exact_time=args.exact_time)
     trades = before_holdout(replay(samples, parameters, args.delay), border)
     cards = summarize(trades, args.cost)
-    _record("run", parameters=parameters, net_bps={h: c.get("net_bps") for h, c in cards.items()})
+    _record("run", parameters=parameters, exact_time=args.exact_time, net_bps={h: c.get("net_bps") for h, c in cards.items()})
     return {"period": [f"{samples[0].as_of:%Y-%m-%d}", f"{samples[-1].as_of:%Y-%m-%d}"],
             "samples": len(samples), "left_out": left_out, "parameters": parameters,
-            "horizon": args.horizon, "horizons": cards,
+            "horizon": args.horizon, "horizons": cards, **_timing_details(samples, args.exact_time),
             "by_day": by_day(trades, args.horizon, args.cost), "by_event_type": by_event_type(trades, args.horizon, args.cost)}
 
 
@@ -623,10 +645,11 @@ def cmd_tune(args, live: URL, target: URL) -> dict:
 
     grid = dict(parse_parameter(item) for item in args.grid)
     border = holdout_start(args.holdout_days)
-    samples, _ = _load(args.start, min(args.end or border, border), args.delay)
+    samples, left_out = _load(args.start, min(args.end or border, border), args.delay, exact_time=args.exact_time)
     result = tune(samples, grid, args.horizon, border, args.cost, args.delay)
     result["results"] = result["results"][:args.top]
-    _record("tune", grid=grid, horizon=args.horizon, combinations=result["combinations"],
+    result.update(left_out=left_out, **_timing_details(samples, args.exact_time))
+    _record("tune", grid=grid, horizon=args.horizon, combinations=result["combinations"], exact_time=args.exact_time,
             recommended=result["recommended"])
     return result
 
@@ -639,7 +662,7 @@ def cmd_verify(args, live: URL, target: URL) -> dict:
     if not parameters:
         raise UsageError("verify needs the parameters to check: --set name=value")
     border = holdout_start(args.holdout_days)
-    samples, left_out = _load(border, None, args.delay)
+    samples, left_out = _load(border, None, args.delay, exact_time=args.exact_time)
     days = len({sample.outcomes["1d"].day for sample in samples if "1d" in sample.outcomes})
     if days < MIN_DAYS:
         # Looking would use the holdout up without an answer
@@ -647,9 +670,10 @@ def cmd_verify(args, live: URL, target: URL) -> dict:
                          "needed - nothing was checked; analyse more recent news first")
     earlier = sum(e["command"] == "verify" for e in _experiments())
     result = compare(samples, parameters, args.cost, args.delay)
-    _record("verify", parameters=parameters, verdict={h: r["verdict"] for h, r in result.items()})
+    _record("verify", parameters=parameters, exact_time=args.exact_time, verdict={h: r["verdict"] for h, r in result.items()})
     return {"holdout_from": f"{border:%Y-%m-%d}", "samples": len(samples), "left_out": left_out,
-            "parameters": parameters, "earlier_holdout_checks": earlier, "horizons": result}
+            "parameters": parameters, "earlier_holdout_checks": earlier, "horizons": result,
+            **_timing_details(samples, args.exact_time)}
 
 
 def _missing_database() -> str | None:
@@ -727,18 +751,36 @@ def cmd_strategies(args, live, target) -> dict:
 
 
 def cmd_portfolios(args, live, target) -> dict:
-    """Compare listed strategy ETFs over one complete calendar year."""
+    """Compare listed strategy ETFs over completed calendar years."""
     from src.services.market_hours import EXCHANGES, last_session_day
     from src.services.price_archive import load_bars
-    from src.strategies.portfolio_comparison import ETF_PAIRS, compare_etfs, year_bounds
+    from src.strategies.portfolio_comparison import (
+        ETF_PAIRS,
+        compare_etfs,
+        compare_years,
+        year_bounds,
+    )
 
     last = last_session_day(next(exchange for exchange in EXCHANGES if exchange.code == "NYC"), datetime.now(UTC))
-    if args.year > last.year or year_bounds(args.year)[1].date() > last:
+    first = args.start_year if args.start_year is not None else args.year
+    if first > args.year:
+        raise UsageError("the first year must be at or before the final year")
+    if args.year > last.year:
         raise UsageError("choose a completed trading year")
+    end = year_bounds(args.year)[1].date()
+    if end > last:
+        raise UsageError("choose a completed trading year")
+    year_bounds(first)
     symbols = {symbol for pair in ETF_PAIRS.values() for symbol in pair}
-    result = compare_etfs(load_bars(symbols, "max", until=last), args.year)
-    if all("reason" in row for row in result["rows"].values()):
-        raise UsageError(f"no ETF pair has a complete price history for {args.year}")
+    bars = load_bars(symbols, "max", until=last, required_close=end)
+    if args.start_year is None:
+        result = compare_etfs(bars, args.year)
+        if all("reason" in row for row in result["rows"].values()):
+            raise UsageError(f"no ETF pair has a complete price history for {args.year}")
+        return result
+    result = compare_years(bars, first, args.year)
+    if not any(row["complete_years"] for row in result["rows"].values()):
+        raise UsageError(f"no ETF pair has a complete calendar year from {first} to {args.year}")
     return result
 
 
@@ -780,6 +822,10 @@ def _card_line(horizon: str, card: dict) -> str:
 
 
 def show(command: str, result: dict) -> None:
+    if "publication_timing" in result:
+        counts = ", ".join(f"{name}: {count}" for name, count in sorted(result["publication_timing"].items()))
+        scope = "source-stamped articles only" if result["exact_time"] else "all timing types"
+        print(f"Publication timing ({scope}): {counts}")
     if command == "run":
         print(f"{result['samples']} article-ticker pairs, {' to '.join(result['period'])}, "
               f"left out: {result['left_out'] or 'none'}")
@@ -818,16 +864,29 @@ def show(command: str, result: dict) -> None:
             print(f"  {name:36} alone {_short_card(row['alone'])}")
             print(f"  {'':36} both  {_short_card(row['together'])}  -> {row['verdict']}")
     elif command == "portfolios":
-        print(f"USD total returns, {result['from']} to {result['to']}")
-        for name, row in result["rows"].items():
-            label = f"{name:28} {row['fund']}/{row['benchmark']}"
-            if "reason" in row:
-                print(f"{label}: {row['reason']}")
-                continue
-            print(f"{label}: {row['fund_return']:+.2%} vs {row['benchmark_return']:+.2%}"
-                  f"  ({100 * row['excess_return']:+.2f} pp)")
+        for year in result.get("years", [result]):
+            _show_portfolio_year(year)
+        if "years" in result:
+            print("Full-period annualized returns")
+            for name, row in result["rows"].items():
+                coverage = f"{row['years_ahead']}/{len(row['complete_years'])} complete years ahead"
+                if "reason" in row:
+                    print(f"{name:28} {coverage}  ({row['reason']})")
+                else:
+                    print(f"{name:28} {row['fund_annualized']:+.2%} vs {row['benchmark_annualized']:+.2%}  {coverage}")
     else:
         print(json.dumps(result, indent=2, ensure_ascii=False))
+
+
+def _show_portfolio_year(result: dict) -> None:
+    print(f"USD total returns, {result['from']} to {result['to']}")
+    for name, row in result["rows"].items():
+        label = f"{name:28} {row['fund']}/{row['benchmark']}"
+        if "reason" in row:
+            print(f"{label}: {row['reason']}")
+            continue
+        print(f"{label}: {row['fund_return']:+.2%} vs {row['benchmark_return']:+.2%}"
+              f"  ({100 * row['excess_return']:+.2f} pp)")
 
 
 def _short_card(card: dict) -> str:
@@ -885,11 +944,15 @@ def build_parser() -> argparse.ArgumentParser:
     strategies.add_argument("--only", metavar="ID,ID", help="strategies to test (default: all with a rule)")
     strategies.add_argument("--horizon", choices=("1d", "5d", "20d"), default="5d",
                             help="of the news trades (default 5d)")
-    add("portfolios", cmd_portfolios, "calendar-year comparisons of listed strategy ETFs").add_argument(
-        "--year", type=int, required=True, help="completed calendar year")
+    portfolios = add("portfolios", cmd_portfolios, "calendar-year comparisons of listed strategy ETFs")
+    portfolios.add_argument("--year", type=int, required=True, help="final completed calendar year")
+    portfolios.add_argument("--start-year", type=int, help="first year of a multi-year comparison")
     add("signals", cmd_signals, "what the strategies would trade at the next open")
     verify = add("verify", cmd_verify, "final check on the newest days", evaluation=True)
     verify.add_argument("--set", action="append", metavar="NAME=VALUE")
+    for evaluation in (run, tuning, verify):
+        evaluation.add_argument("--exact-time", action="store_true",
+                                help="keep only articles with a recorded source publication time")
     return parser
 
 
@@ -909,7 +972,7 @@ def main(argv: list[str] | None = None) -> int:
                     cmd_init(args, live, target)
                 require_backtest_database()
             if args.command in DATA_COMMANDS:
-                lock = lock_data()  # noqa: F841 - held until the process ends
+                lock = lock_data()
                 cmd_init(args, live, target)
             elif args.command == "init" and _reachable(target):
                 require_backtest_database()

@@ -7,6 +7,7 @@ from dash import Input, Output, State, html
 from dash.exceptions import PreventUpdate
 
 from src.gui.utils.callbacks import safe_callback
+from src.gui.utils.date_filter import follow_today
 from src.gui.utils.plot_theme import message_figure
 from src.gui.utils.ticks import live_callback, tab_tick
 from src.models.database import engine as _engine
@@ -23,7 +24,12 @@ from .charts import (
 from .entities import get_top_entities_list
 from .metrics import get_statistics_metrics
 from .stocks import get_index_trends
-from .utils import LOAD_FAILED, _filter_after_date_change, _resolve_stats_date_range
+from .utils import (
+    LOAD_FAILED,
+    _filter_after_date_change,
+    _range_after_midnight,
+    _resolve_stats_date_range,
+)
 
 
 def register_overview_callbacks(app) -> None:
@@ -185,6 +191,21 @@ def register_filter_callbacks(app) -> None:
         elif trigger_id in ("quick-all", "stats-reset-filter"):
             return None, None, "all"
         raise PreventUpdate
+
+    # A page left open over midnight: a quick filter moves as a whole, other dates only at their end
+    @app.callback(
+        [Output("stats-date-range", "start_date", allow_duplicate=True),
+         Output("stats-date-range", "end_date", allow_duplicate=True)],
+        tab_tick("statistics"),
+        [State("stats-date-range", "start_date"),
+         State("stats-date-range", "end_date"),
+         State("active-filter-store", "data")],
+        prevent_initial_call=True,
+    )
+    def move_quick_filter(_tick, start_date, end_date, active_filter):
+        return _range_after_midnight(start_date, end_date, active_filter) or (dash.no_update, dash.no_update)
+
+    follow_today(app, "stats-date-range", "statistics", unless="active-filter-store")
 
     @app.callback(
         Output("active-filter-store", "data", allow_duplicate=True),

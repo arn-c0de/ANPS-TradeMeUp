@@ -29,18 +29,3 @@ class TradingSimulationAgent:
     def refresh_simulation(self, simulation_id: str) -> bool:
         """Refresh/recalculate a simulation by ID."""
         return self.engine.refresh_simulation(simulation_id)
-
-    def create_simulations(
-        self,
-        entity_filter=None,
-        horizon_filter=None,
-        date_range=None,
-        limit: int = 100,
-    ) -> dict:
-        """Create simulations from predictions with filters."""
-        return self.engine.create_simulations_from_predictions(
-            entity_filter=entity_filter,
-            horizon_filter=horizon_filter,
-            date_range=date_range,
-            limit=limit,
-        )

@@ -1,6 +1,7 @@
 """Statistics tab: data of the charts."""
 
 import logging
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, select, text
@@ -155,9 +156,10 @@ def _sentiment_window_start(timeframe: str):
 
 def _average_sentiment_per_entity(entity_stats: dict) -> list:
     """Per-entity averages for the chart, sorted descending."""
+    names = Counter(stats['name'] for stats in entity_stats.values())
     averages = [
-        {'entity': name, 'avg_sentiment': round(stats['avg'], 6), 'count': stats['total']}
-        for name, stats in entity_stats.items()
+        {'entity': stats['name'] if names[stats['name']] == 1 else f"{stats['name']} ({entity_id})", 'avg_sentiment': round(stats['avg'], 6), 'count': stats['total']}
+        for entity_id, stats in entity_stats.items()
         if stats['total'] > 0
     ]
     # The database sums floats in any order: without rounding and a tie-break, the

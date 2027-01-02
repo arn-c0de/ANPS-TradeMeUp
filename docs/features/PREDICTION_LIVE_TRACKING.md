@@ -78,6 +78,7 @@ The MarketDataProvider caches price data for 60 seconds (default) and falls back
 Columns in the predictions overview:
 1. **📊 Live Return**: Return since the prediction (color-coded)
 2. **✓/✗ Result**: Whether the buy/sell would have worked
+   Once the horizon has ended, both columns show the final values; the details keep the live return
 3. **📈 24h**: 24-hour performance
 
 ### Detail Modal

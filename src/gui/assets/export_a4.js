@@ -170,7 +170,7 @@
                 // Create download link
                 const url = URL.createObjectURL(blob);
                 const link = document.createElement('a');
-                const timestamp = new Date().toISOString().split('T')[0]; // YYYY-MM-DD
+                const timestamp = new Date().toLocaleDateString('sv-SE'); // local YYYY-MM-DD
                 const filename = `${getPredictionTitle()}_${timestamp}.png`;
 
                 link.href = url;

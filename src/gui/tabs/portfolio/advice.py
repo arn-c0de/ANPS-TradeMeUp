@@ -1,6 +1,6 @@
 """Portfolio tab: suggestions and what they are based on."""
 
-from datetime import datetime
+from datetime import date, datetime
 
 import dash_bootstrap_components as dbc
 from dash import html
@@ -8,9 +8,10 @@ from dash import html
 from src.gui.utils.icons import direction_icon, icon_text
 from src.gui.utils.price_format import format_money
 from src.gui.utils.time_format import local_time
-from src.models.database import get_scoped_session
+from src.models.database import get_scoped_session, utc_now
 from src.services.market_crisis import load_situation
 from src.services.market_data import serve_stale
+from src.services.market_entry import load_entries
 from src.services.portfolio_advice import (
     ACTIVITY_DAYS,
     BUY_SCORE,
@@ -25,6 +26,7 @@ from src.services.portfolio_advice import (
     OrderRules,
     Plan,
     effective_positions,
+    judged_from,
     load_activity,
     load_evidence,
     load_headlines,
@@ -32,6 +34,7 @@ from src.services.portfolio_advice import (
     may_be_luck,
     sector_values,
     signals_fail,
+    waiting_time,
     yardstick,
 )
 from src.services.portfolio_ledger import plain_number
@@ -43,7 +46,7 @@ from src.services.portfolio_valuation import (
 )
 from src.utils.urls import public_web_link
 
-from .common import _ACTIONS, DEFAULT_BASE, _security, _shares, _table, _why
+from .common import _ACTIONS, DEFAULT_BASE, TAB, _security, _shares, _table, _why
 
 
 def _form_number(value: float) -> str:
@@ -52,14 +55,14 @@ def _form_number(value: float) -> str:
 
 
 def _record_button(action: str, symbol: str, amount: float, price: float | None, base: str,
-                   brokers: tuple[str, ...] = ()) -> dbc.Button | None:
-    """Opens the trade form with a suggestion filled in."""
+                   brokers: tuple[str, ...] = (), place: str = TAB) -> dbc.Button | None:
+    """Opens the trade form with a suggestion filled in. ``place`` keeps the ids of two tabs apart."""
     if not price:
         return None
     return dbc.Button(
         icon_text("plus", "Record"), size="sm", color="secondary", outline=True,
         title="Opens the trade form with these numbers. Nothing is ordered at your broker.",
-        id={"type": "portfolio-order", "action": action, "symbol": symbol,
+        id={"type": "portfolio-order", "place": place, "action": action, "symbol": symbol,
             # As precise as trades are stored: a rounded quantity can exceed what is held
             "quantity": _form_number(amount / price), "price": _form_number(round(price, 4) if price >= 1 else price),
             "currency": base, "broker": brokers[0] if len(brokers) == 1 else ""})
@@ -106,8 +109,9 @@ def _advice_reasons(item, plan: Plan) -> list[str]:
                 "is worth its fees." if not holding.is_fund and share > limits.position else
                 "There are no recent predictions for it, and it is within your limits.", limit]
     if signal.score <= REDUCE_SCORE:
-        return ["The news signal is negative, but the predictions were recently no better than "
-                f"{plan.yardstick}. That is no reason to sell.", limit]
+        if not plan.unproven:
+            return ["The news signal is negative, but the holding is worth no more than the fee of a sale.", limit]
+        return [f"The news signal is negative, but {plan.doubt}. That is no reason to sell.", limit]
     if signal.score < BUY_SCORE:
         return ["The news signal is neither positive nor negative enough to act.", limit]
     return ["The news signal is positive, but there is no purchase: " + plan.obstacle(Candidate(
@@ -150,12 +154,12 @@ def _advice_row(item, headlines: dict, evidence: dict, plan: Plan, base: str) ->
     ])
 
 
-def _hit_rate_note(count: int, rate: float | None, always_up: float | None = None) -> dbc.Alert:
+def _hit_rate_note(count: int, rate: float | None, always_up: float | None = None, judged: date | None = None) -> dbc.Alert:
     period = f"in the last {HIT_RATE_DAYS} days"
     if count < MIN_SCORED:
         return dbc.Alert(
-            f"Only {count} predictions of a rise or fall ended {period}. That is too few to tell whether these signals "
-            "work, so treat the amounts as a starting point for your own research.", color="warning")
+            f"Only {count} predictions of a rise or fall ended {period}. It takes {MIN_SCORED} to tell whether these "
+            f"signals work. {waiting_time(judged)} Until then no amounts for purchases are shown, and bad news are no reason to sell.", color="warning")
     text = f"{rate:.0%} of {count:,} predictions of a rise or fall that ended {period} had the right direction."
     if signals_fail(count, rate, always_up):
         return dbc.Alert(f"{text} That is no better than {yardstick(always_up)}, so no amounts for purchases are shown, "
@@ -216,6 +220,7 @@ def _diversification(holdings: list[Holding], ideas: list, limits: Limits, capit
 def preload_prices() -> None:
     """Load what the tab needs from Yahoo, so that it opens without waiting."""
     with serve_stale():
+        load_entries(utc_now().date())
         portfolio = load_portfolio(DEFAULT_BASE)
         if portfolio.holdings:
             value_history(portfolio)
@@ -238,7 +243,9 @@ def _for_entity(plan: Plan, entity_id: str, base: str) -> list:
         if label:
             return [*parts, html.Strong([label, format_money(item.amount, base)]),
                     f", {_shares(item.amount, holding.value / holding.quantity)}."]
-        if signal and signal.score >= BUY_SCORE and not plan.failing:
+        if signal and signal.score >= BUY_SCORE and not plan.unproven:
+            if holding.symbol in plan.bought:
+                return [*parts, html.Strong("Hold."), " You bought it today."]
             if plan.paused:
                 return [*parts, html.Strong("Hold."), " Purchases are paused by the emergency mode."]
             return [*parts, html.Strong("Hold."), " The signal is positive, but your money or limits allow no purchase."]
@@ -261,8 +268,9 @@ def _for_entity(plan: Plan, entity_id: str, base: str) -> list:
     return ["You do not hold it. ", html.Strong("No purchase: "), reason]
 
 
-def _advice(base: str, budget: float | None, limits: Limits, rules: OrderRules, paused: bool = False):
-    plan = make_plan(base, budget, limits, rules, paused)
+def _advice(base: str, budget: float | None, limits: Limits, rules: OrderRules, paused: bool = False,
+            reserve: float | None = None):
+    plan = make_plan(base, budget, limits, rules, paused, local_time(utc_now()).date(), reserve)
     holdings, ideas, advice, orders = plan.holdings, plan.ideas, plan.advice, plan.orders
     budget, cash, spent = plan.budget, plan.cash, plan.spent
     hit_count, hit_rate = plan.hit_count, plan.hit_rate
@@ -271,8 +279,9 @@ def _advice(base: str, budget: float | None, limits: Limits, rules: OrderRules, 
         headlines = load_headlines(db, shown)
         evidence = load_evidence(db, shown)
         activity = load_activity(db)
+        judged = judged_from(db, hit_count) if hit_count < MIN_SCORED else None
 
-    if plan.failing:
+    if plan.unproven:
         money = ""
     elif plan.paused:
         money = "Purchases are paused by the emergency mode above."
@@ -286,10 +295,12 @@ def _advice(base: str, budget: float | None, limits: Limits, rules: OrderRules, 
             money += (f" {format_money(budget - spent - plan.fees, base)} stays as cash, because no further "
                       "purchase fits your limits, the signals and the smallest order of "
                       f"{format_money(rules.smallest, base)}.")
+    if (reserve or 0) > 0 and not plan.unproven and not plan.paused and budget < cash:
+        money += f" {format_money(min(reserve, cash), base)} is kept back, as you need it within a year."
     if 0 < cash < budget:
         money += f" That is more than the {format_money(cash, base)} you have in cash."
     return html.Div([
-        _hit_rate_note(hit_count, hit_rate, plan.always_up),
+        _hit_rate_note(hit_count, hit_rate, plan.always_up, judged),
         _activity_note(*activity),
         html.P(f"{money} This section always covers all brokers, whatever the filter above says.",
                className="small text-muted"),

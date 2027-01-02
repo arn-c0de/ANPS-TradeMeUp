@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from src.models.entities import Entity
 from src.models.predictions import Prediction, PredictionOutcome
-from src.services.market_data import period_covering
+from src.services.market_data import MAX_SYMBOL_LENGTH, period_covering
 from src.utils.prediction_math import (
     direction_was_correct,
     get_actual_direction,
@@ -108,7 +108,7 @@ class PredictionPerformanceService:
             if ticker.startswith('$'):
                 logger.debug(f"Skipping crypto ticker: {ticker}")
                 return None
-            if ticker.upper() in invalid_tickers or len(ticker) > 10:
+            if ticker.upper() in invalid_tickers or len(ticker) > MAX_SYMBOL_LENGTH:
                 logger.debug(f"Skipping invalid ticker: {ticker}")
                 return None
 

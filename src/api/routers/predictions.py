@@ -1,14 +1,14 @@
 """API endpoints for predictions."""
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import Numeric, case, cast, func, select
-from sqlalchemy.orm import Session
 
-from src.api.database import get_api_db
+from src.api.database import ApiSession
 from src.api.date_range import DateBound, range_bounds
 from src.api.parameters import DatabaseText
 from src.models.entities import Entity
@@ -24,7 +24,7 @@ class PredictionResponse(BaseModel):
     prediction_id: str
     entity_id: str
     entity_name: str | None = None
-    timestamp: datetime
+    timestamp: datetime  # when it was made; its horizon starts here
     horizon: str
     direction_probabilities: dict
     expected_return: dict
@@ -36,13 +36,13 @@ class PredictionResponse(BaseModel):
 
 @router.get("/", response_model=list[PredictionResponse])
 def list_predictions(
-    entity_id: DatabaseText | None = Query(None, max_length=50, description="Filter by entity"),
-    min_confidence: float = Query(0.0, ge=0.0, le=1.0, description="Minimum confidence"),
-    horizon: DatabaseText | None = Query(None, max_length=10, description="Filter by horizon (1d, 5d, 20d)"),
-    start_date: DateBound | None = Query(None, description="Start date"),
-    end_date: DateBound | None = Query(None, description="End date (a plain date includes that day)"),
-    limit: int = Query(50, ge=1, le=200, description="Maximum results"),
-    db: Session = Depends(get_api_db)
+    db: ApiSession,
+    entity_id: Annotated[DatabaseText | None, Query(max_length=50, description="Filter by entity")] = None,
+    min_confidence: Annotated[float, Query(ge=0.0, le=1.0, description="Minimum confidence")] = 0.0,
+    horizon: Annotated[DatabaseText | None, Query(max_length=10, description="Filter by horizon (1d, 5d, 20d)")] = None,
+    start_date: Annotated[DateBound | None, Query(description="Start date")] = None,
+    end_date: Annotated[DateBound | None, Query(description="End date (a plain date includes that day)")] = None,
+    limit: Annotated[int, Query(ge=1, le=200, description="Maximum results")] = 50,
 ):
     """
     List predictions with optional filters.
@@ -56,7 +56,7 @@ def list_predictions(
     """
     start, end = range_bounds(start_date, end_date)
     stmt = select(
-        Prediction.prediction_id, Prediction.entity_id, Entity.entity_name, Prediction.timestamp,
+        Prediction.prediction_id, Prediction.entity_id, Entity.entity_name, Prediction.created_at,
         Prediction.horizon, Prediction.direction_probabilities, Prediction.expected_return,
         Prediction.confidence, Prediction.model_version,
     ).outerjoin(Entity, Prediction.entity_id == Entity.entity_id)
@@ -72,13 +72,13 @@ def list_predictions(
         stmt = stmt.where(Prediction.horizon == horizon)
 
     if start is not None:
-        stmt = stmt.where(Prediction.timestamp >= start)
+        stmt = stmt.where(Prediction.created_at >= start)
 
     if end is not None:
-        stmt = stmt.where(Prediction.timestamp <= end)
+        stmt = stmt.where(Prediction.created_at <= end)
 
     predictions = db.execute(
-        stmt.order_by(Prediction.timestamp.desc(), Prediction.prediction_id).limit(limit)
+        stmt.order_by(Prediction.created_at.desc(), Prediction.prediction_id).limit(limit)
     )
 
     return [
@@ -86,7 +86,7 @@ def list_predictions(
             prediction_id=str(pred.prediction_id),
             entity_id=pred.entity_id,
             entity_name=pred.entity_name,
-            timestamp=pred.timestamp,
+            timestamp=pred.created_at,
             horizon=pred.horizon,
             # ensure_dict: JSONB columns can come back as strings on rows
             # carried over from the SQLite era, which would fail validation.
@@ -102,7 +102,7 @@ def list_predictions(
 @router.get("/{prediction_id}", response_model=PredictionResponse)
 def get_prediction(
     prediction_id: UUID,
-    db: Session = Depends(get_api_db)
+    db: ApiSession
 ):
     """Get detailed information for a specific prediction."""
     prediction = db.scalars(
@@ -118,7 +118,7 @@ def get_prediction(
         prediction_id=str(prediction.prediction_id),
         entity_id=prediction.entity_id,
         entity_name=entity.entity_name if entity else None,
-        timestamp=prediction.timestamp,
+        timestamp=prediction.created_at,
         horizon=prediction.horizon,
         direction_probabilities=ensure_dict(prediction.direction_probabilities, {}),
         expected_return=ensure_dict(prediction.expected_return, {}),
@@ -128,7 +128,7 @@ def get_prediction(
 
 
 @router.get("/statistics/summary")
-def get_statistics(db: Session = Depends(get_api_db)):
+def get_statistics(db: ApiSession):
     """Get overall prediction statistics."""
     # Compare JSON numbers at PostgreSQL's native numeric precision. A large
     # JSON number can exceed the range of a double precision cast.
@@ -151,7 +151,7 @@ def get_statistics(db: Session = Depends(get_api_db)):
         func.avg(cast(confidence, Numeric)).filter(
             confidence > float("-inf"), confidence < float("inf"),
         ),
-        func.count().filter(Prediction.timestamp >= yesterday),
+        func.count().filter(Prediction.created_at >= yesterday),
         func.count().filter(legacy),
     )).one()
 

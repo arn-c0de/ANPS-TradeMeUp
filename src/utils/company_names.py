@@ -7,7 +7,7 @@ _LEGAL_FORMS = frozenset(
 
 def plain_name(name: str) -> str:
     """A company name without legal form and punctuation: "Siemens AG" and "siemens" are the same."""
-    words = re.findall(r"\w+", name.lower().replace(".", "").replace("'", ""))
+    words = re.findall(r"\w+", re.sub(r"\.com\b", " ", name.lower()).replace(".", "").replace("'", ""))
     return " ".join(word for word in words if word not in _LEGAL_FORMS) or name.lower()
 
 

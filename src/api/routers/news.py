@@ -1,13 +1,13 @@
 """API endpoints for news."""
 from datetime import datetime
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 
-from src.api.database import get_api_db
+from src.api.database import ApiSession
 from src.api.date_range import DateBound, range_bounds
 from src.api.parameters import DatabaseText
 from src.models.data_quality import DataQualityScore
@@ -34,13 +34,13 @@ class NewsResponse(BaseModel):
 
 @router.get("/", response_model=list[NewsResponse])
 def list_news(
-    source: DatabaseText | None = Query(None, max_length=100, description="Filter by source"),
-    event_type: DatabaseText | None = Query(None, max_length=50, description="Filter by event type"),
-    min_quality: float = Query(0.6, ge=0.0, le=1.0, description="Minimum quality score"),
-    start_date: DateBound | None = Query(None, description="Start date"),
-    end_date: DateBound | None = Query(None, description="End date (a plain date includes that day)"),
-    limit: int = Query(50, ge=1, le=200, description="Maximum results"),
-    db: Session = Depends(get_api_db)
+    db: ApiSession,
+    source: Annotated[DatabaseText | None, Query(max_length=100, description="Filter by source")] = None,
+    event_type: Annotated[DatabaseText | None, Query(max_length=50, description="Filter by event type")] = None,
+    min_quality: Annotated[float, Query(ge=0.0, le=1.0, description="Minimum quality score")] = 0.6,
+    start_date: Annotated[DateBound | None, Query(description="Start date")] = None,
+    end_date: Annotated[DateBound | None, Query(description="End date (a plain date includes that day)")] = None,
+    limit: Annotated[int, Query(ge=1, le=200, description="Maximum results")] = 50,
 ):
     """
     List news articles with optional filters.
@@ -98,7 +98,7 @@ def list_news(
 @router.get("/{news_id}")
 def get_news_detail(
     news_id: UUID,
-    db: Session = Depends(get_api_db)
+    db: ApiSession
 ):
     """Get detailed information for a specific news article."""
     news = db.scalars(select(RawNews).where(RawNews.news_id == news_id)).first()

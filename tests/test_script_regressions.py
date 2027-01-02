@@ -97,7 +97,8 @@ def run_control_script(tmp_path, command, **extra_env):
         'esac\n'
     )
     docker.chmod(0o755)
-    env = {**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", **extra_env}
+    env = {**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+           "TRADEMEUP_CERT_DIR": str(tmp_path / "certs"), **extra_env}
     result = subprocess.run(["bash", ROOT / "run.sh", command], env=env,
                             capture_output=True, text=True, timeout=30)
     steps = [step for line in calls.read_text().splitlines()
@@ -267,6 +268,28 @@ def test_start_works_without_a_new_build(tmp_path):
     assert result.returncode == 0, result.stderr
     assert steps == ["build", "up", "exec"]
     assert "existing images" in result.stdout
+
+
+@pytest.mark.skipif(not shutil.which("openssl"), reason="needs openssl")
+def test_certificates_are_valid_private_and_renewed_only_when_needed(tmp_path):
+    directory = tmp_path / "certs"
+    authority, server = directory / "ca/ca.crt", directory / "server/tls.crt"
+
+    def create():
+        subprocess.run(["bash", ROOT / "scripts/docker/make-certificates.sh"], check=True, capture_output=True,
+                       env={**os.environ, "TRADEMEUP_CERT_DIR": str(directory)})
+        return authority.read_bytes(), server.read_bytes()
+
+    first = create()
+    assert create() == first
+    for name in (["-verify_hostname", "localhost"], ["-verify_ip", "127.0.0.1"]):
+        subprocess.run(["openssl", "verify", "-CAfile", authority, *name, server], check=True, capture_output=True)
+    for key in ("ca/ca.key", "server/tls.key"):
+        assert (directory / key).stat().st_mode & 0o077 == 0
+
+    (directory / "server/names").write_text("IP:192.168.0.99")  # the address of the computer changed
+    second = create()
+    assert second[0] == first[0] and second[1] != first[1]
 
 
 @pytest.mark.skipif(not shutil.which("flock"), reason="needs flock")

@@ -11,6 +11,7 @@ import random
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
 from typing import NamedTuple
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 from sqlalchemy import and_, bindparam, or_, select, update
@@ -20,6 +21,7 @@ from src.models.predictions import Prediction, PredictionOutcome
 from src.models.trading_simulation import TradingSimulation
 from src.services.entity_queries import priced_entity_ids
 from src.services.market_data import market_data, period_covering
+from src.services.market_hours import new_york_close
 from src.utils.prediction_math import (
     direction_was_correct,
     get_expected_return_pct,
@@ -35,6 +37,7 @@ HORIZON_SESSIONS = {'1d': 1, '5d': 5, '20d': 20}
 # at or before 16:00 local time, 24-hour markets at the next midnight.
 SESSION_CLOSE = timedelta(hours=16)
 BAR_LENGTH = timedelta(days=1)
+_NEW_YORK = ZoneInfo("America/New_York")  # on some days it closes early
 
 
 class ForwardReturn(NamedTuple):
@@ -67,6 +70,18 @@ def completed_bars(bars: pd.DataFrame, as_of: datetime) -> pd.DataFrame:
     return bars[bars.index <= naive_utc(as_of) - BAR_LENGTH]
 
 
+def entry_position(bars: pd.DataFrame, as_of: datetime) -> int:
+    """Position of the first close after ``as_of``; ``len(bars)`` if there is none yet."""
+    moment = naive_utc(as_of)
+    position = int(bars.index.searchsorted(moment - SESSION_CLOSE, side='left'))
+    if position < len(bars):
+        begin = bars.index[position].tz_localize(UTC).tz_convert(_NEW_YORK)
+        # Bars of New York begin at midnight there. Toronto has the same midnight and most of the same short days
+        if begin.hour == 0 and moment > naive_utc(new_york_close(begin.date())):
+            position += 1
+    return position
+
+
 def forward_return(
     bars: pd.DataFrame, as_of: datetime, sessions: int, now: datetime | None = None
 ) -> ForwardReturn | None:
@@ -77,7 +92,7 @@ def forward_return(
 
     Returns None while the last bar is incomplete; its price still moves.
     """
-    entry_index = int(bars.index.searchsorted(naive_utc(as_of) - SESSION_CLOSE, side='left'))
+    entry_index = entry_position(bars, as_of)
     exit_index = entry_index + sessions
     if exit_index >= len(bars):
         return None

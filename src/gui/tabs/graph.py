@@ -168,10 +168,11 @@ def _overview(graph: dict) -> html.Div:
         return _go_to(source, html.Span(f"{source['name']} / {target['name']}"), value, where=f"{where}-{target['id']}")
 
     companies = [node for node in nodes.values() if node["kind"] == "company" and node["mentions"]]
-    mood = sum(node["sentiment"] * node["mentions"] for node in companies) / sum(
-        node["mentions"] for node in companies) if companies else None
+    rated = [node for node in companies if node["sentiment"] is not None]
+    mood = sum(node["sentiment"] * node["mentions"] for node in rated) / sum(
+        node["mentions"] for node in rated) if rated else None
     # One article says little about the mood around a company
-    judged = sorted((node for node in companies if node["mentions"] >= MIN_MOOD_ARTICLES),
+    judged = sorted((node for node in rated if node["mentions"] >= MIN_MOOD_ARTICLES),
                     key=lambda node: -node["sentiment"])
 
     def extreme(label, node):
@@ -458,18 +459,15 @@ def register_callbacks(app):
         Output({"type": "graph-what-if-result", "index": ALL}, "children"),
         Input({"type": "graph-what-if", "sign": ALL}, "n_clicks"),
         Input("graph-selected", "data"),
-        State("graph-days", "value"),
-        State("graph-events", "value"),
+        Input("graph-days", "value"),
+        Input("graph-events", "value"),
         prevent_initial_call=True,
     )
     def simulate_shock(clicks, selected, days, events):
         results = len(ctx.outputs_list[1])
         trigger = ctx.triggered_id
-        if trigger == "graph-selected":
-            return None, [None] * results
-        if not any(clicks) or not (selected or {}).get("id"):
-            raise dash.exceptions.PreventUpdate  # the buttons were only drawn
-        if trigger["sign"] == "clear":
+        # Another company or other news, or the buttons were only drawn: an estimate of before is outdated
+        if not isinstance(trigger, dict) or not any(clicks) or not (selected or {}).get("id") or trigger["sign"] == "clear":
             return None, [None] * results
         graph = load_graph(days, sorted(events or []))
         shock = spread_shock(graph["links"], selected["id"], negative=trigger["sign"] == "bad")

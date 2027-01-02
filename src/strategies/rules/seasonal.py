@@ -4,7 +4,7 @@ import pandas as pd
 
 from src.services.event_calendar import expiry_day
 from src.services.market_hours import EXCHANGES
-from src.strategies.rules.base import calendar_rule
+from src.strategies.rules.base import SHORTEST_MONTH, calendar_rule
 
 _NEW_YORK = next(exchange for exchange in EXCHANGES if exchange.code == "NYC")
 QUARTER_ENDS = (3, 6, 9, 12)
@@ -81,7 +81,7 @@ def santa_claus_rally(bars):
     return ((_days_left(bars.index) == 5) & (bars.index.month == 12)).astype(float)
 
 
-@calendar_rule("sell_in_may", hold=20)
+@calendar_rule("sell_in_may", hold=SHORTEST_MONTH)
 def sell_in_may(bars):
     """Holds the S&P 500 fund from November to April; every month counts as one trade."""
     days = bars.index
@@ -91,8 +91,9 @@ def sell_in_may(bars):
 
 @calendar_rule("monday_weekend_effect", hold=1)
 def monday_weekend_effect(bars):
-    """Sells the S&P 500 fund short from Friday's to Monday's close."""
-    return -pd.Series((bars.index.day_of_week == 4).astype(float), index=bars.index)
+    """Sells the S&P 500 fund short from Friday's to Monday's close, unless Monday is a holiday."""
+    monday = bars.index.to_numpy().astype("datetime64[D]") + 3
+    return -pd.Series(((bars.index.day_of_week == 4) & ~np.isin(monday, _holidays(bars.index))).astype(float), index=bars.index)
 
 
 @calendar_rule("overnight_effect", hold=1, overnight=True)

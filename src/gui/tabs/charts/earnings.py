@@ -11,7 +11,7 @@ def earnings_marks(reports: pd.DataFrame | None, index: pd.DatetimeIndex, inside
     start = index[0].tz_localize("UTC") if index.tz is None else index[0]
     reports = reports[reports.index >= start]
     marks = []
-    for position, (time, report) in zip(bar_positions(list(reports.index), index, inside_bars), reports.iterrows()):
+    for position, (time, report) in zip(bar_positions(list(reports.index), index, inside_bars), reports.iterrows(), strict=True):
         estimate, reported = float(report["estimate"]), float(report["reported"])
         surprise = f" ({(reported - estimate) / abs(estimate):+.1%})" if estimate else ""
         marks.append({

@@ -123,7 +123,7 @@ class TaskQueueManager:
         while True:
             with self._changed:
                 pending = self.queues[task_type]
-                self._changed.wait_for(lambda: not self._running or (
+                self._changed.wait_for(lambda pending=pending: not self._running or (
                     pending and len(self.running_tasks) < self.max_concurrent_tasks
                 ))
                 if not self._running:
@@ -214,21 +214,3 @@ def get_task_queue() -> TaskQueueManager:
                 _task_queue_manager.start()
 
     return _task_queue_manager
-
-
-def add_gui_task(task_type: str, function: Callable, *args, priority: int = 0, **kwargs) -> str:
-    """
-    Convenience function to add a GUI task to the queue
-
-    Args:
-        task_type: Type of task
-        function: Function to execute
-        *args: Positional arguments
-        priority: Task priority
-        **kwargs: Keyword arguments
-
-    Returns:
-        task_id: Unique task identifier
-    """
-    queue_mgr = get_task_queue()
-    return queue_mgr.add_task(task_type, function, *args, priority=priority, **kwargs)

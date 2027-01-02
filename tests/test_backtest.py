@@ -193,6 +193,8 @@ def stored_article():
 
 @pytest.mark.requires_database
 def test_stored_articles_meet_the_prices_that_followed(stored_article):
+    from src.utils.news_timing import PUBLICATION_PRECISION
+
     window = (START, START + timedelta(days=1))
     with SessionLocal() as db:
         samples, _ = backtest.load_samples(db, *window)
@@ -208,6 +210,16 @@ def test_stored_articles_meet_the_prices_that_followed(stored_article):
         early, _ = backtest.load_samples(db, *window, now=START + timedelta(days=10))
         found = next(s for s in early if s.mapping.entity_id == stored_article.run)
         assert set(found.outcomes) == {"1d", "5d"}
+
+        exact, excluded = backtest.load_samples(db, *window, exact_time=True)
+        assert all(s.mapping.entity_id != stored_article.run for s in exact)
+        assert excluded["publication time unavailable"] >= 1
+        article = db.get(RawNews, stored_article.news_id)
+        article.metadata_ = {PUBLICATION_PRECISION: "timestamp"}
+        db.flush()
+        exact, _ = backtest.load_samples(db, *window, exact_time=True)
+        found = next(s for s in exact if s.mapping.entity_id == stored_article.run)
+        assert found.publication_precision == "timestamp"
 
 
 def run_cli(*args, **env):
@@ -344,6 +356,28 @@ def test_an_article_without_a_time_counts_from_the_end_of_its_day():
     assert known(search, 2026, 11, 1, 7) == datetime(2026, 11, 2, 8, tzinfo=UTC)  # the clock changes that day
     assert known(search, 2026, 11, 10, 8, 1) == datetime(2026, 11, 10, 8, 1, tzinfo=UTC)
     assert known("Federal Reserve", 2026, 11, 10, 8) == datetime(2026, 11, 10, 8, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(("precision", "hours"), [
+    (None, 0), ("timestamp", 0), ("date", 3), ("updated", 3), ("observed", 3), ("unknown", 3),
+])
+def test_backtest_uses_observation_time_for_explicitly_imprecise_news(precision, hours):
+    from src.utils.news_timing import PUBLICATION_PRECISION
+
+    article = RawNews(source="Reuters", published_at=START, fetched_at=START + timedelta(hours=3),
+                      metadata_={PUBLICATION_PRECISION: precision} if precision is not None else {})
+    assert backtest.timing_of(article) == (precision or "unknown")
+    assert backtest.known_at(article) == START + timedelta(hours=hours)
+
+
+def test_observation_at_google_midnight_keeps_its_recorded_precision():
+    from src.utils.news_timing import PUBLICATION_PRECISION
+
+    midnight = datetime(2026, 11, 10, 8, tzinfo=UTC)
+    article = RawNews(source="Reuters (via Google News)", published_at=midnight, fetched_at=midnight,
+                      metadata_={PUBLICATION_PRECISION: "observed"})
+    assert backtest.timing_of(article) == "observed"
+    assert backtest.known_at(article) == midnight
 
 
 def test_news_of_a_weekend_is_one_trade():

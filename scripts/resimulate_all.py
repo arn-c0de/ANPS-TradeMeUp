@@ -17,9 +17,9 @@ import logging
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
 from pathlib import Path
 from threading import Lock
+from time import monotonic
 
 # Add project root to path
 project_root = Path(__file__).parent.parent
@@ -317,9 +317,9 @@ def main():
             logger.info("STEP 1: Resimulate All Trading Simulations")
             logger.info("=" * 80)
 
-            start_time = datetime.now()
+            started = monotonic()
             stats = resimulate_all(db, limit=args.limit, workers=args.workers, open_only=args.open)
-            duration = (datetime.now() - start_time).total_seconds()
+            duration = monotonic() - started
 
             logger.info("")
 

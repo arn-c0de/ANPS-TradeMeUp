@@ -7,6 +7,7 @@ A shared article or a correlation only says that two companies are connected. On
 the relations an article states (``NewsRelation``) have a direction.
 """
 from collections import Counter, defaultdict
+from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from heapq import heappop, heappush
 from itertools import combinations
@@ -97,6 +98,13 @@ def _round(value: float | None, digits: int = 3) -> float | None:
     return None if value is None else round(float(value), digits)
 
 
+def _mean_sentiment(rows, weights=None) -> float | None:
+    """Average sentiment of mentions. A failed analysis has none, which is no neutral mood."""
+    known = [(row.sentiment, weight) for row, weight in zip(rows, weights or [1.0] * len(rows), strict=True)
+             if row.sentiment is not None]
+    return sum(value * weight for value, weight in known) / sum(weight for _, weight in known) if known else None
+
+
 def sector_code(metadata) -> str | None:
     """Entity id of the sector of a company, if its metadata names one."""
     sector = ensure_dict(metadata).get("sector")
@@ -110,7 +118,7 @@ def _load_mentions(db: Session, since: datetime, events: list[str]) -> list:
     statement = (
         select(
             NewsEntityMapping.news_id, NewsEntityMapping.entity_id, NewsEntityMapping.exposure_type,
-            func.coalesce(NewsEntityMapping.sentiment, sentiment_overall_sql(), 0.0).label("sentiment"),
+            func.coalesce(NewsEntityMapping.sentiment, sentiment_overall_sql()).label("sentiment"),
             RawNews.published_at, ProcessedNews.event_type,
             SignalDecayModel.half_life_days,
         )
@@ -177,19 +185,21 @@ def _regime(db: Session) -> dict | None:
 
 # ----- Links -----
 
-def _pairs(rows, pairable: set[str]) -> dict[tuple[str, str], list]:
+def _pairs(rows, pairable: set[str], sectors: Collection[str] = ()) -> dict[tuple[str, str], list]:
     """(time, weight) per shared article, by pair of entities."""
     articles = defaultdict(list)
     for row in rows:
         articles[row.news_id].append(row)
     pairs = defaultdict(list)
     for mentions in articles.values():
-        named = sorted({row.entity_id for row in mentions} & pairable)
-        if not 2 <= len(named) <= MAX_NAMED_TOGETHER:
+        companies = {row.entity_id for row in mentions}.difference(sectors)
+        named = sorted(companies & pairable)
+        # Also those that are not shown: a roundup stays one
+        if len(named) < 2 or len(companies) > MAX_NAMED_TOGETHER:
             continue
         # The more companies share an article, the less it says about two of them
         for pair in combinations(named, 2):
-            pairs[pair].append((mentions[0].published_at, 1 / (len(named) - 1)))
+            pairs[pair].append((mentions[0].published_at, 1 / (len(companies) - 1)))
     return pairs
 
 
@@ -236,7 +246,10 @@ def _correlation_links(db: Session) -> list[dict]:
 def _relation_links(db: Session, now: datetime, events: list[str]) -> list[dict]:
     """Stated relations, one link per direction and type with its latest evidence."""
     statement = (
-        select(NewsRelation, RawNews.published_at, RawNews.title, RawNews.url)
+        # Columns, as building an object for each of thousands of rows takes longer than the query
+        select(NewsRelation.entity_from, NewsRelation.entity_to, NewsRelation.relation_type,
+               NewsRelation.confidence, NewsRelation.effect, NewsRelation.mechanism, NewsRelation.evidence,
+               RawNews.published_at, RawNews.title, RawNews.url)
         .join(RawNews, RawNews.news_id == NewsRelation.news_id)
         .where(RawNews.published_at >= now - timedelta(days=RELATION_DAYS))
         .order_by(RawNews.published_at, NewsRelation.relation_id)
@@ -245,7 +258,8 @@ def _relation_links(db: Session, now: datetime, events: list[str]) -> list[dict]
         statement = statement.join(ProcessedNews, ProcessedNews.news_id == RawNews.news_id).where(
             ProcessedNews.event_type.in_(events))
     links: dict[tuple, dict] = {}
-    for relation, published, title, url in db.execute(statement):
+    for relation in db.execute(statement):
+        published = relation.published_at
         key = (relation.entity_from, relation.entity_to, relation.relation_type)
         earlier = links.get(key)
         confidence = relation.confidence if relation.confidence is not None else 0.5
@@ -257,7 +271,7 @@ def _relation_links(db: Session, now: datetime, events: list[str]) -> list[dict]
             # By its first article: a second one that confirms it does not make it old
             "new": earlier["new"] if earlier else published >= now - timedelta(days=NEW_CONNECTION_DAYS),
             "effect": _round(relation.effect), "mechanism": relation.mechanism,
-            "evidence": relation.evidence, "title": title, "url": url,
+            "evidence": relation.evidence, "title": relation.title, "url": relation.url,
         }
     return list(links.values())
 
@@ -376,7 +390,8 @@ def spread_shock(links, start: str, steps: int = 2, negative: bool = True) -> di
         for node in edge:
             for other, weight, _ in reach.get(node, ()):
                 effect = found[node]["effect"] * weight * SHOCK_DAMPING
-                if other not in found and abs(effect) > abs(reached.get(other, {}).get("effect", 0.0)):
+                known = reached.get(other) or found.get(other)
+                if known is None or abs(effect) > abs(known["effect"]):
                     reached[other] = {"effect": effect, "step": step, "via": node}
         found |= reached
         edge = sorted(reached)
@@ -469,7 +484,7 @@ def build_graph(db: Session, days: int = 7, events: list[str] | None = None) -> 
     priced = {node for node, entity in entities.items() if entity.entity_type != "sector"}
 
     links = [link for link in (
-        *_co_mention_links(_pairs(rows, priced), start, now, rows[0].published_at if rows else None),
+        *_co_mention_links(_pairs(rows, priced, entities.keys() - priced), start, now, rows[0].published_at if rows else None),
         *correlations, *relations,
     ) if link["source"] in priced and link["target"] in priced]
     communities, bridges = find_communities(links), bridge_scores(links)
@@ -484,7 +499,7 @@ def build_graph(db: Session, days: int = 7, events: list[str] | None = None) -> 
     nodes = {key: node for key, node in nodes.items()
              if node["kind"] != "sector" or node["mentions"] or key in connected}
 
-    topic_nodes, topic_links = _topics(db, shown, nodes, start)
+    topic_nodes, topic_links = _topics(db, shown, nodes, start, events)
     news_nodes, news_links = _news(db, shown, nodes, now)
 
     quiet_since = now - timedelta(days=QUIET_DAYS)
@@ -492,7 +507,8 @@ def build_graph(db: Session, days: int = 7, events: list[str] | None = None) -> 
     for row in rows:  # not only those shown, which can be the news of a single day
         if row.published_at >= quiet_since:
             recent[row.entity_id].append(row)
-    affected = {node: sum(row.sentiment * _freshness(row, now) for row in fresh) / len(fresh)
+    affected = {node: sum((row.sentiment or 0.0) * _freshness(row, now) for row in fresh)
+                / max(sum(row.sentiment is not None for row in fresh), 1)
                 for node, fresh in recent.items()}
     quiet = {node for node in priced if node not in affected and entities[node].entity_type == "company"}
     companies = [node for node in nodes.values() if node["kind"] == "company"]
@@ -531,11 +547,10 @@ def _entity_nodes(db: Session, entities: dict[str, Entity], mentions, now: datet
     for node_id, entity in entities.items():
         found = mentions.get(node_id, ())
         weights = [max(_freshness(row, now), 0.01) for row in found]
-        sentiment = (sum(row.sentiment * weight for row, weight in zip(found, weights, strict=True))
-                     / sum(weights)) if found else 0.0
+        sentiment = _mean_sentiment(found, weights) if found else 0.0
         prediction = predictions.get(node_id)
         move = (prediction or {}).get("move")
-        since = [row.sentiment for row in found if prediction and _ms(row.published_at) <= prediction["time"]]
+        since = [row.sentiment for row in found if prediction and row.sentiment is not None and _ms(row.published_at) <= prediction["time"]]
         before = sum(since[-5:]) / len(since[-5:]) if since else 0.0
         nodes[node_id] = {
             "id": node_id, "kind": entity.entity_type, "name": entity.entity_name,
@@ -553,26 +568,31 @@ def _entity_nodes(db: Session, entities: dict[str, Entity], mentions, now: datet
     return nodes
 
 
-def _topics(db: Session, shown, nodes: dict[str, dict], start: datetime) -> tuple[list, list]:
+def _topics(db: Session, shown, nodes: dict[str, dict], start: datetime, events: list[str]) -> tuple[list, list]:
+    """Topics of the companies, with all articles that articles_of() lists for a topic."""
     named = defaultdict(list)
     for row in shown:
         if row.entity_id in nodes and nodes[row.entity_id]["kind"] == "company":
             named[row.news_id].append(row)
     shared = defaultdict(list)
     articles = defaultdict(set)
-    for news_id, topic in db.execute(
+    statement = (
         select(NewsTopic.news_id, NewsTopic.topic).join(RawNews, RawNews.news_id == NewsTopic.news_id)
-        .where(RawNews.published_at >= start)
-    ):
+        .outerjoin(DataQualityScore, DataQualityScore.news_id == RawNews.news_id)
+        .where(DataQualityScore.duplicate_of.is_(None), RawNews.published_at >= start, NewsTopic.topic.in_(list(TOPICS)))
+    )
+    if events:
+        statement = statement.join(ProcessedNews, ProcessedNews.news_id == RawNews.news_id).where(
+            ProcessedNews.event_type.in_(events))
+    for news_id, topic in db.execute(statement):
+        articles[topic].add(news_id)
         for row in named.get(news_id, ()):
-            if topic in TOPICS:
-                shared[topic, row.entity_id].append(row)
-                articles[topic].add(news_id)
+            shared[topic, row.entity_id].append(row)
     links = [{
         "source": f"topic:{topic}", "target": entity_id, "kind": "topic", "count": len(rows),
         "strength": _round(1 - 0.5 ** len(rows)), "first": _ms(min(row.published_at for row in rows)),
         "last": _ms(max(row.published_at for row in rows)),
-        "effect": _round(sum(row.sentiment for row in rows) / len(rows)),
+        "effect": _round(_mean_sentiment(rows)),
     } for (topic, entity_id), rows in shared.items()]
     first = {link["source"]: 0 for link in links}
     for topic in first:
@@ -580,7 +600,7 @@ def _topics(db: Session, shown, nodes: dict[str, dict], start: datetime) -> tupl
     return [{
         "id": f"topic:{topic}", "kind": "topic", "name": TOPICS[topic][0], "topic": TOPICS[topic][1],
         "mentions": len(ids), "first": first[f"topic:{topic}"], "fresh": 1.0,
-    } for topic, ids in articles.items()], links
+    } for topic, ids in articles.items() if f"topic:{topic}" in first], links
 
 
 def _news(db: Session, shown, nodes: dict[str, dict], now: datetime) -> tuple[list, list]:
@@ -611,7 +631,7 @@ def _news(db: Session, shown, nodes: dict[str, dict], now: datetime) -> tuple[li
         news_nodes.append({
             "id": key, "kind": "news", "name": detail.title, "source": detail.source,
             "event": rows[0].event_type, "first": moment, "fresh": _round(_freshness(rows[0], now)),
-            "sentiment": _round(sum(row.sentiment for row in rows) / len(rows)),
+            "sentiment": _round(_mean_sentiment(rows)),
             "doubtful": bool(detail.doubtful), "mentions": len(rows),
         })
         links += [{
@@ -624,7 +644,7 @@ def _news(db: Session, shown, nodes: dict[str, dict], now: datetime) -> tuple[li
 def articles_of(db: Session, entity_id: str | None, days: int, *, other: str | None = None,
                 topic: str | None = None, events: list[str] | None = None, limit: int = 12) -> list[dict]:
     """Latest articles naming an entity, another one, and a topic; whichever are given."""
-    overall = func.coalesce(sentiment_overall_sql(), 0.0)
+    overall = sentiment_overall_sql()
     statement = (
         select(RawNews.news_id, RawNews.title, RawNews.url, RawNews.source, RawNews.published_at,
                ProcessedNews.event_type, ProcessedNews.summary_short,

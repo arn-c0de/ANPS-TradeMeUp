@@ -3,6 +3,7 @@ import logging
 import math
 from datetime import datetime
 
+import numpy as np
 import pandas as pd
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -27,9 +28,9 @@ logger = logging.getLogger(__name__)
 class FeatureEngineer:
     """Feature engineering for ML models."""
 
-    # Cap on rows pulled into a training dataset. Has to exceed the 200 samples
-    # below which the training script calls a model unreliable.
-    MAX_TRAINING_SAMPLES = 1000
+    # Cap on rows pulled into a training dataset, spread over the whole period. The
+    # newest ones alone covered a few days of a busy feed, too few to hold out a test.
+    MAX_TRAINING_SAMPLES = 5000
 
     # History window fetched per ticker, for price features and training labels.
     PRICE_HISTORY_PERIOD = "1y"
@@ -57,7 +58,8 @@ class FeatureEngineer:
         entity_id: str,
         news_id: str,
         as_of_date: datetime,
-        impact: ImpactScore | None = None
+        impact: ImpactScore | None = None,
+        surprises_until: datetime | None = None,
     ) -> dict:
         """
         Extract features for a single prediction.
@@ -67,6 +69,8 @@ class FeatureEngineer:
             news_id: News article ID
             as_of_date: Date to extract features
             impact: Impact score of the pair, looked up if omitted
+            surprises_until: Ignore surprises scored later. Not for the backtest,
+                which analyzes old articles long after their date
 
         Returns:
             Feature dictionary
@@ -138,6 +142,7 @@ class FeatureEngineer:
                 SurpriseScore.news_id == news_id,
                 NewsEntityMapping.entity_id == entity_id,
                 NewsEntityMapping.exposure_type == 'direct',
+                *([] if surprises_until is None else [SurpriseScore.created_at <= surprises_until]),
             ).limit(1))
 
             if surprise and surprise.surprise_normalized is not None:
@@ -293,34 +298,38 @@ class FeatureEngineer:
 
         logger.info(f"Found {len(impact_scores)} impact scores to process")
 
-        # Newest first. Impacts whose horizon is still open have no label and must
-        # not use up the limit.
+        # Labels first: a sample without a realised outcome is not training data, must
+        # not use up the limit, and computing its features would be wasted work.
+        labelled = []
         for impact in impact_scores:
-            if len(data) >= self.MAX_TRAINING_SAMPLES:
-                logger.warning(
-                    "Stopping at the newest %d labelled samples of %d impact scores",
-                    self.MAX_TRAINING_SAMPLES,
-                    len(impact_scores),
-                )
-                break
             try:
-                # Label first: a sample without a realised outcome is not
-                # training data, and computing features for it is wasted work.
                 target_return = self._forward_return(
                     ticker=impact.entity_id,
                     as_of_date=impact.created_at,
                     horizon_days=horizon_days,
                     price_history=self._price_history,
                 )
-                if target_return is None:
-                    skipped_no_label += 1
-                    continue
+            except Exception as e:
+                logger.error(f"Error labelling impact score: {e}")
+                continue
+            if target_return is None:
+                skipped_no_label += 1
+            else:
+                labelled.append((impact, target_return))
+        if len(labelled) > self.MAX_TRAINING_SAMPLES:
+            logger.warning("Taking %d of %d labelled samples, evenly over the period",
+                           self.MAX_TRAINING_SAMPLES, len(labelled))
+            labelled = [labelled[place] for place in
+                        np.linspace(0, len(labelled) - 1, self.MAX_TRAINING_SAMPLES).round().astype(int)]
 
+        for impact, target_return in labelled:
+            try:
                 features = self.extract_features_for_prediction(
                     entity_id=impact.entity_id,
                     news_id=str(impact.news_id),
                     as_of_date=impact.created_at,
-                    impact=impact
+                    impact=impact,
+                    surprises_until=impact.created_at,  # the live prediction could not know later ones
                 )
 
                 # Add identifiers

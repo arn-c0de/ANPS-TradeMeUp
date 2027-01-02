@@ -39,7 +39,7 @@ def sum_by_local_time(rows: Iterable[tuple], *, hourly: bool = False) -> list[tu
     for hour, *numbers in rows:
         local = local_time(hour).replace(tzinfo=None)
         key = local if hourly else local.date()
-        totals[key] = [old + new for old, new in zip(totals.get(key, [0] * len(numbers)), numbers)]
+        totals[key] = [old + new for old, new in zip(totals.get(key, [0] * len(numbers)), numbers, strict=True)]
     return [(key, *totals[key]) for key in sorted(totals)]
 
 

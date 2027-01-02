@@ -259,7 +259,7 @@
             news: () => `${link.count} shared articles${link.new ? ', new this week' : ''}`,
             topic: () => `${link.count} articles on this topic`,
             sector: () => 'Sector',
-            article: () => `Sentiment ${plus(link.effect)}`,
+            article: () => link.effect != null && `Sentiment ${plus(link.effect)}`,
             correlation: () => `Correlation ${plus(link.strength * link.sign)}`
                 + (link.recent != null ? `, last 20 sessions ${plus(link.recent)}` : ''),
             relation: () => link.type.replaceAll('_', ' ') + (link.effect != null ? `, effect ${plus(link.effect)}` : ''),
@@ -625,8 +625,9 @@
     /** "Show in graph" of other tabs: opens the tab with the company selected. */
     function onOpen() {
         const { no_update: same, callback_context: context } = window.dash_clientside;
-        if (!context.triggered[0]?.value) return [same, same, same]; // the button was only drawn
-        return ['graph', { id: context.triggered_id.symbol, at: Date.now() }, false];
+        const clicked = window.tradeMeUpFreshClicks(context).pop();
+        if (!clicked) return [same, same, same]; // the button was only drawn
+        return ['graph', { id: clicked.symbol, at: Date.now() }, false];
     }
 
     function saveImage() {
@@ -635,7 +636,7 @@
             graph.renderer().render(graph.scene(), graph.camera());
             const link = document.createElement('a');
             link.href = graph.renderer().domElement.toDataURL('image/png');
-            link.download = `graph-${new Date().toISOString().slice(0, 10)}.png`;
+            link.download = `graph-${new Date().toLocaleDateString('sv-SE')}.png`; // local YYYY-MM-DD
             link.click();
         }
         return window.dash_clientside.no_update;

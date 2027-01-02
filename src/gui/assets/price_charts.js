@@ -221,7 +221,9 @@
         for (const other of graphs()) {
             if (other === gd) continue;
             let line = other.querySelector(':scope > .chart-linked-line');
-            const index = label === null ? -1 : barsOf(other).x.indexOf(label);
+            // The labels are local times: 10:00 in New York is not 10:00 in Frankfurt
+            const sameClock = (meta(other).utcOffset ?? null) === (meta(gd).utcOffset ?? null);
+            const index = label === null || !sameClock ? -1 : barsOf(other).x.indexOf(label);
             const { xaxis, _size: size } = other._fullLayout;
             const x = index < 0 ? -1 : xaxis.l2p(index);
             if (!line) {
@@ -672,7 +674,7 @@
         return [{ ...views, tabs }, needsOlder ? { tab: id.index, at: Date.now() } : same, same];
     }
 
-    window.dash_clientside = Object.assign({}, window.dash_clientside, { charts: { onRelayout, onQuotes, onNotice, onTabOrder, onSymbolChosen, onTabClick, onTabClose, onSetting, onTabsStored } });
+    window.dash_clientside = Object.assign({}, window.dash_clientside, { charts: { onRelayout, onQuotes, onNotice, onTabOrder, onSymbolChosen, onTabClick, onTabClose, onSetting, onTabsStored, onPanelButton } });
 
     /** Enables "Add Chart" and moves the focus there, so that Enter adds the chosen symbol. */
     function onSymbolChosen(symbol) {
@@ -700,6 +702,29 @@
         if (!unstored.length) newest = store;
     }
 
+    const handled = new Map(); // button -> number of clicks when it was last handled
+
+    /**
+     * Ids of the buttons that were really clicked. Buttons that were just drawn trigger as well,
+     * without a number of clicks, and so do the unchanged ones next to them, with their old number.
+     */
+    function freshClicks({ triggered, inputs }) {
+        for (const [button, clicks] of Object.entries(inputs || {})) {
+            if (!clicks) handled.delete(button); // drawn again: it counts from the start
+        }
+        const fresh = triggered.filter(({ prop_id: button, value }) => value && handled.get(button) !== value);
+        fresh.forEach(({ prop_id: button, value }) => handled.set(button, value));
+        return fresh.map(({ prop_id: button }) => JSON.parse(button.slice(0, button.lastIndexOf('.'))));
+    }
+    window.tradeMeUpFreshClicks = freshClicks; // for relationship_graph.js
+
+    /** Passes a click on a button of a chart on to the server. */
+    function onPanelButton() {
+        const { no_update: same, callback_context: context } = window.dash_clientside;
+        const id = freshClicks(context).pop();
+        return id ? { ...id, at: Date.now() } : same;
+    }
+
     /**
      * Applies every click to the newest state; ``change`` returns the new one, or nothing.
      * The state that Dash passes along lacks a click from a moment ago.
@@ -708,10 +733,7 @@
         const { no_update: same, callback_context: context } = window.dash_clientside;
         const now = newest || store;
         if (!now || !now.tabs) return same;
-        // Buttons that were just drawn arrive here as well, without a number of clicks
-        const ids = context.triggered.filter(trigger => trigger.value)
-            .map(trigger => JSON.parse(trigger.prop_id.slice(0, trigger.prop_id.lastIndexOf('.'))));
-        const next = ids.reduce((state, id) => change(state, id) || state, now);
+        const next = freshClicks(context).reduce((state, id) => change(state, id) || state, now);
         return next === now ? same : commit(next);
     }
 

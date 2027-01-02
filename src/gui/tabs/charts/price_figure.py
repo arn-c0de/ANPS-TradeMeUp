@@ -64,6 +64,13 @@ def last_bar_span(index: pd.DatetimeIndex, timeframe: str) -> list[float] | None
     return [index[-1].timestamp(), (index[-1] + length).timestamp()]
 
 
+def utc_offset(index: pd.DatetimeIndex, timeframe: str) -> float | None:
+    """Seconds between the clock of the labels and UTC; None for bars of whole days."""
+    if timeframe not in INTRADAY_TIMEFRAMES or index.tz is None:
+        return None
+    return index[-1].utcoffset().total_seconds()
+
+
 def home_range(total: int, period_bars: int) -> list[float]:
     """Visible bars of the selected timeframe, with some room next to the last bar."""
     return [total - period_bars - 0.5, total - 0.5 + max(0.5, period_bars * 0.02)]
@@ -195,7 +202,7 @@ def _add_pane(fig, pane: str, number: int, df, history, labels, visible) -> dict
     """Draw the volume, RSI or MACD below the price; returns the settings of its axis."""
     axis = f"y{number}"
     if pane == "volume":
-        colors = [UP if close >= open_ else DOWN for close, open_ in zip(df["Close"], df["Open"])]
+        colors = [UP if close >= open_ else DOWN for close, open_ in zip(df["Close"], df["Open"], strict=True)]
         fig.add_trace(go.Bar(x=labels, y=df["Volume"], name="Volume", uid="Volume", yaxis=axis,
                              marker={"color": colors, "opacity": 0.45, "line": {"width": 0}}, hoverinfo="none"))
         fitted = fit_range([df["Volume"]], visible)
@@ -296,7 +303,8 @@ def build_price_figure(
     )
     return _style(fig, visible, revision, {
         "timeframe": timeframe, "home": home, "history": True, "weekly": weekly,
-        "lastBar": last_bar_span(df.index, timeframe), "volumeAxis": axes.get("volume"), "macdAxis": axes.get("macd"),
+        "lastBar": last_bar_span(df.index, timeframe), "utcOffset": utc_offset(df.index, timeframe),
+        "volumeAxis": axes.get("volume"), "macdAxis": axes.get("macd"),
     })
 
 
@@ -323,10 +331,11 @@ def build_compare_figure(frames: dict[str, pd.DataFrame], *, timeframe: str, vie
     home = home_range(len(change), len(change))
     visible = resolve_view(view, timeframe, labels, home)
     fig = go.Figure()
-    for symbol, color in zip(change.columns, COMPARE_COLORS):
+    for symbol, color in zip(change.columns, COMPARE_COLORS, strict=False):
         fig.add_trace(_line(labels, change[symbol], symbol, color, width=2))
     fig.update_layout(yaxis={
         "range": fit_range([change[column] for column in change.columns], visible), "ticksuffix": "%",
     })
-    _style(fig, visible, revision, {"timeframe": timeframe, "home": home, "history": False, "unit": "%", "weekly": weekly})
+    _style(fig, visible, revision, {"timeframe": timeframe, "home": home, "history": False, "unit": "%", "weekly": weekly,
+                                      "utcOffset": utc_offset(change.index, timeframe)})
     return fig.update_yaxes(zeroline=True, zerolinecolor="#6d757c")

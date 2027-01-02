@@ -3,7 +3,7 @@
 The work is done by ``scripts/backtest.py strategies`` in a process of its own, see
 ``src/services/backtest_jobs.py``.
 """
-from datetime import datetime
+from datetime import UTC, datetime
 
 import dash_bootstrap_components as dbc
 from dash import Input, Output, State, dcc, html, no_update
@@ -63,7 +63,73 @@ def create_layout() -> html.Div:
             ]),
             dbc.CardBody(html.Div("Start a comparison to see what the strategies add to the news.",
                                   id="strategy-result", className="text-muted")),
+        ], className="mb-3"),
+        _portfolio_card(),
+    ])
+
+
+def _portfolio_card() -> dbc.Card:
+    last_year = datetime.now(UTC).year - 1
+    fields = [
+        dbc.Col([
+            html.Label(label, htmlFor=field, className="field-label"),
+            dbc.Input(id=field, type="number", step=1, value=value, style={"width": "8rem"}),
+        ], width="auto")
+        for field, label, value in (
+            ("portfolio-first-year", "First year", last_year - 1),
+            ("portfolio-last-year", "Final year", last_year),
+        )
+    ]
+    return dbc.Card([
+        dbc.CardHeader(html.H5("ETF strategy comparison")),
+        dbc.CardBody([
+            dcc.Store(id="portfolio-comparison-job"),
+            dcc.Interval(id="portfolio-comparison-poll", interval=POLL_MS, disabled=True),
+            dbc.Row([
+                *fields,
+                dbc.Col(dbc.Button(icon_text("play", "Compare ETFs"), id="portfolio-comparison-run",
+                                   color="primary", size="sm", n_clicks=0), width="auto"),
+            ], className="g-3 align-items-end"),
+            html.Div(id="portfolio-comparison-message", className="mt-2"),
+            html.Div(id="portfolio-comparison-progress"),
+            html.Div(id="portfolio-comparison-result"),
         ]),
+    ])
+
+
+def render_portfolio_comparison(result: dict) -> html.Div:
+    rows = []
+    for year in result["years"]:
+        for strategy, row in year["rows"].items():
+            description = [
+                html.Td(year["year"]),
+                html.Td([_name(strategy), html.Small(f" {row['fund']} / {row['benchmark']}",
+                                                    className="text-muted")]),
+            ]
+            if "reason" in row:
+                rows.append(html.Tr([*description, html.Td(row["reason"], colSpan=4, className="text-muted")]))
+                continue
+            excess = row["excess_return"]
+            rows.append(html.Tr([
+                *description, html.Td(f"{row['fund_return']:+.2%}"), html.Td(f"{row['benchmark_return']:+.2%}"),
+                html.Td(f"{100 * excess:+.2f} pp", className=gain_class(100 * excess)),
+                html.Td(f"{row['fund_max_drawdown']:.2%} / {row['benchmark_max_drawdown']:.2%}"),
+            ]))
+    summary = [
+        html.Tr([
+            html.Td(_name(strategy)), html.Td(f"{row['years_ahead']} / {len(row['complete_years'])}"),
+            html.Td(row["reason"] if "reason" in row
+                    else f"{row['fund_annualized']:+.2%} / {row['benchmark_annualized']:+.2%}"),
+        ])
+        for strategy, row in result["rows"].items()
+    ]
+    return html.Div([
+        html.H6(f"Full-period comparison, {result['start_year']}–{result['end_year']}", className="mt-3"),
+        _table(["Strategy", "Years ahead / complete", "Annualized fund / benchmark"], summary),
+        html.H6("Calendar-year results", className="mt-3"),
+        _table(["Year", "Strategy", "Fund", "Benchmark", "Difference", "Drawdowns"], rows),
+        html.P("Returns are in USD with distributions reinvested. Drawdowns use daily closing prices.",
+               className="text-muted small mt-2 mb-0"),
     ])
 
 
@@ -206,4 +272,37 @@ def register_callbacks(app) -> None:
         job = jobs.get(job_id)
         if not job or job["kind"] != jobs.STRATEGIES or job["state"] != "done":
             raise PreventUpdate
-        return render_result(job["result"]), ""
+        note = dbc.Alert("This result comes from an earlier version of the calculation. Start the comparison again for a "
+                         "current one.", color="warning", className="py-2") if jobs.is_outdated(job) else None
+        return html.Div([note, render_result(job["result"])]), ""
+
+    @app.callback(
+        Output("portfolio-comparison-message", "children"), Output("portfolio-comparison-job", "data"),
+        Input("portfolio-comparison-run", "n_clicks"),
+        State("portfolio-first-year", "value"), State("portfolio-last-year", "value"),
+        prevent_initial_call=True,
+    )
+    def start_portfolios(clicks, first_year, last_year):
+        if not clicks:
+            raise PreventUpdate
+        try:
+            job = jobs.start("portfolios", first_year=first_year, last_year=last_year)
+        except jobs.JobError as error:
+            return dbc.Alert(str(error), color="warning", className="py-2"), no_update
+        return None, job["id"]
+
+    @app.callback(
+        Output("portfolio-comparison-progress", "children"), Output("portfolio-comparison-poll", "disabled"),
+        Output("portfolio-comparison-result", "children"),
+        Input("portfolio-comparison-poll", "n_intervals"), Input("portfolio-comparison-job", "data"),
+        Input("bt-stopped", "data"), Input("sim-subtabs", "active_tab"),
+        prevent_initial_call=True,
+    )
+    def follow_portfolios(_ticks, _started, _stopped, subtab):
+        if subtab != SUBTAB_ID:
+            return no_update, True, no_update
+        job = jobs.latest(jobs.PORTFOLIOS)
+        if not job:
+            return None, True, None
+        rendered = render_portfolio_comparison(job["result"]) if job["state"] == "done" else no_update
+        return render_job(job), job["state"] != "running", rendered

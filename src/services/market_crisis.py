@@ -49,7 +49,7 @@ MAX_QUOTE_AGE_DAYS = 7
 # A scandal at one company is a "crisis" for the content analysis, but no danger for all markets
 _THREAT = re.compile(
     r"\bwars?\b|warfare|missile|air ?strikes?\b|drone (?:attack|strike)|invasion|\binvad"
-    r"|(?:military|new|fresh) strikes|strikes? (?:on|against) [A-Z]|evacuat\w* (?:diplomat|embass)"
+    r"|(?:military|new|fresh) strikes|strikes? (?:on|against) (?!hold\b|(?:mon|tues|wednes|thurs|fri|satur|sun)day)[A-Z]|evacuat\w* (?:diplomat|embass)"
     r"|withdraws? (?:diplomat|embass)|global conflict|(?:attacks?|military|geopolitical) tensions?"
     r"|military (?:action|strike|operation|conflict|attack|escalation)|troops|blockade|hostilit|bombard|bombing"
     r"|nuclear (?:threat|weapon|strike|test)|escalat|martial law|\bcoup\b|\bterror(?:ists?|ism)?\b"
@@ -65,7 +65,9 @@ _THREAT = re.compile(
     r"|sh(?:oo|o)ts? down .{0,20}(?:drone|jet|plane|missile|aircraft)|(?:suez|hormuz)(?: canal)? (?:is )?(?:block|clos|shut)"
     r"|\bbanks? (?:collaps|failures?\b)|\b(?:markets?|stocks|wall street) (?:crash|plung|plummet)"
     r"|virus outbreak|(?:global|international) (?:health )?emergency|defaults? on (?:\w+ ){0,2}(?:sovereign|foreign) debt"
-    r"|sovereign debt crisis", re.IGNORECASE)
+    r"|sovereign debt crisis"
+    # On a weekday as well, unlike a strike of workers
+    r"|\b(?:russian|ukrainian|israeli|iranian|american|pakistani|saudi|turkish) strikes? (?:on|against|in|near|hit|kill)", re.IGNORECASE)
 # Taken out before looking for dangers
 _HARMLESS = re.compile(
     r"\b(?:price|bidding|streaming|talent|console|format|turf|culture|browser|star) wars?\b|\bwar chests?\b"
@@ -75,6 +77,8 @@ _HARMLESS = re.compile(
     r"|\bescalat\w* (?:\w+ )?(?:costs?|prices?|rents?|fees|bills)\b|\b(?:costs?|prices|rents|feud) escalat\w*"
     r"|\b(?:unions?|workers|staff|pilots|drivers|nurses|doctors|teachers)\b.{0,30}?"
     r"\b(?:announce|plan|call|begin|stage|extend|launch|threaten|start)\w* (?:\w+ )?strikes?\b"
+    r"|\b(?:unions?|workers|staff|pilots|drivers|nurses|doctors|teachers)"
+    r" (?:(?:go|goes|going|went|are|will|to|on) ){0,3}strikes?\b"
     r"|\bstrikes? (?:over|for) (?:\w+ )?(?:pay|wages|conditions)\b", re.IGNORECASE)
 _THREAT_WORDS = re.compile(rf"(?:{_THREAT.pattern})\w*", re.IGNORECASE)  # to the end of the word
 _CALMING = re.compile(
@@ -82,7 +86,9 @@ _CALMING = re.compile(
     r"|(?:agree\w*|deal|pact|accord) to end (?:\w+ ){0,2}(?:war|conflict|fighting)|(?:tensions|fears) (?:\w+ )?(?:ease|eas(?:ed|ing)|fade)",
     re.IGNORECASE)
 _CALM_FAILS = re.compile(
-    r"(?:cease-?fire|truce|peace|talks)\b.{0,40}\b(?:collaps|fail|broke|violat|reject|stall|end(?:s|ed)\b)"
+    r"(?:cease-?fire|truce|peace|talks)\b.{0,40}\b(?:collaps|fail|broke|violat|reject|stall"
+    # The ceasefire ends, but not: the ceasefire ends the war
+    r"|end(?:s|ed)\b(?! (?:(?!(?:as|and|with|after|while|but|amid|amidst|when|before|during|over|in|on|at|ago|hopes?)\b)[\w'-]+ ){0,3}(?:wars?|conflict|fighting|hostilities)\b))"
     r"|(?:despite|ignor\w*)\b.{0,30}(?:cease-?fire|truce|peace|talks)|(?:reject|violat|break)\w*.{0,30}(?:cease-?fire|truce|peace)", re.IGNORECASE)
 
 

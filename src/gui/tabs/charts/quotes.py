@@ -24,7 +24,7 @@ def load_quotes(symbols: Iterable[str]) -> dict[str, dict]:
     if not symbols:
         return {}
     with ThreadPoolExecutor(min(5, len(symbols)), "chart-quotes") as pool:
-        return {symbol: quote for symbol, quote in zip(symbols, pool.map(load, symbols)) if quote}
+        return {symbol: quote for symbol, quote in zip(symbols, pool.map(load, symbols), strict=True) if quote}
 
 
 def price_prefix(symbol: str, quote: dict | None) -> str:

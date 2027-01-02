@@ -1,7 +1,7 @@
 """Trend following, momentum and breakouts on daily prices."""
 import pandas as pd
 
-from src.strategies.rules.base import long_short, price_rule, rank_rule, starts
+from src.strategies.rules.base import SHORTEST_MONTH, long_short, price_rule, rank_rule, starts
 
 YEAR, MONTH = 252, 21
 
@@ -12,10 +12,11 @@ def true_range(bars: pd.DataFrame) -> pd.Series:
                      axis=1).max(axis=1)
 
 
-def new_month(days: pd.DatetimeIndex) -> pd.Series:
-    """The first session of every month."""
+def month_end(days: pd.DatetimeIndex) -> pd.Series:
+    """The last session of every month: its close decides what is traded at the first open of the next one."""
     month = pd.Series(days.month, index=days)
-    return month != month.shift(1)
+    # The next session says whether a month is over; for the newest day it is not known
+    return (month != month.shift(-1)) & (days != days[-1:].max())
 
 
 def both_ends(rank: pd.DataFrame, share: float, when: pd.Series) -> pd.DataFrame:
@@ -38,24 +39,24 @@ def moving_average_crossover_50_200(bars):
     return long_short(starts(fast > slow) & slow.shift(1).notna())
 
 
-@rank_rule("fifty_two_week_high_momentum", hold=20)
+@rank_rule("fifty_two_week_high_momentum", hold=SHORTEST_MONTH)
 def fifty_two_week_high_momentum(closes):
     """Every month buys the 30% of the stocks nearest to their highest close of a year and sells the 30% farthest away."""
-    return both_ends((closes / closes.rolling(YEAR).max()).rank(axis=1, pct=True), 0.3, new_month(closes.index))
+    return both_ends((closes / closes.rolling(YEAR).max()).rank(axis=1, pct=True), 0.3, month_end(closes.index))
 
 
-@rank_rule("cross_sectional_momentum_12_1", hold=20)
+@rank_rule("cross_sectional_momentum_12_1", hold=SHORTEST_MONTH)
 def cross_sectional_momentum_12_1(closes):
     """Every month buys the 30% with the best return of the year before the last month and sells the worst 30%."""
     past = closes.shift(MONTH) / closes.shift(YEAR) - 1
-    return both_ends(past.rank(axis=1, pct=True), 0.3, new_month(closes.index))
+    return both_ends(past.rank(axis=1, pct=True), 0.3, month_end(closes.index))
 
 
-@price_rule("time_series_momentum_12_month", hold=20)
+@price_rule("time_series_momentum_12_month", hold=SHORTEST_MONTH)
 def time_series_momentum_12_month(bars):
     """Every month buys each stock that rose over the last year and sells short each that fell."""
     past = bars["Close"].pct_change(YEAR, fill_method=None)
-    first = new_month(bars.index)
+    first = month_end(bars.index)
     return long_short((past > 0) & first, (past < 0) & first)
 
 
@@ -95,7 +96,7 @@ def nr7_range_breakout(bars):
 def bollinger_band_squeeze(bars):
     """Follows a close outside the bands within five days of their narrowest width in 126 sessions."""
     close = bars["Close"]
-    middle, spread = close.rolling(20).mean(), 2 * close.rolling(20).std()
+    middle, spread = close.rolling(20).mean(), 2 * close.rolling(20).std(ddof=0)
     width = spread / middle
     quiet = (width <= width.rolling(126).min() * 1.05).rolling(5).max().shift(1) > 0
     return long_short(starts(quiet & (close > middle + spread)), starts(quiet & (close < middle - spread)))

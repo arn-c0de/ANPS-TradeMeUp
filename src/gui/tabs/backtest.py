@@ -39,7 +39,8 @@ DEFAULT_TOKENS = 500_000
 
 _COMMAND_NAMES = {"fetch": "Fetch headlines", "import": "Copy from live database", "analyze": "Analysis",
                   "prices": "Load prices", "run": "Test", "tune": "Comparison", "verify": "Final check",
-                  "strategies": "Comparison of strategies", "signals": "Check of the signals"}
+                  "strategies": "Comparison of strategies", "signals": "Check of the signals",
+                  "portfolios": "ETF comparison"}
 _PARAMETER_NAMES = {
     "threshold": "Impact threshold", "min_confidence": "Minimum confidence",
     "sentiment_tilt": "Weight of sentiment", "surprise_tilt": "Weight of surprise",
@@ -144,6 +145,8 @@ def _test_card() -> dbc.Card:
                     dcc.Dropdown(id="bt-horizon", options=HORIZON_FILTER_OPTIONS[1:], value="1d", clearable=False,
                                  style={"minWidth": "7rem"}),
                 ], width="auto"),
+                dbc.Col(dbc.Switch(id="bt-exact-time", value=False, label="Source-stamped articles only"),
+                        width="auto", className="align-self-end mb-1"),
                 dbc.Col([
                     html.Label("Parameters to change (empty: as in the live pipeline)",
                                htmlFor="bt-parameters", className="field-label"),
@@ -201,11 +204,11 @@ def _values_text(parameters: dict) -> str:
 def render_overview(status: dict) -> html.Div:
     """Articles per month and what is still to do."""
     rows = [html.Tr([html.Td(month, className="text-nowrap"), *(html.Td(f"{row[key]:,}") for key in ("articles", "analyzed", "with_entities")),
-                     html.Td(f"{row['articles'] - row['analyzed']:,}")])
+                     html.Td(f"{row['open']:,}")])
             for month, row in status["months"].items()]
     if not rows:
         return html.Div("No past news yet. Choose a period and fetch headlines.", className="text-muted")
-    open_articles = sum(row["articles"] - row["analyzed"] for row in status["months"].values())
+    open_articles = sum(row["open"] for row in status["months"].values())
     notes = [f"Prices of {status['priced_tickers']} companies and funds"
              + (f" until {status['prices_until']}" if status["prices_until"] else ""),
              f"final check from {status['holdout_from']}, used {status['holdout_checks']} times"]
@@ -319,7 +322,16 @@ def render_result(job: dict, outdated: int = 0) -> html.Div:
     """Outcome of a finished test. ``outdated`` is the number of tests that could be repeated."""
     result, command = job["result"], job["command"]
     body = {"run": _run_result, "tune": _tune_result, "verify": _verify_result}[command](result, job["id"])
-    return html.Div([_outdated_note(job, outdated), *body, html.Div(_EXPLANATION, className="text-muted small mt-3")])
+    counts = result.get("publication_timing", {})
+    labels = {"timestamp": "source time", "date": "date only", "updated": "update time",
+              "observed": "first seen", "unknown": "unknown"}
+    timing = ", ".join(f"{count:,} {labels.get(name, name)}" for name, count in sorted(counts.items()))
+    excluded = result.get("left_out", {}).get("publication time unavailable")
+    if excluded and result.get("exact_time"):
+        timing += f". Excluded for missing source time: {excluded:,}"
+    timing_note = html.Div(f"Publication timing of article–ticker pairs: {timing}", className="text-muted small mb-2")
+    return html.Div([_outdated_note(job, outdated), timing_note if counts else None, *body,
+                     html.Div(_EXPLANATION, className="text-muted small mt-3")])
 
 
 def _run_result(result: dict, job_id: str) -> list:
@@ -391,7 +403,8 @@ def _history_option(job: dict) -> dict:
     period = [argument.split("=", 1)[1] for argument in job["arguments"] if argument.startswith("--from=")]
     text = f"{local_time(datetime.fromisoformat(job['started'])):%m-%d %H:%M}  {_COMMAND_NAMES[job['command']]}"
     values = [argument.split("=", 1)[1] for argument in job["arguments"] if argument.startswith(("--set", "--grid"))]
-    return {"value": job["id"], "label": ", ".join([text, *(f"from {day}" for day in period), *values,
+    timing = ["source-stamped"] if "--exact-time" in job["arguments"] else []
+    return {"value": job["id"], "label": ", ".join([text, *(f"from {day}" for day in period), *values, *timing,
                                                         *(["outdated"] if jobs.is_outdated(job) else [])])}
 
 
@@ -469,16 +482,17 @@ def register_callbacks(app) -> None:
         Output("bt-test-message", "children"), Output("bt-test-started", "data"),
         Input("bt-run", "n_clicks"), Input("bt-tune", "n_clicks"), Input("bt-confirm-verify", "submit_n_clicks"),
         State("bt-test-period", "start_date"), State("bt-test-period", "end_date"), State("bt-horizon", "value"),
+        State("bt-exact-time", "value"),
         State({"type": "bt-value", "index": ALL}, "value"), State({"type": "bt-value", "index": ALL}, "id"),
         prevent_initial_call=True,
     )
-    def start_test_job(run, tune, verify, start, end, horizon, values, ids):
+    def start_test_job(run, tune, verify, start, end, horizon, exact_time, values, ids):
         command = {"bt-run": "run", "bt-tune": "tune", "bt-confirm-verify": "verify"}[dash.ctx.triggered_id]
         if not dash.ctx.triggered[0]["value"]:
             raise PreventUpdate
         entered = {component["index"]: value for component, value in zip(ids, values, strict=True)}
         try:
-            return None, jobs.start(command, start, end, horizon=horizon, values=entered)["id"]
+            return None, jobs.start(command, start, end, horizon=horizon, values=entered, exact_time=exact_time)["id"]
         except jobs.JobError as error:
             return _error(error), dash.no_update
 
@@ -552,6 +566,7 @@ def register_callbacks(app) -> None:
 
     @app.callback(
         Output("bt-parameters", "value"), Output("bt-preset", "data"),
+        Output("bt-exact-time", "value"),
         Input({"type": "bt-adopt", "index": ALL}, "n_clicks"),
         prevent_initial_call=True,
     )
@@ -562,7 +577,8 @@ def register_callbacks(app) -> None:
         recommended = ((job or {}).get("result") or {}).get("recommended")
         if not recommended:
             raise PreventUpdate
-        return list(recommended), {name: f"{value:g}" for name, value in recommended.items()}
+        return (list(recommended), {name: f"{value:g}" for name, value in recommended.items()},
+                "--exact-time" in job["arguments"])
 
     @app.callback(
         Output("bt-parameter-inputs", "children"),

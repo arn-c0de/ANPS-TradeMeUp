@@ -134,7 +134,8 @@ def simulate(actual_return_pct):
     prediction = SimpleNamespace(
         prediction_id=uuid.uuid4(), entity_id="AAPL", horizon="1d", confidence=0.8,
         calibrated_confidence=None, direction_probabilities={"up": 0.8, "down": 0.2},
-        expected_return={"mean": 0.03}, timestamp=NOW, created_at=NOW,
+        expected_return={"mean": 0.03}, timestamp=NOW,
+        created_at=datetime.now(UTC),  # still running, so it opens at the live price
     )
     db = SimpleNamespace(add=lambda _: None, flush=lambda: None)
     return engine.simulate_prediction(db, prediction, SimpleNamespace(entity_id="AAPL"))

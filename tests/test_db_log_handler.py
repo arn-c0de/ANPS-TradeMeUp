@@ -17,3 +17,9 @@ def test_requests_of_the_dashboard_are_not_stored(monkeypatch, name, level, stor
     handler.emit(logging.LogRecord(name, level, __file__, 1, "GET /", None, None))
     assert bool(handler._buffer) is stored
     handler._buffer.clear()
+
+
+def test_importing_the_dashboard_does_not_log_tests_to_the_database():
+    import src.gui.app  # noqa: F401
+
+    assert not [h for h in logging.getLogger().handlers if isinstance(h, DBLogHandler)]

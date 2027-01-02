@@ -6,6 +6,7 @@ reads as "the code is broken" when it only means "no database here" - and it
 left a clean checkout with a red suite. They are marked instead, and skipped
 when the database genuinely cannot be reached.
 """
+import logging
 import sys
 from pathlib import Path
 
@@ -62,7 +63,19 @@ def database_available() -> bool:
     return _database_available
 
 
+def _keep_logs_out_of_the_database():
+    """Importing the dashboard or the pipeline attaches a handler that writes to ``system_logs``.
+
+    It would stay on the root logger for all later tests and store their messages
+    in the configured database. Done before the test modules are imported.
+    """
+    from src.utils import db_log_handler
+
+    db_log_handler.attach_db_handler = lambda *_args, **_kwargs: logging.NullHandler()
+
+
 def pytest_configure(config):
+    _keep_logs_out_of_the_database()
     config.addinivalue_line(
         "markers",
         f"{DATABASE_MARKER}: test needs a reachable PostgreSQL instance",

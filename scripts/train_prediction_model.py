@@ -185,7 +185,7 @@ def train(df, feature_names, min_samples: int, horizon: int = 5):
     model = fit(X, y)
 
     importances = sorted(
-        zip(feature_names, model.feature_importances_),
+        zip(feature_names, model.feature_importances_, strict=True),
         key=lambda pair: pair[1],
         reverse=True,
     )

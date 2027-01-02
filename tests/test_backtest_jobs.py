@@ -40,6 +40,10 @@ def test_arguments_include_the_last_day():
     assert jobs.build_arguments("fetch", "2026-10-01", "2026-10-31")[:3] == [
         "fetch", "--from=2026-10-01", "--to=2026-11-01"]
     assert jobs.build_arguments("run") == ["run", "--horizon=1d"]
+    assert jobs.build_arguments("run", exact_time=True) == ["run", "--horizon=1d", "--exact-time"]
+    assert jobs.build_arguments("verify", values={"threshold": "0.5"}, exact_time=True) == [
+        "verify", "--set=threshold=0.5", "--exact-time",
+    ]
     assert jobs.build_arguments("tune", horizon="5d", values={"threshold": "0.3 0.4; 0.5"}) == [
         "tune", "--grid=threshold=0.3,0.4,0.5", "--horizon=5d"]
     # The holdout has its own period
@@ -141,6 +145,10 @@ def test_results_are_readable():
            "by_event_type": {"m_and_a": {"trades": 3, "hit_rate": 0.3, "net_bps": -12.0}}}
     shown = text_of(tab.render_result({"id": "x", "kind": "test", "command": "run", "result": run}))
     assert "+0.24%" in shown and "no evidence of an edge" in shown and "1 no prices" in shown
+    timed = dict(run, exact_time=True, publication_timing={"timestamp": 120},
+                 left_out={"publication time unavailable": 8})
+    shown = text_of(tab.render_result({"id": "x", "kind": "test", "command": "run", "result": timed}))
+    assert "120 source time" in shown and "Excluded for missing source time: 8" in shown
 
     tune = {"combinations": 4, "horizon": "1d", "live": CARD, "recommended": None,
             "results": [{"parameters": {"threshold": 0.5}, "thirds_better": 2, **CARD}]}

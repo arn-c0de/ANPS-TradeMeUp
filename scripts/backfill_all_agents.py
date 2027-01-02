@@ -16,6 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from time import monotonic
 
 # Add project root to path
 project_root = Path(__file__).parent.parent
@@ -294,13 +295,13 @@ def main(argv: list[str] | None = None):
 
 
 def _run_backfill(args: argparse.Namespace, work: Connection):
-    start_time = datetime.now()
+    started = monotonic()
 
     print("=" * 80)
     print("  TradeMeUp - Complete Backfill Process")
     print("  Processing all existing articles through all agents")
     print("=" * 80)
-    print(f"Start time: {start_time}")
+    print(f"Start time: {datetime.now()}")
 
     print_llm_config()
 
@@ -318,7 +319,7 @@ def _run_backfill(args: argparse.Namespace, work: Connection):
             verify_pipeline_lock(work)
             stats['regime'] = update_market_regime(db)
 
-        duration = (datetime.now() - start_time).total_seconds()
+        duration = monotonic() - started
 
         print_section("BACKFILL COMPLETE - SUMMARY")
         print(f"Duration: {duration:.1f} seconds ({duration/60:.1f} minutes)")

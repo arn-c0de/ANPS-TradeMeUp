@@ -2,16 +2,15 @@
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from psycopg.errors import QueryCanceled
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
-from sqlalchemy.orm import Session
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from src.api.database import get_api_db
+from src.api.database import ApiSession
 from src.api.docs import router as docs_router
 from src.api.routers import entities, news, predictions
 from src.config.settings import VERSION, settings
@@ -98,7 +97,7 @@ async def health_check():
 
 
 @app.get("/ready", include_in_schema=False)
-def readiness_check(db: Session = Depends(get_api_db)):
+def readiness_check(db: ApiSession):
     """Verify that the API login can use the database tables."""
     try:
         db.execute(select(Entity.entity_id).limit(0))

@@ -126,6 +126,6 @@ def plan_sales(
 
 
 def crisis_plan(plan: Plan, needed: float | None) -> CrisisPlan:
-    """Sales for the stored portfolio. Signals that fail lately give no reason to sell."""
+    """Sales for the stored portfolio. Signals that have not proven themselves give no reason to sell."""
     return plan_sales(plan.holdings, plan.signals, plan.limits, plan.rules, plan.cash,
-                      max(needed or 0.0, 0.0), not plan.failing)
+                      max(needed or 0.0, 0.0), not plan.unproven)

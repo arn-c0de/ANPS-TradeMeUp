@@ -18,6 +18,7 @@ def create_layout():
 
         dbc.Container([
         # Only filled while the news or the markets are alarming
+        html.Div(id="dashboard-day-trades"),
         html.Div(id="dashboard-crisis"),
         html.Div(id="dashboard-metrics", className="load-area"),
 

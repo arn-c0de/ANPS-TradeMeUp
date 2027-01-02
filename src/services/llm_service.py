@@ -20,6 +20,7 @@ from tenacity import (
 
 from src.config.settings import settings
 from src.utils.http_json import read_json_object, reject_redirect
+from src.utils.json_helpers import encodable
 from src.utils.redact import redact_url
 from src.utils.urls import public_web_link
 
@@ -153,7 +154,10 @@ ANTHROPIC_THINKING_ALLOWANCE = 8192
 ANTHROPIC_TIMEOUT = 120.0
 
 # Older models that reject the effort setting with a 400
-ANTHROPIC_MODELS_WITHOUT_EFFORT = ("claude-3", "claude-haiku-4", "claude-sonnet-4-5", "claude-sonnet-4-0")
+ANTHROPIC_MODELS_WITHOUT_EFFORT = (
+    "claude-3", "claude-haiku-4", "claude-sonnet-4-5", "claude-sonnet-4-0", "claude-sonnet-4-2025",
+    "claude-opus-4-0", "claude-opus-4-1", "claude-opus-4-2025",
+)
 
 
 # The default of 5 minutes ends before the next pipeline iteration starts. Every
@@ -594,7 +598,7 @@ class LLMService:
         # PostgreSQL stores no NUL, and one would fail the insert of a whole batch.
         parsed = self._parse_json_response((response or "").replace("\\u0000", ""))
         if isinstance(parsed, dict):
-            return parsed
+            return encodable(parsed)
 
         logger.error("Failed to parse JSON from LLM response")
         raise ValueError("Could not parse valid JSON from LLM response")
@@ -703,20 +707,6 @@ class LLMService:
         except Exception as e:
             logger.error(f"Failed to generate embedding: {e}")
             raise
-
-    def count_tokens(self, text: str) -> int:
-        """
-        Estimate token count (rough approximation).
-
-        Args:
-            text: Text to count tokens for
-
-        Returns:
-            Approximate token count
-        """
-        # Rough approximation: ~4 characters per token
-        return len(text) // CHARS_PER_TOKEN
-
 
 def shared_prefix(template: str) -> str:
     """The instructions of a prompt template, which are the same for every article."""

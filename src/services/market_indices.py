@@ -41,4 +41,4 @@ def index_quotes(now: datetime) -> dict[str, dict]:
     """
     with ThreadPoolExecutor(4, "index-quotes") as pool:
         quotes = pool.map(lambda exchange: _load(exchange, now), EXCHANGES)
-        return {exchange.code: quote for exchange, quote in zip(EXCHANGES, quotes) if quote}
+        return {exchange.code: quote for exchange, quote in zip(EXCHANGES, quotes, strict=True) if quote}

@@ -11,6 +11,7 @@ from src.gui.utils.callbacks import safe_callback
 from src.gui.utils.date_filter import follow_today, keep_preset
 from src.gui.utils.filter_reset import register_filter_reset
 from src.gui.utils.key_figures import NO_FIGURES
+from src.gui.utils.tables import page_count, page_outputs, register_pages
 from src.gui.utils.task_queue import TaskStatus, get_task_queue
 from src.gui.utils.ticks import (
     active_tab_state,
@@ -36,6 +37,10 @@ def register_table_callbacks(app) -> None:
     register_filter_reset(app, "pred-reset-filters", "pred-date-filter", 7, {
         "pred-entity-filter": None, "pred-horizon-filter": "5d", "pred-surprise-filter": "all",
         "pred-confidence-filter": 0})
+    filters = [Input("pred-entity-filter", "value"), Input("pred-date-filter", "start_date"),
+               Input("pred-date-filter", "end_date"), Input("pred-horizon-filter", "value"),
+               Input("pred-surprise-filter", "value"), Input("pred-confidence-filter", "value")]
+    register_pages(app, "predictions-pages", "predictions-table", filters)
     app.clientside_callback(
         "function(value) { return value ? `Min Confidence: ${value}%` : 'Min Confidence'; }",
         Output("pred-confidence-label", "children"),
@@ -55,19 +60,15 @@ def register_table_callbacks(app) -> None:
 
     @app.callback(
         Output("predictions-table", "children"),
-        [Input("pred-entity-filter", "value"),
-         Input("pred-date-filter", "start_date"),
-         Input("pred-date-filter", "end_date"),
-         Input("pred-horizon-filter", "value"),
-         Input("pred-surprise-filter", "value"),
-         Input("pred-confidence-filter", "value"),
+        [*filters,
          Input("refresh-loading-state", "data"),
          Input("simulation-sync-trigger", "data"),  # Triggered when simulations update
-         tab_opened("predictions")],
+         tab_opened("predictions"),
+         Input("predictions-pages", "active_page")],
         active_tab_state(),
         prevent_initial_call=True,
     )
-    def update_predictions_table(entities, start_date, end_date, horizon, surprise_filter, min_conf, loading_state, sim_sync, _opened, active_tab):
+    def update_predictions_table(entities, start_date, end_date, horizon, surprise_filter, min_conf, loading_state, sim_sync, _opened, page, active_tab):
         """Update predictions table with filters (removed interval for performance)"""
         require_active_tab(active_tab, "predictions")
         date_range = (start_date, end_date) if start_date or end_date else None
@@ -79,26 +80,23 @@ def register_table_callbacks(app) -> None:
             min_confidence=min_conf or 0,
             horizon=horizon or '5d',
             surprise_filter=surprise_filter or 'all',
-            refreshing_prediction_id=refreshing_id
+            refreshing_prediction_id=refreshing_id,
+            page=page,
         )
 
     @live_callback(
         app,
-        Output("predictions-figures", "children"),
-        [Input("pred-entity-filter", "value"),
-         Input("pred-date-filter", "start_date"),
-         Input("pred-date-filter", "end_date"),
-         Input("pred-horizon-filter", "value"),
-         Input("pred-surprise-filter", "value"),
-         Input("pred-confidence-filter", "value"),
+        [Output("predictions-figures", "children"), *page_outputs("predictions-pages")],
+        [*filters,
          tab_opened("predictions")],
         prevent_initial_call=True,
     )
-    @safe_callback(default_return=NO_FIGURES)
+    @safe_callback(default_return=(NO_FIGURES, *page_count(0)))
     def update_prediction_figures(entities, start_date, end_date, horizon, surprise_filter, min_conf, _opened):
-        return prediction_figures(load_prediction_figures(
+        data = load_prediction_figures(
             _engine, entity_filter=entities, date_range=(start_date, end_date), min_confidence=min_conf or 0,
-            horizon=horizon or "5d", surprise_filter=surprise_filter or "all"))
+            horizon=horizon or "5d", surprise_filter=surprise_filter or "all")
+        return prediction_figures(data), *page_count(data["total"])
 
     @live_callback(
         app,
@@ -166,10 +164,11 @@ def register_table_callbacks(app) -> None:
          State("pred-date-filter", "start_date"),
          State("pred-date-filter", "end_date"),
          State("pred-surprise-filter", "value"),
-         State("pred-confidence-filter", "value")],
+         State("pred-confidence-filter", "value"),
+         State("predictions-pages", "active_page")],
         prevent_initial_call=True
     )
-    def refresh_prediction_performance(n_intervals, loading_state, horizon, entities, start_date, end_date, surprise_filter, min_conf):
+    def refresh_prediction_performance(n_intervals, loading_state, horizon, entities, start_date, end_date, surprise_filter, min_conf, page):
         """Check task queue and update UI when tasks complete"""
         try:
             if not isinstance(loading_state, dict):
@@ -184,7 +183,7 @@ def register_table_callbacks(app) -> None:
             raise
         except Exception as e:
             logger.error(f"Error in refresh_prediction_performance: {e}", exc_info=True)
-            raise PreventUpdate
+            raise PreventUpdate from None
         if status in (TaskStatus.PENDING, TaskStatus.RUNNING):
             raise PreventUpdate
         if status is None:
@@ -199,7 +198,8 @@ def register_table_callbacks(app) -> None:
                 horizon=horizon or '5d',
                 surprise_filter=surprise_filter or 'all',
                 # Show refreshing state for the specific prediction to force visible reload
-                refreshing_prediction_id=prediction_id
+                refreshing_prediction_id=prediction_id,
+                page=page,
             )
             toast_msg = ""
             toast_icon = "info"

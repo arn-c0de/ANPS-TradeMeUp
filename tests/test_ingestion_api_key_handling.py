@@ -1,9 +1,11 @@
+import json
 from unittest.mock import MagicMock, Mock
 
 import requests
 
 from src.agents import ingestion_agent
 from src.agents.ingestion_agent import IngestionAgent
+from src.utils.news_timing import PUBLICATION_PRECISION
 
 
 def test_fetch_news_api_skips_placeholder_key_without_request():
@@ -31,6 +33,23 @@ def test_news_api_key_is_sent_in_header_only():
     assert kwargs["headers"]["X-Api-Key"] == key
     assert kwargs["allow_redirects"] is False
     assert kwargs["stream"] is True
+
+
+def test_news_api_distinguishes_source_time_from_fallback():
+    agent = IngestionAgent(db=Mock())
+    agent.session.get = MagicMock()
+    response = agent.session.get.return_value.__enter__.return_value
+    response.status_code = 200
+    entries = [
+        {"title": f"Report {number}", "url": f"https://example.com/{number}", "publishedAt": moment}
+        for number, moment in enumerate(["2026-03-02T15:00:00-05:00", "2026-03-02", "invalid"])
+    ]
+    response.iter_content.return_value = [json.dumps({"articles": entries}).encode()]
+    agent._save_articles = Mock(return_value=3)
+
+    assert agent.fetch_news_api("fixture-key") == 3
+    saved = agent._save_articles.call_args.args[0]
+    assert [article.metadata[PUBLICATION_PRECISION] for article in saved] == ["timestamp", "date", "observed"]
 
 
 def test_oversized_news_api_response_is_closed_before_saving(monkeypatch):

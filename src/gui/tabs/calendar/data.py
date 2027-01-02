@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 
 import pandas as pd
-from sqlalchemy import Date, cast, func, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from src.config.settings import settings
@@ -33,9 +33,11 @@ from src.services.event_calendar import (
     ending_predictions,
     exchange_events,
     expiry_events,
+    region_of,
     regions_of,
     trading_hours,
 )
+from src.services.event_hit_rate import Score, event_scores
 from src.services.market_data import market_data
 from src.strategies.catalog import EVIDENCE, load_strategies
 from src.strategies.schedule import (
@@ -117,13 +119,16 @@ def earnings_events(companies: dict[str, str], start: date, end: date, now: date
 
 
 def _read_news(db_engine, start: str, end: str, symbols: Collection[str] | None) -> list[dict]:
-    """The articles with the largest impact of each day."""
+    """The articles with the largest impact of each local day.
+
+    The days of PostgreSQL are those of UTC, so it ranks per hour and the rest happens here.
+    """
     first, last = day_start(date.fromisoformat(start)), day_end(date.fromisoformat(end))
     impact = func.max(ImpactScore.impact_score)
     statement = (
         select(RawNews.news_id, RawNews.title, RawNews.url, RawNews.source, RawNews.published_at,
-               ProcessedNews.event_type, sentiment_overall_sql().label("sentiment"),
-               func.row_number().over(partition_by=cast(RawNews.published_at, Date),
+               ProcessedNews.event_type, sentiment_overall_sql().label("sentiment"), impact.label("impact"),
+               func.row_number().over(partition_by=func.date_trunc("hour", RawNews.published_at),
                                       order_by=(impact.desc(), RawNews.news_id)).label("place"))
         .join(ProcessedNews, ProcessedNews.news_id == RawNews.news_id)
         .join(ImpactScore, ImpactScore.news_id == RawNews.news_id)
@@ -138,6 +143,12 @@ def _read_news(db_engine, start: str, end: str, symbols: Collection[str] | None)
     with Session(db_engine) as db:
         rows = db.execute(select(ranked).where(ranked.c.place <= _NEWS_PER_DAY)
                           .order_by(ranked.c.published_at)).mappings().all()
+        by_day: dict[date, list] = {}
+        for row in rows:
+            by_day.setdefault(local_time(row["published_at"]).date(), []).append(row)
+        top = {row["news_id"] for found in by_day.values()
+               for row in sorted(found, key=lambda row: (-row["impact"], str(row["news_id"])))[:_NEWS_PER_DAY]}
+        rows = [row for row in rows if row["news_id"] in top]
         companies = companies_of(db, [row["news_id"] for row in rows])
     return [{
         "title": row["title"], "url": row["url"], "source": row["source"], "event_type": row["event_type"],
@@ -196,7 +207,9 @@ def day_trading_events(start: date, end: date) -> list[CalendarEvent]:
 
 def report_strategy_events(reports: Iterable[CalendarEvent], start: date, end: date) -> list[CalendarEvent]:
     """What strategies do around quarterly reports."""
-    slots = trades_around_reports([(*report.companies[0], report.at) for report in reports], start - _DAY, end + _DAY)
+    # Their times are those of New York, at which other exchanges are closed
+    american = [(*report.companies[0], report.at) for report in reports if region_of(report.companies[0][0]) == US]
+    slots = trades_around_reports(american, start - _DAY, end + _DAY)
     return _slot_events(slots, start, end)
 
 
@@ -268,7 +281,7 @@ def mark_holdings(events: Iterable[CalendarEvent], held: Collection[str]) -> lis
 def _reporting_companies(holdings: Iterable, chosen: Collection[str], symbols: Collection[str] | None) -> dict[str, str]:
     """Name by symbol; only those that remain after the filters, so that nothing is downloaded in vain."""
     companies = {holding.ticker: holding.name for holding in holdings if holding.has_reports}
-    companies |= {symbol: name for symbol, name in companies_in_the_news(engine)}
+    companies |= dict(companies_in_the_news(engine))
     if missing := chosen - companies.keys():
         with get_scoped_session() as db:
             companies |= dict(db.execute(select(Entity.entity_id, Entity.entity_name).where(
@@ -325,6 +338,16 @@ def load_events(start: date, end: date, now: datetime, filters: Filters, outlook
     events = [outlook.judge(event, today) for event in mark_holdings(events, held)]
     return filter_events(events, symbols=symbols, regions=filters.regions, search=filters.search,
                          strategies=filters.strategies, actions=filters.actions), loading
+
+
+def load_scores() -> dict[str, Score]:
+    """How predictions did around events. Reports only of companies in the news: the key of the cache names them."""
+    reports = {}
+    for symbol, _ in companies_in_the_news(engine):
+        known, _ = market_data.known_earnings(symbol)
+        if known is not None:
+            reports[symbol] = [at.to_pydatetime() for at in known.index]
+    return event_scores(engine, reports)
 
 
 def next_events(now: datetime, filters: Filters, outlook: Outlook | None = None,

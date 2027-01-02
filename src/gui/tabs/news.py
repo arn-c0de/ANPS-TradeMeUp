@@ -22,7 +22,12 @@ from src.models.analysis import ImpactScore
 from src.models.data_quality import DataQualityScore
 from src.models.database import SessionLocal, engine
 from src.models.entities import Entity, NewsEntityMapping
-from src.models.processed_news import SENTIMENT_THRESHOLD, ProcessedNews, sentiment_overall_sql
+from src.models.processed_news import (
+    SENTIMENT_THRESHOLD,
+    ProcessedNews,
+    analysis_failed_sql,
+    sentiment_overall_sql,
+)
 from src.models.raw_news import RawNews
 from src.services.news_records import PROCESSING_STATES, processing_state
 from src.utils.cache import cached_query
@@ -157,6 +162,7 @@ def _filtered(stmt, state, sources, events, sentiment, search, states, entities)
         score = func.coalesce(sentiment_overall_sql(), 0)
         stmt = stmt.where(
             func.jsonb_typeof(ProcessedNews.sentiment) != "null",
+            ~analysis_failed_sql(),
             {
                 "positive": score > SENTIMENT_THRESHOLD,
                 "negative": score < -SENTIMENT_THRESHOLD,
@@ -188,9 +194,9 @@ def _max_impacts(db: Session, news_ids: list) -> dict[str, float]:
 
 
 def _sentiment_badge(processed: ProcessedNews | None) -> dbc.Badge | None:
-    if not processed or not processed.sentiment:
+    if not processed or not processed.sentiment or (processed.llm_metadata or {}).get("fallback"):
         return None
-    score = processed.sentiment.get('overall', 0) if isinstance(processed.sentiment, dict) else 0
+    score = (processed.sentiment.get('overall') or 0) if isinstance(processed.sentiment, dict) else 0
     if score > SENTIMENT_THRESHOLD:
         return dbc.Badge(icon_text("smile", "Positive"), color="success")
     if score < -SENTIMENT_THRESHOLD:
@@ -265,7 +271,7 @@ def get_news_feed(engine, sources=None, events=None, sentiment=None, search=None
         ).options(
             # Only what a card shows; the article text alone is most of the row
             load_only(RawNews.title, RawNews.url, RawNews.source, RawNews.fetched_at),
-            load_only(ProcessedNews.sentiment, ProcessedNews.event_type),
+            load_only(ProcessedNews.sentiment, ProcessedNews.event_type, ProcessedNews.llm_metadata),
         )
         stmt = _filtered(stmt, state, sources, events, sentiment, search, states, entities)
         results = db.execute(stmt.order_by(desc(RawNews.fetched_at)).limit(MAX_ROWS + 1)).all()

@@ -24,7 +24,7 @@ from src.gui.tabs.charts.overlay_utils import (
 from src.gui.tabs.charts.quotes import load_quotes
 from src.gui.utils.icons import icon
 from src.gui.utils.price_format import format_price
-from src.gui.utils.triggers import component_id_of, parse_component_id
+from src.gui.utils.triggers import parse_component_id
 from src.models.database import engine as _engine
 
 # The shared provider singleton, not a per-module instance.
@@ -223,7 +223,7 @@ def _apply_overlay_item_update(group, price_values, name_values, color_values, v
         return dash.no_update
 
     def value_by_id(ids, values):
-        return next((value for comp_id, value in zip(ids or [], values or [])
+        return next((value for comp_id, value in zip(ids or [], values or [], strict=True)
                      if comp_id.get("index") == item_id and comp_id.get("tab") == tab_id), None)
 
     if action_type == "overlay-item-delete":
@@ -263,34 +263,17 @@ def register_overlay_modal_callbacks(app):
     @app.callback(
         [Output("trading-overlay-modal", "is_open"),
          Output("overlay-modal-tab-id", "data")],
-        [Input({"type": "overlay-manage-btn", "index": ALL}, "n_clicks"),
+        [Input("chart-clicked-levels", "data"),
          Input("overlay-modal-close-btn", "n_clicks")],
-        [State("trading-overlay-modal", "is_open"),
-         State({"type": "overlay-manage-btn", "index": ALL}, "id")],
         prevent_initial_call=True
     )
-    def toggle_trading_overlay_modal(manage_clicks, close_click, is_open, manage_ids):
+    def toggle_trading_overlay_modal(clicked, _close):
         """Open overlay modal from a chart panel."""
-        if not callback_context.triggered:
-            raise PreventUpdate
-
-        triggered = callback_context.triggered[0]
-        trigger = component_id_of(triggered["prop_id"])
-        trigger_value = triggered.get("value")
-        if trigger == "overlay-modal-close-btn":
+        if callback_context.triggered_id == "overlay-modal-close-btn":
             return False, None
-
-        if "overlay-manage-btn" in trigger:
-            if not trigger_value:
-                return dash.no_update, dash.no_update
-            try:
-                trigger_id = parse_component_id(triggered["prop_id"])
-            except ValueError:
-                return dash.no_update, dash.no_update
-            tab_id = trigger_id.get("index")
-            return True, tab_id
-
-        return is_open, dash.no_update
+        if not clicked:
+            raise PreventUpdate
+        return True, clicked["index"]
 
     @app.callback(
         [Output("overlay-brackets-container", "children"),
@@ -409,11 +392,11 @@ def register_overlay_modal_callbacks(app):
         chart = resolve_overlay_chart(tab_id, tabs_data)
         if chart is None or group not in OVERLAY_GROUPS:
             return dash.no_update
-        if not any(comp_id == trigger_id and count for comp_id, count in zip(add_btn_ids or [], n_clicks or [])):
+        if not any(comp_id == trigger_id and count for comp_id, count in zip(add_btn_ids or [], n_clicks or [], strict=True)):
             return dash.no_update
 
         def value_for(ids, values):
-            for comp_id, value in zip(ids, values):
+            for comp_id, value in zip(ids, values, strict=True):
                 if comp_id.get("tab") == tab_id and comp_id.get("group") == group:
                     return value
             return None

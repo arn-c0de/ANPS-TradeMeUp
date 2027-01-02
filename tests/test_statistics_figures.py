@@ -82,6 +82,7 @@ def test_one_strong_article_does_not_top_the_entity_ranking():
         return {"avg": avg, "total": total, "positive": 1, "negative": 1}
 
     ranked = {"Single": stats(1.0, 1), "Many": stats(0.5, 90), "Bad": stats(-0.4, 60), "Worst once": stats(-1.0, 1)}
+    ranked = {name: {**row, "name": name} for name, row in ranked.items()}
     assert [name for name, _ in entities._rank_by_sentiment(ranked, "positive")] == ["Many", "Single"]
     assert [name for name, _ in entities._rank_by_sentiment(ranked, "negative")][:2] == ["Bad", "Worst once"]
 

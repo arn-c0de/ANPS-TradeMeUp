@@ -41,7 +41,7 @@ from src.models.processed_news import ProcessedNews
 from src.models.raw_news import RawNews
 from src.models.system_logs import SystemLog
 from src.utils.cache import cached_query
-from src.utils.pipeline_control import not_pause_marker
+from src.utils.pipeline_control import not_control_row
 from src.utils.redact import redact_log_details, redact_text
 
 # ── constants ─────────────────────────────────────────────────────────────────
@@ -51,7 +51,7 @@ logger = logging.getLogger(__name__)
 
 DB_STATS_TTL = 10
 
-_SOURCES = ["all", "pipeline", "agent", "simulation", "ingestion", "api", "gui", "system"]
+_SOURCES = ["all", "pipeline", "agent", "simulation", "ingestion", "api", "gui", "system", "control"]
 _LEVELS  = ["all", "problems", "ERROR", "WARNING", "SUCCESS", "INFO", "DEBUG"]
 _COUNTS  = [50, 100, 250, 500]
 
@@ -453,7 +453,7 @@ def register_callbacks(app):
             return dash.no_update
         try:
             with Session(_engine) as db:
-                deleted = db.execute(delete(SystemLog).where(not_pause_marker())).rowcount
+                deleted = db.execute(delete(SystemLog).where(not_control_row())).rowcount
                 db.commit()
             return dbc.Alert(f"Cleared {deleted:,} log entries.",
                              color="success", dismissable=True, duration=4000)

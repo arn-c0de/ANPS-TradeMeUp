@@ -13,7 +13,7 @@ from src.gui.utils.key_figures import (
 from src.gui.utils.price_format import percent_change
 from src.models.trading_simulation import TradingSimulation
 
-from .table import MAX_ROWS, filter_simulations
+from .table import filter_simulations
 
 # As the table colors it
 HIGH_RISK = 0.7
@@ -56,8 +56,7 @@ def simulation_figures(data: dict) -> list:
     won, won_tone, won_note = share_figure(data["won"], data["results"])
     result, result_tone = return_figure(data["result"], data["results"])
     return [
-        metric_card("flask-conical", "Simulations", f"{total:,}",
-                    meta_left=f"Newest {MAX_ROWS} in the table" if total > MAX_ROWS else None),
+        metric_card("flask-conical", "Simulations", f"{total:,}"),
         metric_card("trending-up", "Buy / sell", [
             figure_filter("simulations", "decision", "buy", f"{data['buy']:,}"), " / ",
             figure_filter("simulations", "decision", "sell", f"{data['sell']:,}"),

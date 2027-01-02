@@ -7,13 +7,14 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-from src.gui.tabs.calendar import data, recommendations, views
+from src.gui.tabs.calendar import data, recommendations, reminders, views
 from src.gui.tabs.calendar.callbacks import active_filters
 from src.gui.tabs.calendar.export import to_ics
 from src.gui.tabs.calendar.kinds import KINDS
 from src.gui.tabs.calendar.recommendations import Outlook, Verdict
 from src.services import event_calendar
 from src.services.event_calendar import CalendarEvent
+from src.services.event_hit_rate import CALM, REPORT, Score, count_around
 from src.services.portfolio_advice import HitRate
 from src.strategies import schedule
 from src.utils.company_names import short_name
@@ -225,6 +226,16 @@ def test_going_back_and_forward_follows_the_view():
     assert go("year", TODAY, True) == date(2028, 1, 1) and go("year", date(2028, 5, 5), False) == TODAY
 
 
+def test_zoom_finds_the_view_and_the_day_in_the_page():
+    selected = date(2027, 3, 17)
+    shown = _shown(views.calendar_view("year", [], selected, NOW, list(KINDS), [], Outlook()))
+    assert '"data-view": "year"' in shown and '"data-day": "2027-03-17"' in shown
+    months = [part.id["day"] for part in views.year_view([], selected, TODAY).children[0].children]
+    # The selected day, today, or the first of the month
+    assert len(months) == 12 and months[:4] == ["2027-01-02", "2027-02-01", "2027-03-17", "2027-04-01"]
+    assert shown.count("cal-year-day selected") == 1
+
+
 def test_title_names_the_period():
     assert "Week 53, 28 Dec to 3" in _shown(views.html.Div(views.period_title("week", TODAY)))
     assert "January" not in _shown(views.html.Div(views.period_title("year", TODAY)))
@@ -237,12 +248,33 @@ def _outlook(rate=0.6, **actions):
 
 def test_recommendations_are_only_directions_while_predictions_fail():
     report = CalendarEvent("earnings", TODAY, "Acme reports", companies=(("A", "Acme"),))
-    for outlook, word in ((_outlook(A="buy"), "A Corp: buy"), (_outlook(0.4, A="buy"), "A Corp: may rise")):
+    for outlook, word in ((_outlook(A="buy"), "Predictions: buy"), (_outlook(0.4, A="buy"), "Predictions: may rise")):
         judged = outlook.judge(report, TODAY)
         assert word in _shown(views.event_row(judged, iter([0]), outlook))
         assert outlook.judge(report, TODAY + timedelta(days=1)).verdicts == ()  # over
-    assert "no advice" in _shown(views.outlook_part(_outlook(0.4, A="buy"), TODAY, TODAY))
+    for rate, text, color in ((0.4, "What to do: nothing", False), (0.6, "Trade tab", True)):
+        outlook = _outlook(rate, A="buy")
+        event = outlook.judge(report, TODAY)
+        box = views.outlook_part(outlook, TODAY, TODAY)
+        panel = _shown(views.day_panel([event], TODAY, TODAY, outlook, box))
+        assert panel.index(text) < panel.index("Acme reports") and ("cal-verdict buy" in panel) is color
+        assert text in _shown(views.day_view([event], TODAY, TODAY, NOW, outlook, box))
+    assert "What to do" not in _shown(views.day_panel([report], TODAY, TODAY))
     assert views.outlook_part(_outlook(A="buy"), TODAY + timedelta(days=60), TODAY) is None
+
+
+def test_nothing_is_to_be_sold_before_any_prediction_was_judged():
+    outlook = Outlook(_outlook(A="sell").verdicts, HitRate(0, None))
+    shown = _shown(views.outlook_part(outlook, TODAY, TODAY))
+    assert "May fall (1)" in shown and "Sell" not in shown
+    assert "What to do: nothing" in _shown(views.what_to_do(outlook))
+    event, = recommendations.prediction_signals(outlook, NOW, None, [])
+    assert event.title == "1 company may fall"
+
+
+def test_a_date_of_a_strategy_is_not_a_signal():
+    assert "Not a signal" in _shown(views.event_row(CalendarEvent("strategy", TODAY, "Plan"), iter(())))
+    assert "Not a signal" not in _shown(views.event_row(CalendarEvent("signal", TODAY, "Signal"), iter(())))
 
 
 def test_one_article_is_not_enough_to_buy_something_new():
@@ -256,6 +288,7 @@ def test_signals_of_strategies_are_compared_with_the_predictions():
     event, = recommendations.strategy_signals(_outlook(A="buy", C="buy"), found, {"A": "Acme Inc."})
     assert event.day == date(2027, 1, 4) and event.title == "RSI(2) Pullback: 3 signals"
     assert "Buy Acme, B; Sell short C" in event.detail and "agree for 1 of 2" in event.detail
+    assert "Check first" in _shown(views.event_row(event, iter(())))
     buy, sell = recommendations.prediction_signals(_outlook(A="buy", C="sell"), NOW, None, [])
     assert buy.title == "Predictions: buy 1 company" and sell.companies == (("C", "C Corp"),)
     assert buy.at.astimezone(UTC) == datetime(2027, 1, 4, 14, 30, tzinfo=UTC)  # the next open
@@ -303,9 +336,9 @@ def test_strategies_around_a_report(hour, drift):
     at = datetime(2027, 2, 3, hour, tzinfo=UTC)
     slots = schedule.trades_around_reports([("A", "Acme", at), ("B", "Bolt", at)], date(2027, 1, 1), date(2027, 3, 31))
     days = {slot.title: slot.at.date() for slot in slots}
-    assert days["Pre-earnings run-up: sell"] == date(2027, 2, 2)
-    assert days["Post-earnings announcement drift: trade"] == drift
-    assert days["Long Straddle Through Earnings: sell"] == (date(2027, 2, 5) if hour == 22 else date(2027, 2, 4))
+    assert days["Pre-earnings run-up: exit day"] == date(2027, 2, 2)
+    assert days["Post-earnings announcement drift: entry day"] == drift
+    assert days["Long Straddle Through Earnings: exit day"] == (date(2027, 2, 5) if hour == 22 else date(2027, 2, 4))
     assert all(len(slot.companies) == 2 for slot in slots)
     assert ("Anchored VWAP Confluence Reclaim" in days) is (hour != 16)
 
@@ -366,6 +399,89 @@ def test_times_of_a_day_name_the_companies():
 
 def test_keys_of_the_views_differ():
     assert sorted(label[0].lower() for _, label in views.VIEWS.values()) == ["d", "l", "m", "w", "y"]
+
+
+def test_predictions_are_counted_for_the_events_in_their_horizon():
+    def row(entity, day, hour, horizon, correct, rising=True):
+        return SimpleNamespace(entity_id=entity, created_at=datetime(2026, 12, day, hour, tzinfo=UTC), horizon=horizon,
+                               correct=correct, rising=rising)
+
+    fed = [datetime(2026, 12, 9, 19, tzinfo=UTC)]
+    reports = {"A": [datetime(2026, 12, 10, 21, 30, tzinfo=UTC)], "B": []}
+    scores = count_around([
+        row("A", 9, 15, "1d", True),  # ends on the 10th at 21:00: the decision, but not yet the report
+        row("A", 9, 20, "5d", False),  # after the decision, before the report
+        row("B", 8, 15, "5d", True, False),
+        row("B", 10, 15, "1d", False),  # nothing
+        row("C", 10, 15, "1d", True),  # its reports are unknown, so it is not without any
+    ], {"Fed": fed}, reports)
+    assert scores == {"Fed": Score(2, 2, 1, 1), REPORT: Score(1, 0, 1, 1), CALM: Score(1, 0, 1, 0)}
+
+
+def test_past_dates_are_known_for_the_evaluation():
+    times = event_calendar.market_event_times(datetime(2026, 7, 1, tzinfo=UTC), datetime(2027, 1, 31, tzinfo=UTC))
+    assert {title: len(days) for title, days in times.items()} == {
+        "Fed rate decision": 5, "US inflation (CPI)": 7, "US jobs report": 7}
+    assert all(at.weekday() < 5 for days in times.values() for at in days)
+
+
+def test_hit_rates_around_events_need_enough_cases():
+    event = CalendarEvent("central_bank", TODAY, "Fed rate decision")
+
+    def shown(*numbers):
+        return _shown(views.html.Div(views.score_note(event, Outlook(around={"Fed rate decision": Score(*numbers)}))))
+
+    assert "58% right" in shown(200, 116, 90, 4) and "text-success" in shown(200, 116, 90, 4)
+    assert "text-danger" in shown(200, 116, 130, 4)  # buying everything was better
+    assert "right" not in shown(200, 116, 90, 1) and "right" not in shown(50, 40, 20, 4)
+    table = _shown(views.scores_part(Outlook(around={CALM: Score(200, 116, 90), REPORT: Score(9, 9, 9, 9)})))
+    assert table.index("too few to judge") < table.index("58%")
+
+
+@pytest.mark.requires_database
+def test_hit_rates_are_read_from_the_database():
+    from sqlalchemy import delete
+
+    from src.models.database import SessionLocal, engine
+    from src.models.entities import Entity
+    from src.models.predictions import Prediction, PredictionOutcome
+    from src.services.event_hit_rate import event_scores
+
+    run, made = uuid.uuid4().hex[:6].upper(), datetime.now(UTC) - timedelta(days=20)
+    before = event_scores(engine, {run: [made + timedelta(hours=1)]}).get(REPORT, Score(0, 0, 0))
+    ids = [uuid.uuid4() for _ in range(3)]
+    with SessionLocal() as db:
+        try:
+            db.add(Entity(entity_id=run, entity_type="company", entity_name=run))
+            db.flush()
+            for number, up in zip(ids, (0.6, 0.6, 0.2), strict=True):  # the last one says "flat"
+                db.add(Prediction(prediction_id=number, entity_id=run, timestamp=made, created_at=made, horizon="5d",
+                                  model_version="t", confidence=0.6, expected_return={"mean": 1},
+                                  direction_probabilities={"up": up, "flat": 0.9 - up, "down": 0.1}))
+                db.flush()
+                db.add(PredictionOutcome(prediction_id=number, horizon_correct=number == ids[0], horizon_return=1.0,
+                                         evaluation_timestamp=made, horizon_resolved_at=made))
+            db.commit()
+            after = event_scores(engine, {run: [made + timedelta(hours=1, minutes=1)]})[REPORT]
+        finally:
+            db.rollback()
+            db.execute(delete(PredictionOutcome).where(PredictionOutcome.prediction_id.in_(ids)))
+            db.execute(delete(Prediction).where(Prediction.prediction_id.in_(ids)))
+            db.execute(delete(Entity).where(Entity.entity_id == run))
+            db.commit()
+    assert (after.count - before.count, after.right - before.right, after.events) == (2, 1, 1)
+
+
+def test_reminders_name_what_has_a_time_in_the_next_day(monkeypatch):
+    frame = pd.DataFrame({"estimate": [1.0], "reported": [NAN]}, index=pd.DatetimeIndex(["2027-01-27 21:30"], tz="UTC"))
+    monkeypatch.setattr(data, "market_data", SimpleNamespace(known_earnings=lambda symbol: (frame, True)))
+    held = [SimpleNamespace(ticker="A", name="Acme Inc.", has_reports=True),
+            SimpleNamespace(ticker="F", name="Fund", has_reports=False)]
+    found = reminders.coming_reminders(datetime(2027, 1, 27, 12, tzinfo=UTC), held)
+    assert [item["title"] for item in found] == ["Fed rate decision", "Acme reports", "US GDP and PCE inflation"]
+    assert found[0]["at"] == datetime(2027, 1, 27, 19, tzinfo=UTC).timestamp() * 1000
+    # Over, and the one without a time on the 22nd
+    assert reminders.coming_reminders(datetime(2027, 1, 21, 20, tzinfo=UTC), []) == []
 
 
 def test_missing_strategies_are_explained():

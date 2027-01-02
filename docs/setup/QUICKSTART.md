@@ -28,8 +28,8 @@ docker compose up --build
 
 Open:
 
-- GUI: `http://localhost:8050`
-- API docs: `http://localhost:8000/docs`
+- GUI: `https://localhost:8050`
+- API docs: `https://localhost:8000/docs`
 
 Default services:
 

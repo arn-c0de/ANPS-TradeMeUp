@@ -5,6 +5,8 @@ from dash import dcc, html
 
 from src.gui.utils.icons import icon_text
 from src.gui.utils.plot_theme import OVERVIEW_CONFIG, loading_figure
+from src.services.market_crisis import STOCKS
+from src.services.market_entry import MARKETS
 from src.services.portfolio_crisis import MODES
 from src.services.portfolio_ledger import CURRENCIES
 
@@ -221,10 +223,18 @@ def create_layout():
                     ), width=12, md=4, title="Automatic turns it on when alarming news and a market shock come together."),
                     _field("Money you need within a year", _number(
                         "portfolio-emergency-needed", debounce=0.6, placeholder="Nothing", **_saved(),
-                    ), width=12, md=3, title="What your cash does not cover is added to the sales."),
+                    ), width=12, md=3, title="This cash is not invested. In an emergency, what it does not cover is added "
+                                                        "to the sales."),
                 ], className="g-2"), className="filter-bar"),
                 dbc.CardBody(html.Div(id="portfolio-emergency", className="load-area")),
             ]),
+            _card("trending-down", "Buying at low prices",
+                  dbc.CardBody(html.Div(id="portfolio-entry", className="load-area")),
+                  html.Div(html.Div(dcc.Dropdown(
+                      id="portfolio-entry-market", clearable=False, searchable=False, value=STOCKS,
+                      options=[{"label": market.name, "value": symbol} for symbol, market in MARKETS.items()],
+                      **_saved(),
+                  ), className="sort-select"), className="card-tools")),
             _card("newspaper", "News about your holdings",
                   dbc.CardBody(html.Div(id="portfolio-news", className="load-area"),
                                className="py-1", style={"maxHeight": "360px", "overflowY": "auto"})),
@@ -274,7 +284,8 @@ def create_layout():
                         ], className="g-2"),
                         html.Div(id="portfolio-cash-error", className="mt-2"),
                         html.Div(id="portfolio-cash", className="mt-2"),
-                        html.Small("Trades do not change these balances. Enter 0 to remove one.",
+                        html.Small("Trades recorded later are taken into account, but do not change these "
+                                   "balances. Save a balance again once it includes them. Enter 0 to remove one.",
                                    className="text-muted"),
                     ])), width=12, lg=6),
             ]),

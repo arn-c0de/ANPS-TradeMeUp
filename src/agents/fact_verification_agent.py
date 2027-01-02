@@ -190,25 +190,6 @@ class FactVerificationAgent:
             )
             return verification
 
-    def verify_article(self, news_id: str) -> FactVerification:
-        """
-        Verify facts in an article.
-
-        DEPRECATED: Use process_batch() for better performance.
-
-        Args:
-            news_id: UUID of article to verify
-
-        Returns:
-            FactVerification object
-        """
-        from src.models.database import get_scoped_session
-
-        with get_scoped_session() as db:
-            verification = self._verify_article_no_commit(db, news_id)
-            db.add(verification)
-            return verification
-
     def _build_verification_prompt(self, article: ProcessedNews) -> str:
         """Build fact verification prompt."""
         facts_text = "\n".join(

@@ -1,4 +1,5 @@
 import socket
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -9,9 +10,12 @@ from src.agents import ingestion_agent
 @pytest.fixture
 def rss_transport(monkeypatch):
     client = httpx.Client
-    monkeypatch.setattr(ingestion_agent.socket, "getaddrinfo", lambda *_a, **_kw: [
-        (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("93.184.216.34", 443)),
-    ])
+    # Only for this module: patched in `socket` itself, it also sent the database
+    # connections of other threads to this address, where they waited for minutes
+    monkeypatch.setattr(ingestion_agent, "socket", SimpleNamespace(
+        SOCK_STREAM=socket.SOCK_STREAM,
+        getaddrinfo=lambda *_a, **_kw: [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("93.184.216.34", 443))],
+    ))
 
     def install(handle):
         monkeypatch.setattr(ingestion_agent.httpx, "Client", lambda **kwargs: client(

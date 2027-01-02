@@ -5,7 +5,7 @@ from sqlalchemy import Column, DateTime, Index, String, Text
 from sqlalchemy.dialects.postgresql import JSONB
 
 from src.models.database import Base, utc_now
-from src.models.types import GUID
+from src.models.types import GUID, ClippedString
 
 
 class RawNews(Base):
@@ -22,8 +22,8 @@ class RawNews(Base):
     full_text = Column(Text, nullable=False)
     url = Column(Text, unique=True, nullable=False)
     language = Column(String(10))
-    content_hash = Column(String(64), unique=True)  # content_fingerprint()
-    author = Column(String(200))
+    content_hash = Column(String(64))  # content_fingerprint(); regular releases repeat it
+    author = Column(ClippedString(200))  # a report can name dozens
     metadata_ = Column("metadata", JSONB)  # Renamed to avoid SQLAlchemy reserved name
     created_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)
 

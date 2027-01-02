@@ -34,13 +34,13 @@ def signal_handler(signum, frame):
     running = False
 
 
-def fetch_once():
-    """Execute single RSS fetch"""
+def fetch_once() -> tuple[int, int | None]:
+    """Fetch all feeds: (new articles, sources read). None if another job is active, which is no failure."""
     try:
         with try_pipeline_lock(PipelineLock.WORK) as work:
             if work is None:
                 logger.info("A pipeline job is active. Skipping this RSS fetch.")
-                return 0, 0
+                return 0, None
             with SessionLocal() as db:
                 agent = IngestionAgent(db)
                 logger.info("Fetching RSS feeds...")
@@ -113,7 +113,7 @@ def main():
                 logger.info("   (Press Ctrl+C to stop)")
 
                 # Sleep with periodic checks for shutdown signal
-                for i in range(fetch_interval):
+                for _ in range(fetch_interval):
                     if not running:
                         break
                     time.sleep(1)
@@ -144,7 +144,7 @@ if __name__ == "__main__":
     try:
         if args.once:
             _new, sources = fetch_once()
-            exit_code = 0 if sources else 1  # no source was read: the error is logged above
+            exit_code = 1 if sources == 0 else 0  # no source was read: the error is logged above
         else:
             exit_code = main()
     except KeyboardInterrupt:

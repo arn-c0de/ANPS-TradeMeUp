@@ -2,8 +2,7 @@
 
 Every job is a process of its own that runs ``scripts/backtest.py``: the backtest
 needs another database than the dashboard, and both ways give the same numbers.
-Jobs live in ``logs/backtest/jobs``. One data job, one test job, one
-comparison of strategies and one check of their signals may run at a time.
+Jobs live in ``logs/backtest/jobs``. One job of each kind may run at a time.
 """
 import json
 import logging
@@ -28,10 +27,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = PROJECT_ROOT / "scripts" / "backtest.py"
 JOB_DIR = PROJECT_ROOT / "logs" / "backtest" / "jobs"
 
-DATA, TEST, STRATEGIES, SIGNALS = "data", "test", "strategies", "signals"
+DATA, TEST, STRATEGIES, SIGNALS, PORTFOLIOS = "data", "test", "strategies", "signals", "portfolios"
 KINDS = {"import": DATA, "fetch": DATA, "analyze": DATA, "prices": DATA,
          "run": TEST, "tune": TEST, "verify": TEST,
-         "strategies": STRATEGIES, "signals": SIGNALS}
+         "strategies": STRATEGIES, "signals": SIGNALS, "portfolios": PORTFOLIOS}
 HORIZONS = ("1d", "5d", "20d")
 MAX_FETCH_DAYS = 100  # about 25 minutes
 MAX_TOKENS = 5_000_000
@@ -55,10 +54,16 @@ class JobError(Exception):
 
 def build_arguments(command: str, start: str | None = None, end: str | None = None, *,
                     max_tokens=None, horizon: str = "1d", values: dict[str, str] | None = None,
-                    only: list[str] | None = None) -> list[str]:
+                    only: list[str] | None = None, first_year: int | None = None,
+                    last_year: int | None = None, exact_time: bool = False) -> list[str]:
     """Checked arguments of the command line tool. ``end`` is the last day included."""
     if command not in KINDS:
         raise JobError(f"unknown command {command!r}")
+    if command == "portfolios":
+        if (type(first_year) is not int or type(last_year) is not int
+                or not 1 <= first_year <= last_year <= datetime.now(UTC).year):
+            raise JobError("choose a valid first and final year")
+        return [command, f"--start-year={first_year}", f"--year={last_year}"]
     try:
         first = date.fromisoformat(start[:10]) if start else None
         last = date.fromisoformat(end[:10]) if end else None
@@ -83,6 +88,8 @@ def build_arguments(command: str, start: str | None = None, end: str | None = No
         arguments.append(f"--max-tokens={max_tokens}")
     if KINDS[command] == TEST:
         arguments += _test_arguments(command, horizon, values or {})
+        if exact_time:
+            arguments.append("--exact-time")
     if command == "strategies":
         if horizon not in HORIZONS:
             raise JobError("unknown horizon")
@@ -179,7 +186,7 @@ def _wait(kind: str, process: subprocess.Popen, job: dict) -> None:
 
 def is_outdated(job: dict) -> bool:
     """Whether the result of a test comes from an earlier version of the calculation."""
-    return job["kind"] == TEST and job.get("calculation") != CALCULATION_VERSION
+    return job["kind"] in (TEST, STRATEGIES) and job.get("calculation") != CALCULATION_VERSION
 
 
 def _can_repeat(job: dict) -> bool:
@@ -276,7 +283,7 @@ def data_status() -> dict:
     """What the backtest database holds."""
     try:
         done = subprocess.run([sys.executable, str(SCRIPT), "--json", "status"], cwd=PROJECT_ROOT,
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=STATUS_TIMEOUT)
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=STATUS_TIMEOUT, check=False)
     except subprocess.TimeoutExpired:
         raise JobError("the database did not answer in time") from None
     if done.returncode:
@@ -356,7 +363,8 @@ def _read_log(job: dict) -> dict:
                     if match and match["name"] == "backtest"), None)
     if not message:
         return {}
-    options = dict(argument[2:].split("=", 1) for argument in job["arguments"] if argument.startswith("--"))
+    options = dict(argument[2:].split("=", 1) for argument in job["arguments"]
+                   if argument.startswith("--") and "=" in argument)
     share = None
     if job["command"] == "strategies" and (place := re.search(r"(\d+) of (\d+)$", message)):
         share = int(place[1]) / max(int(place[2]), 1) / 2 + (0.5 if message.startswith("Comparing") else 0)

@@ -7,8 +7,6 @@ reducing code duplication and improving maintainability.
 
 from src.gui.utils.icons import icon, icon_text
 
-DEFAULT_FULLSCREEN_STATE = {'fullscreen': False}
-
 
 def get_fullscreen_state(fullscreen_data: dict | None) -> bool:
     """

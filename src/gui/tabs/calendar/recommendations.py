@@ -1,7 +1,7 @@
 """Calendar tab: what the predictions and the rules of the strategies suggest for an event.
 
-The same signals as in the Portfolio tab. While the predictions are no better than their
-yardstick, they only name a direction and never say buy or sell.
+The same signals as in the Portfolio tab. Until enough predictions have ended and they beat
+their yardstick, they only name a direction and never say buy or sell.
 """
 from collections.abc import Collection
 from dataclasses import dataclass, field, replace
@@ -15,14 +15,18 @@ from src.gui.utils.key_figures import counted
 from src.gui.utils.time_format import local_time
 from src.models.database import engine
 from src.services.event_calendar import CalendarEvent, regions_of
+from src.services.event_hit_rate import REPORT, Score
 from src.services.portfolio_advice import (
     BUY_SCORE,
     MIN_IDEA_PREDICTIONS,
+    MIN_SCORED,
     REDUCE_SCORE,
     HitRate,
+    judged_from,
     load_hit_rate,
     load_signals,
     signals_fail,
+    signals_unproven,
 )
 from src.strategies.catalog import EVIDENCE, load_strategies
 from src.strategies.outlook import next_session
@@ -52,15 +56,26 @@ class Verdict:
 class Outlook:
     verdicts: dict[str, Verdict] = field(default_factory=dict)
     hits: HitRate = HitRate(0, None)
+    judged: date | None = None  # when enough predictions have ended
+    around: dict[str, Score] = field(default_factory=dict)  # how predictions did around events
 
     @property
     def failing(self) -> bool:
         return signals_fail(*self.hits)
 
+    @property
+    def proven(self) -> bool:
+        """Whether enough predictions have ended, and they did better than their yardstick."""
+        return not signals_unproven(*self.hits)
+
     def word(self, action: str) -> str:
-        """Name of an action; only the direction while the predictions cannot be trusted."""
-        words = {BUY: "may rise", SELL: "may fall"} if self.failing else {BUY: "buy", SELL: "sell"}
+        """Name of an action; only the direction until the predictions have proven themselves."""
+        words = {BUY: "buy", SELL: "sell"} if self.proven else {BUY: "may rise", SELL: "may fall"}
         return words.get(action, "wait")
+
+    def score_of(self, event: CalendarEvent) -> Score | None:
+        """How predictions did around events of this kind."""
+        return self.around.get(REPORT if event.kind == "earnings" else event.title)
 
     def reaches(self, day: date, today: date) -> bool:
         return today <= day <= today + timedelta(days=DAYS_AHEAD)
@@ -83,9 +98,11 @@ class Outlook:
 @cached_query(key_prefix="calendar:signals", ttl=_SIGNALS_TTL)
 def _read_signals(db_engine) -> dict:
     with Session(db_engine) as db:
+        hits = load_hit_rate(db)
+        judged = judged_from(db, hits.count) if hits.count < MIN_SCORED else None
         return {"signals": [[s.entity_id, s.name, s.score, s.expected_return_pct, s.predictions]
                             for s in load_signals(db).values()],
-                "hits": list(load_hit_rate(db))}
+                "hits": list(hits), "judged": judged and judged.isoformat()}
 
 
 def _action(score: float, predictions: int, held: bool) -> str:
@@ -98,7 +115,8 @@ def _action(score: float, predictions: int, held: bool) -> str:
 def load_outlook(held: Collection[str] = ()) -> Outlook:
     found = _read_signals(engine)
     return Outlook({symbol: Verdict(symbol, short_name(name), _action(score, count, symbol in held), score, expected, count)
-                    for symbol, name, score, expected, count in found["signals"]}, HitRate(*found["hits"]))
+                    for symbol, name, score, expected, count in found["signals"]}, HitRate(*found["hits"]),
+                   date.fromisoformat(found["judged"]) if found.get("judged") else None)
 
 
 def coming_open(now: datetime) -> datetime:
@@ -123,7 +141,7 @@ def prediction_signals(outlook: Outlook, now: datetime, symbols: Collection[str]
             continue
         number = f"{len(verdicts):,} {'company' if len(verdicts) == 1 else 'companies'}"
         companies = tuple((verdict.symbol, verdict.name) for verdict in verdicts)
-        title = f"{number} {outlook.word(action)}" if outlook.failing else f"Predictions: {outlook.word(action)} {number}"
+        title = f"Predictions: {outlook.word(action)} {number}" if outlook.proven else f"{number} {outlook.word(action)}"
         events.append(CalendarEvent("signal", local_time(at).date(), title, "From the 5 and 20 day predictions, strongest first",
                                     at, companies, regions_of(companies)))
     return events

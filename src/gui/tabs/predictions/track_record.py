@@ -50,7 +50,8 @@ def load_track_record(engine, horizon: str, entities: list[str]) -> dict:
                 None if rising is None else float(rising)]
 
     with Session(engine) as db:
-        *total, market_average = db.execute(results().add_columns(func.avg(market))).one()
+        *total, market_average = db.execute(results().add_columns(
+            func.avg(market).filter(position.is_not(None)))).one()
         bands = db.execute(results(band.label("band")).where(Prediction.confidence.is_not(None))
                            .group_by("band").order_by("band")).all()
         companies = db.execute(
@@ -107,8 +108,8 @@ def track_record(data: dict) -> html.Div:
                 _row("All predictions", *data["total"]),
                 html.Tr([html.Td("Always buying instead", className="cell-name"),
                          html.Td("" if rising is None else f"{rising:.0%}", className="cell-number"),
-                         html.Td(return_figure(data["market"], judged)[0], className="cell-number"), html.Td()],
-                        title="Average return of the same securities over the same days"),
+                         html.Td(return_figure(data["market"], data["total"][3])[0], className="cell-number"), html.Td()],
+                        title="Average return of the same securities over the same days, for the calls that were followed"),
             ], "A useful confidence is right more often the higher it is"),
             _table("Most often right", companies(data["best"])),
             _table("Least often right", companies(data["worst"])),

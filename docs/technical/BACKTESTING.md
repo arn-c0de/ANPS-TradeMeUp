@@ -45,6 +45,15 @@ python scripts/backtest.py verify --set threshold=0.5
 blocks an address after a few hundred requests, and the live pipeline shares it.
 After `prices`, the commands `run`, `tune` and `verify` need no network and repeat exactly.
 
+Use `run --exact-time`, `tune --exact-time` or `verify --exact-time` to include only
+articles with a recorded source publication time and time zone. The dashboard switch
+**Source-stamped articles only** does the same. A result reports timing coverage per
+article–ticker pair. Older articles without provenance remain unknown and are omitted
+from this strict sample. New entries with an uncertain publication time are replayed
+from their first observation when available. Date-only Google News results continue
+to count from the end of their day in California. Keep the same timing selection
+between tuning and final verification.
+
 - `fetch` takes about 15 seconds per day of news. Google refuses faster requests. It delivers
   headlines, rarely the text of an article.
 - `analyze` spreads the budget evenly over the days, because 20 days with 5 articles tell more
@@ -92,19 +101,50 @@ nothing to evaluate.
 
 `python scripts/backtest.py signals` shows what the rules would trade at the next open. It is no test and is not recorded.
 
-`python scripts/backtest.py portfolios --year 2026` compares listed strategy ETFs using the previous year's last
-close and the requested year's last close. It uses dividend-adjusted USD prices and needs no backtest database.
-Use `--json` to also see maximum drawdowns from daily closes and the reason for any missing comparison.
-The pairs are RSP/SPY (equal weight), VFLO/VONV (cash flow and growth), NIXT/DFAT (index deletions against a
-small- and mid-cap value peer), and AVUV/IWN (profitable small-cap value). These comparisons measure fund
-performance. Testing the stock selection rules independently requires historical index membership or company data
-available at the time.
-
 - Signals use only what was known: a signal from a close is traded at the next open.
 - Every position is sold after a fixed time, without stops and targets. This simplifies most strategies; the docstring
   of each rule in `src/strategies/rules/` says what is tested.
 - The ranges get wider with the number of strategies in one run. Do not test one after the other until one passes.
 - A strategy is only `better` if the whole range and both halves of the period are above zero.
+
+### ETF portfolio comparisons
+
+Use **Simulations > Strategies and news > ETF strategy comparison** or run
+`venv/bin/python scripts/backtest.py portfolios --start-year 2020 --year 2026`. Omit `--start-year` for one calendar
+year. Each year's USD total return uses the dividend-adjusted closing prices of the last session of that year and
+the previous year. Full-period annualized returns require every year in the selected range. Earlier years without a
+listed fund remain visible as missing. Use `--json` to include maximum drawdowns based on daily closes.
+
+The pairs are RSP/SPY (equal weight), VFLO/VONV (cash flow and growth), NIXT/DFAT (index deletions against a
+small- and mid-cap value peer), and AVUV/IWN (profitable small-cap value). The comparison needs no backtest
+database. The ETF returns reflect each fund's complete selection and weighting process. Testing the stock selection
+rules independently requires historical index membership or company data available at the time.
+
+### Cost sensitivity of model scores
+
+`venv/bin/python scripts/evaluate_price_signals.py --cash-flow --model --costs` adds a portfolio
+comparison to the rank correlation report. At each scheduled rebalance, each model selects
+the top fifth of the same available stocks. The first fill is at the next close, and holding
+windows of 1, 5 or 20 trading sessions do not overlap. Positions are equal-weighted at each
+rebalance, with cutoff ties sharing the available weight.
+
+The test applies 10 and 25 basis points round trip, charging half that rate per dollar traded
+at entry, rebalance and liquidation. Rebalance turnover accounts for price drift. If a
+selected stock has no price at either scheduled close, the window is omitted for both models
+and interrupts the return series. The output shows pricing coverage and arithmetic mean
+net returns per window, with a paired block interval adjusted for the horizons and cost
+levels tested. This is a fixed-cost sensitivity test at closing prices. It does not estimate
+market impact or compound across missing windows.
+
+The equal-weight reference rebalances across every stock eligible for both models, with
+the same cost and fill rules. It uses only windows where all reference holdings can be
+priced. Its coverage is shown separately so missing prices in unselected stocks do not
+discard the original model-to-model comparison.
+
+To isolate a single historical price feature, run
+`venv/bin/python scripts/evaluate_price_signals.py --candidate momentum_12_1 --model --costs`.
+The baseline uses the existing short-term price signals. Both models train and score on
+the stock-days for which the candidate is available.
 
 ## What the numbers mean
 

@@ -20,6 +20,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+# Before the slow imports: a stop requested meanwhile is meant for this process
+PROCESS_STARTED_AT = datetime.now(UTC)
+
 import psutil
 from sqlalchemy import String, cast, exists, func, select
 from sqlalchemy.engine import Connection
@@ -306,6 +309,10 @@ class ContinuousPipeline:
         """Dynamically adjust batch sizes based on iteration performance"""
         if duration > SLOWDOWN_SECONDS:
             for key, size in self.batch_sizes.items():
+                # A phase that starts at its maximum always needs all of it: fewer
+                # companies to correlate would let the others expire
+                if INITIAL_BATCH_SIZES[key] == MAX_BATCH_SIZES.get(key):
+                    continue
                 self.batch_sizes[key] = max(MIN_BATCH_SIZE, int(size * 0.8))
             logger.info(f"Reduced batch sizes due to slow iteration: {self.batch_sizes}")
 
@@ -393,7 +400,7 @@ class ContinuousPipeline:
 
     def _run_loop(self, singleton: Connection):
         self.running = True
-        self.started_at_utc = datetime.now(UTC)
+        self.started_at_utc = PROCESS_STARTED_AT
         activity_logger.log_activity("Continuous Pipeline Mode STARTED", "SUCCESS")
         logger.info(f"Starting continuous pipeline (check every {self.check_interval}s)")
 
@@ -439,13 +446,13 @@ class ContinuousPipeline:
     def _run_locked_iteration(self, iteration: int, singleton: Connection, work: Connection) -> dict[str, int]:
         with SessionLocal() as self.db:
             try:
-                start_time = datetime.now()
+                started = time.monotonic()
 
                 # Check memory before iteration
                 memory_before = self._check_memory()
 
                 logger.info("=" * 60)
-                logger.info(f"Pipeline Iteration #{iteration} - {start_time}")
+                logger.info(f"Pipeline Iteration #{iteration} - {datetime.now()}")
                 logger.info(f"Memory: {memory_before:.1f}MB | Avg Time: {self._get_avg_iteration_time():.1f}s | Batch Sizes: {self.batch_sizes}")
                 logger.info("=" * 60)
 
@@ -461,7 +468,7 @@ class ContinuousPipeline:
                 self._check_for_external_stop()
 
                 # Track performance metrics
-                duration = (datetime.now() - start_time).total_seconds()
+                duration = time.monotonic() - started
                 self.iteration_times.append(duration)
                 self.consecutive_errors = 0  # Reset error counter on success
                 self.backoff_time = 5  # Reset backoff time

@@ -23,7 +23,7 @@ def _performance(closes, price=120.0):
     """Performance of an "up" call made three days ago; the last bar is from today."""
     now = datetime.now(UTC)
     days = pd.date_range(end=pd.Timestamp(now).normalize(), periods=len(closes), freq="D").as_unit("s")
-    bars = pd.DataFrame({name: closes for name in ("Open", "High", "Low", "Close")}, index=days)
+    bars = pd.DataFrame(dict.fromkeys(("Open", "High", "Low", "Close"), closes), index=days)
     service = PredictionPerformanceService()
     service.market_data = SimpleNamespace(get_live_price=lambda ticker: {"price": price},
                                           get_historical_data=lambda *args, **kwargs: bars)

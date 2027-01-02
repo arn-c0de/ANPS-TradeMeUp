@@ -209,14 +209,15 @@ def test_confirmed_tickers_are_remembered_across_agents(monkeypatch):
 
     def ticker(symbol):
         lookups.append(symbol)
-        return SimpleNamespace(info={"symbol": symbol} if symbol == "GOOD" else {})
+        return SimpleNamespace(info={"symbol": symbol} if symbol in ("GOOD", entity_module.PROBE_SYMBOL) else {})
 
     monkeypatch.setattr(entity_module.yf, "Ticker", ticker)
     for _ in range(2):
         agent = EntityMappingAgent()
         assert agent._verify_ticker_online("GOOD") is True
         assert agent._verify_ticker_online("BAD") is False
-    assert lookups == ["GOOD", "BAD", "BAD"]
+    # An empty answer counts only while the provider knows a symbol that certainly exists
+    assert lookups == ["GOOD", *["BAD", entity_module.PROBE_SYMBOL] * 2]
 
 
 def test_suggested_tickers_are_looked_up_in_parallel_and_only_once(monkeypatch):
@@ -226,6 +227,8 @@ def test_suggested_tickers_are_looked_up_in_parallel_and_only_once(monkeypatch):
     lookups = []
 
     def ticker(symbol):
+        if symbol == entity_module.PROBE_SYMBOL:  # asked only if BAD is answered before GOOD
+            return SimpleNamespace(info={"symbol": symbol})
         lookups.append(symbol)
         barrier.wait()
         return SimpleNamespace(

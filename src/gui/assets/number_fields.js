@@ -5,12 +5,12 @@
     'use strict';
     let dropped = null;
 
-    // 1.234,56 and 1,234.56; a lone comma before three digits stays as it is, it can mean both
+    // 1.234,56 and 1,234.56; 1,234 stays as it is, it can mean both
     function normal(text) {
         const plain = text.replace(/\s/g, '');
         const comma = plain.lastIndexOf(','), dot = plain.lastIndexOf('.');
         if (comma < 0 || !/^-?[\d.,]+$/.test(plain)) { return null; }
-        if (dot < 0) { return /^-?\d+,(?!\d{3}$)\d+$/.test(plain) ? plain.replace(',', '.') : null; }
+        if (dot < 0) { return /^-?\d+,\d+$/.test(plain) && !/^-?[1-9]\d{0,2},\d{3}$/.test(plain) ? plain.replace(',', '.') : null; }
         return comma > dot ? plain.replace(/\./g, '').replace(',', '.') : plain.replace(/,/g, '');
     }
     window.tradeMeUpNormalNumber = normal;  // for the tests

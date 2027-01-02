@@ -5,8 +5,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
 
-DEFAULT_SERVICES=(postgres api gui)
-ALL_SERVICES=(postgres api gui worker)
+DEFAULT_SERVICES=(postgres api gui proxy)
+ALL_SERVICES=(postgres api gui proxy worker)
 COMPOSE_MODE=""
 
 usage() {
@@ -16,7 +16,7 @@ Usage:
 
 Description:
   Starts, stops or shows the status of the Docker Compose services.
-  Without a service argument, `postgres api gui` is used by default.
+  Without a service argument, `postgres api gui proxy` is used by default.
   The Compose profile for `worker` is enabled automatically.
 
 Examples:

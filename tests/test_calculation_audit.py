@@ -164,8 +164,8 @@ def test_bad_news_for_one_company_is_not_good_because_the_article_is():
                                      confidence=1, sentiment=score) for entity, score in ((loser, -0.7), (other, None)))
         db.flush()
         stats = _query_entity_sentiment_stats(db, None, None)
-        assert (stats[loser.entity_name]["avg"], stats[loser.entity_name]["negative"]) == (pytest.approx(-0.7), 1)
-        assert stats[other.entity_name]["avg"] == pytest.approx(0.6)  # the mood of the article stands in
+        assert (stats[loser.entity_id]["avg"], stats[loser.entity_id]["negative"]) == (pytest.approx(-0.7), 1)
+        assert stats[other.entity_id]["avg"] == pytest.approx(0.6)  # the mood of the article stands in
         dialog, *_ = _summarize_entity_news(_query_entity_news(db, loser))
         assert (dialog["avg"], dialog["negative"]) == (pytest.approx(-0.7), 1)
         db.rollback()

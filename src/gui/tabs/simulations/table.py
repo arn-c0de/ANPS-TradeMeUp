@@ -19,16 +19,13 @@ from src.gui.utils.price_format import (
     percent_change,
     usd_rate,
 )
-from src.gui.utils.tables import hide_on_phones, stack_on_phones
+from src.gui.utils.tables import PAGE_SIZE, hide_on_phones, page_offset, stack_on_phones
 from src.gui.utils.time_format import local_time
 from src.models.trading_simulation import TradingSimulation
 from src.simulations.risk_calculations import Investment, costs_for_amount, size_investment
 from src.utils.json_helpers import ensure_dict as _ensure_dict
 
 logger = logging.getLogger(__name__)
-
-# The table shows the newest; the key figures count all
-MAX_ROWS = 200
 
 _RULE = "\u2500" * 13
 
@@ -230,16 +227,16 @@ def filter_simulations(stmt, entity_filter=None, date_range=None, decision_filte
     return in_date_range(stmt, TradingSimulation.created_at, date_range)
 
 
-def get_simulation_table(engine, entity_filter=None, date_range=None, decision_filter="all", horizon_filter="all", portfolio_capital=100000, risk_adjustment=0.3, currency="USD"):
-    """Get simulations table with filters and portfolio context."""
+def get_simulation_table(engine, entity_filter=None, date_range=None, decision_filter="all", horizon_filter="all", portfolio_capital=100000, risk_adjustment=0.3, currency="USD", page=1):
+    """One page of the simulations that match the filters, the newest first, with portfolio context."""
     try:
         with Session(engine, expire_on_commit=False) as db:
             stmt = select(TradingSimulation).options(
                 joinedload(TradingSimulation.entity)
-            ).order_by(desc(TradingSimulation.created_at))
+            ).order_by(desc(TradingSimulation.created_at), TradingSimulation.simulation_id)
             stmt = filter_simulations(stmt, entity_filter, date_range, decision_filter, horizon_filter)
 
-            simulations = db.scalars(stmt.limit(MAX_ROWS)).all()
+            simulations = db.scalars(stmt.limit(PAGE_SIZE).offset(page_offset(page))).all()
             if not simulations:
                 if db.scalar(select(TradingSimulation.simulation_id).limit(1)) is None:
                     return dbc.Alert("No simulations yet. They are made from predictions.", color="info")

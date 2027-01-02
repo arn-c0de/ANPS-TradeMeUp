@@ -219,7 +219,7 @@ def test_windows_of_the_calendar_effects():
     assert ("turn_of_the_month", "2027-01-28", "2027-02-03") in dates
     # Six months are one position, and it began in the year before
     summer = [w for w in found if w.strategy_id == "sell_in_may"]
-    assert len(summer) == 2 and summer[0].buy == date(2026, 10, 30) and summer[0].sell.month in (4, 5)
+    assert len(summer) == 2 and summer[0].buy == date(2026, 10, 30) and summer[0].sell == date(2027, 4, 30)
     assert not outlook.TOO_FREQUENT & {w.strategy_id for w in found}
     assert outlook.next_windows(date(2027, 1, 2))["santa_claus_rally"].sell == date(2027, 1, 5)
 
