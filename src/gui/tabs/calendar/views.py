@@ -19,6 +19,7 @@ from src.services.event_calendar import CalendarEvent, economic_coverage
 from src.services.portfolio_advice import MIN_SCORED
 from src.strategies.catalog import load_strategies
 from src.strategies.schedule import INTRADAY, dated
+from src.utils.company_names import short_name
 from src.utils.urls import public_web_link
 
 _WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -296,7 +297,7 @@ def _time_of(event: CalendarEvent) -> tuple:
     return (event.at is not None, event.at.timestamp() if event.at else 0, event.title)
 
 
-def timeline(events: list[CalendarEvent], day: date, now: datetime) -> html.Div | None:
+def timeline(events: list[CalendarEvent], day: date, now: datetime, outlook: Outlook = Outlook()) -> html.Div | None:
     """Everything that lasts from one time of the day to another, as bars below each other."""
     spans = sorted((event for event in events if event.at and event.until), key=_time_of)
     if not spans:
@@ -320,17 +321,20 @@ def timeline(events: list[CalendarEvent], day: date, now: datetime) -> html.Div 
 
     def row(event: CalendarEvent) -> html.Details:
         times = f"{local_time(event.at):%H:%M} to {local_time(event.until):%H:%M}"
+        names = ", ".join(short_name(name) for _, name in event.companies)
         left, right = place(event.at), place(event.until)
         kind = "strategy" if event.strategy_id else "day_trading"
         return html.Details([
             html.Summary([
-                html.Span(event.title, className="cal-span-name"),
+                html.Span([_held_icon(event), f"{event.title}: {names}" if names else event.title], className="cal-span-name"),
                 html.Span([html.Span(className=f"cal-bar cal-{kind}",
                                      style={"left": f"{left:.2f}%", "width": f"{max(right - left, 0.6):.2f}%"}), line],
                           className="cal-track", style={"backgroundSize": f"{100 / hours:.4f}% 100%"}),
-            ], title=f"{event.title}, {times}"),
+            ], title=", ".join(filter(None, (event.title, names, times)))),
             html.Div(f"{times}. {event.detail}", className="small text-muted"),
             _strategy_summary(event),
+            html.Div(f"Companies: {names}", className="small") if names else None,
+            verdict_chips(event, outlook),
         ], className="cal-span")
 
     return html.Div([html.Div([html.Span(className="cal-span-name"), html.Span(marks, className="cal-hours")],
@@ -347,7 +351,7 @@ def day_view(events: list[CalendarEvent], day: date, today: date, now: datetime,
              suggestions: html.Div | None) -> html.Div:
     numbers = count()
     chosen = [event for event in events if event.day == day]
-    bars = timeline(chosen, day, now)
+    bars = timeline(chosen, day, now, outlook)
     others = sorted((event for event in chosen if not (event.at and event.until)), key=_time_of)
     first = event_rows(others, numbers, outlook)
     content = html.Div([

@@ -19,6 +19,7 @@ All notable changes to this project will be documented in this file.
   US retail sales for 2027
 - The filters by strategy, recommendation and region are remembered, and a note says why a chosen strategy is missing
 - On phones the filters are behind a button. The dashboard names the next rate decisions and economic data
+- Keys in the Calendar: arrows for back and forward, T for today, D, W, M, Y and L for the views
 - Many strategies on one day share a line, so that they do not hide the other events
 - New filters by strategy and recommendation, ready-made choices, and the active filters as buttons that remove them
 

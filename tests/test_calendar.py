@@ -356,6 +356,18 @@ def test_dashboard_names_the_next_decisions():
     assert "No fixed time" in _shown(calendar_card([], [], NOW, coming))
 
 
+def test_times_of_a_day_name_the_companies():
+    event = CalendarEvent("strategy", TODAY, "Reclaim", at=NOW, until=NOW + timedelta(hours=2), routine=True,
+                          companies=(("A", "Acme Inc."),), strategy_id="anchored_vwap_confluence_reclaim")
+    outlook = _outlook(A="sell")
+    shown = _shown(views.day_view([outlook.judge(event, TODAY)], TODAY, TODAY, NOW, outlook, None))
+    assert "Reclaim: Acme" in shown and "A Corp: sell" in shown
+
+
+def test_keys_of_the_views_differ():
+    assert sorted(label[0].lower() for _, label in views.VIEWS.values()) == ["d", "l", "m", "w", "y"]
+
+
 def test_missing_strategies_are_explained():
     kinds = list(KINDS)
     assert views.hidden_strategies(["gap_and_go", "dogs_of_the_dow"], kinds) is None

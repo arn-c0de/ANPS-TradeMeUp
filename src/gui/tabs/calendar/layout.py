@@ -49,9 +49,10 @@ def create_layout() -> dbc.Container:
         dbc.Card([
             dbc.CardHeader([
                 html.Div([
-                    _step("chevron-left", "Back", "calendar-previous"),
-                    _step("chevron-right", "Forward", "calendar-next"),
-                    dbc.Button("Today", id="calendar-today", color="secondary", outline=True, size="sm", n_clicks=0),
+                    _step("chevron-left", "Back (left arrow key)", "calendar-previous"),
+                    _step("chevron-right", "Forward (right arrow key)", "calendar-next"),
+                    dbc.Button("Today", id="calendar-today", color="secondary", outline=True, size="sm", n_clicks=0,
+                               title="Back to today (T key)"),
                     html.Label(dbc.Input(id="calendar-goto", type="date", size="sm"), className="cal-goto",
                                title="Go to a date"),
                     html.H5(id="calendar-title", className="cal-heading", **{"aria-live": "polite"}),
@@ -59,7 +60,7 @@ def create_layout() -> dbc.Container:
                 html.Div([
                     html.Span(id="calendar-status", className="text-muted small"),
                     _choice(dbc.RadioItems, id="calendar-view", value=MONTH, className="cal-choice", options=[
-                        {"label": icon_text(icon_name, label), "value": view} for view, (icon_name, label) in VIEWS.items()]),
+                        {"label": icon_text(icon_name, label), "value": view, "title": f"{label} ({label[0]} key)"} for view, (icon_name, label) in VIEWS.items()]),
                     dbc.Button(icon_text("download", "Export"), id="calendar-export", color="secondary", outline=True,
                                size="sm", n_clicks=0,
                                title="The next 12 months with these filters as a file for other calendars, without "
