@@ -1,6 +1,6 @@
 # The dependencies are installed in a stage of their own: BuildKit runs it in
 # parallel with the system packages, and code changes never touch either.
-FROM python:3.11-slim AS dependencies
+FROM python:3.15-slim AS dependencies
 
 COPY --from=ghcr.io/astral-sh/uv:0.14.0 /uv /usr/local/bin/uv
 
@@ -18,7 +18,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     && uv pip uninstall --python /opt/venv/bin/python setuptools
 
 
-FROM python:3.11-slim
+FROM python:3.15-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
