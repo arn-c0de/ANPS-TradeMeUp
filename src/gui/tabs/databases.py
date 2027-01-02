@@ -17,7 +17,7 @@ import dash
 import dash_bootstrap_components as dbc
 from dash import Input, Output, State, dcc, html
 from sqlalchemy import delete, func, inspect, select, text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from src.config.settings import VERSION
 from src.gui.access import MAX_IMPORT_BYTES
@@ -26,8 +26,10 @@ from src.gui.helpers.record_browser import (
     delete_result,
     register_record_browser,
 )
+from src.gui.utils.company_logos import company_label
 from src.gui.utils.icons import icon, icon_text
 from src.gui.utils.options import EXPORT_TIMERANGE_OPTIONS
+from src.gui.utils.price_format import percent_change
 from src.gui.utils.ticks import require_active_tab
 from src.models.analysis import (
     FactVerification,
@@ -257,7 +259,7 @@ def _get_news_page(page: int) -> tuple[list, int]:
                 nid = str(r.news_id)
                 data.append({
                     "news_id": nid,
-                    "title": (r.title or "")[:80],
+                    "title": r.title or "",
                     "source": r.source or "",
                     "published_at": r.published_at.strftime("%Y-%m-%d %H:%M") if r.published_at else "",
                     "state": states.get(nid, "waiting"),
@@ -275,7 +277,7 @@ def _get_predictions_page(page: int) -> tuple[list, int]:
             total = db.scalar(select(func.count()).select_from(Prediction)) or 0
             rows = (
                 db.scalars(
-                    select(Prediction)
+                    select(Prediction).options(joinedload(Prediction.entity))
                     .order_by(Prediction.created_at.desc())
                     .offset(offset)
                     .limit(PAGE_SIZE)
@@ -287,6 +289,7 @@ def _get_predictions_page(page: int) -> tuple[list, int]:
                 data.append({
                     "prediction_id": str(r.prediction_id),
                     "entity_id": r.entity_id or "",
+                    "entity_name": r.entity.entity_name if r.entity else None,
                     "horizon": r.horizon or "",
                     "confidence": f"{r.confidence:.2f}" if r.confidence is not None else "",
                     "created_at": r.created_at.strftime("%Y-%m-%d %H:%M") if r.created_at else "",
@@ -304,7 +307,7 @@ def _get_simulations_page(page: int) -> tuple[list, int]:
             total = db.scalar(select(func.count()).select_from(TradingSimulation)) or 0
             rows = (
                 db.scalars(
-                    select(TradingSimulation)
+                    select(TradingSimulation).options(joinedload(TradingSimulation.entity))
                     .order_by(TradingSimulation.created_at.desc())
                     .offset(offset)
                     .limit(PAGE_SIZE)
@@ -315,10 +318,11 @@ def _get_simulations_page(page: int) -> tuple[list, int]:
                 data.append({
                     "simulation_id": str(r.simulation_id),
                     "entity_id": r.entity_id or "",
+                    "entity_name": r.entity.entity_name if r.entity else None,
                     "horizon": r.horizon or "",
                     "decision": r.decision or "",
-                    "expected_return_pct": f"{r.expected_return_pct:.2f}%" if r.expected_return_pct is not None else "",
-                    "actual_return_pct": f"{r.actual_return_pct:.2f}%" if r.actual_return_pct is not None else "–",
+                    "expected_return_pct": r.expected_return_pct,
+                    "actual_return_pct": r.actual_return_pct,
                     "risk_score": f"{r.risk_score:.2f}" if r.risk_score is not None else "",
                     "created_at": r.created_at.strftime("%Y-%m-%d %H:%M") if r.created_at else "",
                 })
@@ -721,9 +725,9 @@ def _stat_card(title: str, value: Any) -> html.Div:
 # ── record browser rows ───────────────────────────────────────────────────────
 def _news_cells(r: dict) -> list[html.Td]:
     return [
-        html.Td(r["title"] + ("…" if len(r["title"]) == 80 else ""), className="small"),
-        html.Td(r["source"], className="small"),
-        html.Td(r["published_at"], className="small text-muted"),
+        html.Td(r["title"], title=r["title"], className="small cell-fill"),
+        html.Td(r["source"], className="small text-nowrap"),
+        html.Td(r["published_at"], className="small text-muted text-nowrap"),
         html.Td(r["state"].capitalize(),
                 className="small " + ("text-success" if r["state"] == "analyzed" else "text-muted")),
         html.Td(str(r["predictions"]),
@@ -740,10 +744,15 @@ def _news_delete_body(news_id: str) -> html.Div:
     ])
 
 
+def _entity_cell(r: dict) -> html.Td:
+    return html.Td([company_label(r["entity_id"], r["entity_name"]),
+                    html.Small(r["entity_id"], className="text-muted ms-2")], className="small fw-semibold")
+
+
 def _prediction_cells(r: dict) -> list[html.Td]:
     return [
         html.Td(r["prediction_id"][:18] + "…", className="small text-muted font-monospace"),
-        html.Td(r["entity_id"], className="small fw-semibold"),
+        _entity_cell(r),
         html.Td(r["horizon"], className="small"),
         html.Td(r["confidence"], className="small"),
         html.Td(str(r["news_count"]), className="small text-muted"),
@@ -755,11 +764,11 @@ def _simulation_cells(r: dict) -> list[html.Td]:
     decision_color = {"buy": "success", "sell": "danger", "hold": "secondary"}
     return [
         html.Td(r["simulation_id"][:12] + "…", className="small text-muted font-monospace"),
-        html.Td(r["entity_id"], className="small fw-semibold"),
+        _entity_cell(r),
         html.Td(r["horizon"], className="small"),
         html.Td(dbc.Badge(r["decision"], color=decision_color.get(r["decision"], "secondary"))),
-        html.Td(r["expected_return_pct"], className="small"),
-        html.Td(r["actual_return_pct"], className="small"),
+        *(html.Td(text, className=f"small {color}")
+          for text, color in map(percent_change, (r["expected_return_pct"], r["actual_return_pct"]))),
         html.Td(r["risk_score"], className="small"),
         html.Td(r["created_at"], className="small text-muted"),
     ]

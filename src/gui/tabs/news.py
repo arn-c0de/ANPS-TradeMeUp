@@ -203,7 +203,7 @@ def get_news_feed(engine, sources=None, events=None, sentiment=None, search=None
             # Event badge
             event_badge = None
             if processed and processed.event_type:
-                event_badge = dbc.Badge(processed.event_type.replace("_", " ").upper(), color="primary")
+                event_badge = dbc.Badge(processed.event_type.replace("_and_", "&").replace("_", " ").upper(), color="primary")
 
             # Impact score badge with color coding
             impact_badge = None
@@ -214,13 +214,8 @@ def get_news_feed(engine, sources=None, events=None, sentiment=None, search=None
                     title=f"{explanation} {original_title}" if original_title else explanation,
                 )
             elif max_impact is not None:
-                # Color coding: high (>=0.4) = success, medium (0.3-0.4) = warning, low (<0.3) = secondary
-                if max_impact >= 0.4:
-                    impact_color = "success"
-                elif max_impact >= 0.3:
-                    impact_color = "warning"
-                else:
-                    impact_color = "secondary"
+                # Strength, not direction: green would read as good news
+                impact_color = "warning" if max_impact >= 0.4 else "secondary"
 
                 impact_badge = dbc.Badge(
                     f"Impact {max_impact:.2f}",

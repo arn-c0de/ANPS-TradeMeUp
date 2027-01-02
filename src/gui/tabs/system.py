@@ -177,6 +177,8 @@ def _query_logs(source: str, level: str, count: int, search: str) -> list:
                 stmt = stmt.where(SystemLog.level == level)
             if isinstance(search, str) and search:
                 stmt = stmt.where(SystemLog.message.icontains(search[:200], autoescape=True))
+            # Without the "-----" lines that only structure the terminal output
+            stmt = stmt.where(SystemLog.message.regexp_match(r"\w"))
             rows = db.scalars(stmt.limit(count)).all()
             return [{
                 "log_id":    r.log_id,

@@ -11,6 +11,8 @@ MAX_EVENT_TYPES = 9
 
 
 def _readable(name) -> str:
+    if name == "m_and_a":
+        return "M&A"
     return str(name or "unknown").replace("_", " ").capitalize()
 
 
@@ -25,7 +27,7 @@ def event_figure(events: list[tuple]) -> go.Figure:
     ranked = sorted(((_readable(name), count) for name, count in events), key=lambda event: (-event[1], event[0]))
     shown, rest = ranked[:MAX_EVENT_TYPES], ranked[MAX_EVENT_TYPES:]
     if rest:
-        shown.append((f"{len(rest)} more types", sum(count for _, count in rest)))
+        shown.append((f"{len(rest)} more type{'s' if len(rest) > 1 else ''}", sum(count for _, count in rest)))
     total = sum(count for _, count in shown) or 1
     counts = [count for _, count in shown]
     fig = go.Figure(_bars(
@@ -84,19 +86,21 @@ def entity_sentiment_figure(entities: list[dict], limit: int = 15) -> go.Figure:
     """
     most_mentioned = sorted(entities, key=lambda entity: (-entity["count"], entity["entity"]))[:limit]
     shown = sorted(most_mentioned, key=lambda entity: (-entity["avg_sentiment"], entity["entity"]))
-    values = [entity["avg_sentiment"] for entity in shown]
+    # Rounded as printed, so that -0.002 is a neutral zero. Plotly shows the raw number for
+    # formats like "+.2f", so signs are written here.
+    values = [round(entity["avg_sentiment"], 2) or 0.0 for entity in shown]
     reach = max([abs(value) for value in values] + [0.1]) * 1.25
     fig = go.Figure(go.Bar(
         x=values, y=[entity["entity"] for entity in shown], orientation="h",
         marker={"color": [UP if value > 0 else DOWN if value < 0 else NEUTRAL for value in values]},
-        text=[f"{value:+.2f}" for value in values], textposition="outside", cliponaxis=False, textfont={"color": TEXT},
+        text=[f"{value:+.2f}" if value else "0.00" for value in values], textposition="outside", cliponaxis=False, textfont={"color": TEXT},
         customdata=[entity["count"] for entity in shown],
-        hovertemplate="%{y}: %{x:+.2f} on average in %{customdata:,} articles<extra></extra>",
+        hovertemplate="%{y}: %{text} on average in %{customdata:,} articles<extra></extra>",
     ))
     apply_dark_theme(fig, showlegend=False, dragmode=False, bargap=0.35, height=max(260, len(shown) * 28 + 60),
                      xaxis_title="Average sentiment, entities with the most articles",
                      margin={"l": 8, "r": 20, "t": 8, "b": 44})
-    fig.update_xaxes(range=[-reach, reach], zeroline=True, zerolinecolor=NEUTRAL, tickformat="+.1f")
+    fig.update_xaxes(range=[-reach, reach], zeroline=True, zerolinecolor=NEUTRAL, tickformat=".1f")
     return fig.update_yaxes(autorange="reversed", automargin=True, ticksuffix="  ", showgrid=False, dtick=1)
 
 

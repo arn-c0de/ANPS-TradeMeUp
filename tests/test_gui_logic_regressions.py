@@ -129,3 +129,13 @@ def test_simulation_views_handle_sells_and_missing_values():
             for model in (TradingSimulation, Prediction, Entity):
                 db.execute(delete(model).where(model.entity_id.in_(names)))
             db.commit()
+
+
+@pytest.mark.parametrize("value, expected", [
+    (-0.004, ("0.00%", "text-muted")), (0.0, ("0.00%", "text-muted")), (None, ("N/A", "text-muted")),
+    (1.204, ("+1.20%", "text-success")), (-0.006, ("-0.01%", "text-danger")),
+])
+def test_a_change_shown_as_zero_is_no_gain_and_no_loss(value, expected):
+    from src.gui.utils.price_format import percent_change
+
+    assert percent_change(value, missing="N/A") == expected

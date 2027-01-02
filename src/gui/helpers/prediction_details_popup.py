@@ -14,6 +14,7 @@ from dash import html
 from sqlalchemy import and_, desc, select
 from sqlalchemy.orm import Session, defer, joinedload
 
+from src.gui.utils.company_logos import company_logo
 from src.gui.utils.icons import direction_icon, icon, icon_text
 from src.gui.utils.price_format import format_price
 from src.models.analysis import ImpactScore
@@ -315,6 +316,7 @@ def _build_modal_title(pred: Prediction, entity: Entity | None, entity_name: str
     ticker_symbol = entity.entity_id if entity else pred.entity_id
     return html.Div([
         html.Span(direction_icon(direction), className="me-2"),
+        html.Span(company_logo(ticker_symbol, entity_name), className="me-2 d-inline-flex"),
         dbc.Button(
             icon_text("chart-candlestick", entity_name),
             id={"type": "open-chart-btn", "index": ticker_symbol},

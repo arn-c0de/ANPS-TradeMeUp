@@ -20,6 +20,24 @@ All notable changes to this project will be documented in this file.
 - Import and export of trades as CSV, with English or German headers, numbers and
   dates. Trades that are already stored are skipped
 - Cash balances per broker
+- Predictions and simulations: a price that has not moved is a gray 0.00% and no longer
+  a wrong call, "hold" shows no amount to invest, and numbers are aligned to the right
+- Databases: predictions and simulations show name and logo, and titles use the free width
+- Dashboard: the agent activity shows time and message instead of raw log lines
+- System health: lines of dashes are left out of the logs
+- Statistics: the axis of the entity sentiment no longer shows numbers like -4.44e-17, and an
+  average return of fewer than 30 predictions is marked as too few to judge
+- News feed: a strong impact is no longer green, which looked like good news
+- Statistics: "Revenue" is now called "Average return", which is what it shows
+- Company logos in the portfolio, predictions, simulations, top performers and top entities, for about 180 large companies. Others
+  show their initials, or your own image from `config/logos/` (e.g. `MSFT.svg`, not
+  tracked by Git; rebuild the Docker image after adding one). Nothing is loaded from
+  the internet to show them
+- The value over time can be limited to one month, three months or a year
+- On small screens the tables leave out less important columns
+- Holdings can be sorted by value, gain, last session or name
+- The holdings table shows the change since the last close and the share as a bar, and
+  numbers are aligned to the right
 - The value over time is compared with the same money in an MSCI World fund, and gains
   and dividends are listed by year
 - Trades far from the market price of their day are pointed out. No amounts for

@@ -16,7 +16,9 @@ from sqlalchemy.orm import Session, joinedload
 
 from src.gui.helpers.prediction_details_popup import get_prediction_details
 from src.gui.utils.callbacks import safe_callback
+from src.gui.utils.company_logos import company_label
 from src.gui.utils.icons import direction_icon, icon, icon_text
+from src.gui.utils.price_format import percent_change
 from src.gui.utils.task_queue import TaskStatus, get_task_queue
 from src.gui.utils.ticks import require_active_tab, tab_tick
 from src.gui.utils.time_format import format_time_ago
@@ -286,17 +288,17 @@ def get_predictions_table(engine, entity_filter=None, date_range=None, min_confi
 
                     risk_score = simulation.risk_score
                     if risk_score is None:
-                        risk_display = html.Td("—", className="text-muted text-center")
+                        risk_display = html.Td("—", className="text-muted cell-number")
                     else:
                         risk_color = "danger" if risk_score > 0.7 else "warning" if risk_score > 0.4 else "success"
                         risk_display = html.Td(
                             f"{risk_score:.2f}",
-                            className=f"text-{risk_color} text-center",
+                            className=f"text-{risk_color} cell-number",
                             title="Risk score (0-1)"
                         )
                 else:
                     decision_display = html.Td("—", className="text-muted text-center")
-                    risk_display = html.Td("—", className="text-muted text-center")
+                    risk_display = html.Td("—", className="text-muted cell-number")
 
                 # Access outcome from eager-loaded relationship (no separate query!)
                 outcome = pred.outcome[0] if pred.outcome else None
@@ -315,24 +317,27 @@ def get_predictions_table(engine, entity_filter=None, date_range=None, min_confi
                     else:
                         update_info = ""
 
+                    return_text, return_color = percent_change(return_val)
                     perf_display = html.Td([
-                        html.Span(
-                            f"{return_val:+.2f}%",
-                            className="text-success" if return_val > 0 else "text-danger" if return_val < 0 else "text-muted"
-                        ),
+                        html.Span(return_text, className=return_color),
                         update_info
-                    ], title="Saved performance data - use the refresh button to update")
+                    ], className="cell-number", title="Saved performance data - use the refresh button to update")
 
-                    # Show result based on saved direction_correct
-                    result_display = html.Td(
-                        icon("circle-check", "text-success") if outcome.direction_correct else icon("circle-x", "text-danger"),
-                        className="text-center",
-                        title="Saved result - use the refresh button to update"
-                    )
+                    # Show result based on saved direction_correct. Before the price
+                    # has moved, e.g. while the market is closed, no call is wrong yet.
+                    if round(return_val, 2) == 0:
+                        result_display = html.Td("—", className="text-muted text-center",
+                                                 title="The price has not moved yet")
+                    else:
+                        result_display = html.Td(
+                            icon("circle-check", "text-success") if outcome.direction_correct else icon("circle-x", "text-danger"),
+                            className="text-center",
+                            title="Saved result - use the refresh button to update"
+                        )
                     return_24h_display = html.Td("—", className="text-muted text-center")
                 else:
                     # Not yet loaded
-                    perf_display = html.Td("—", className="text-muted text-center",
+                    perf_display = html.Td("—", className="text-muted cell-number",
                                           title="Use the refresh button to load")
                     result_display = html.Td("—", className="text-muted text-center")
                     return_24h_display = html.Td("—", className="text-muted text-center")
@@ -355,9 +360,11 @@ def get_predictions_table(engine, entity_filter=None, date_range=None, min_confi
                 rows.append(html.Tr([
                     html.Td(pred.created_at.strftime("%Y-%m-%d %H:%M") if pred.created_at else "N/A",
                             className="text-muted text-nowrap"),
-                    html.Td(entity.entity_name if entity else "Unknown", className="cell-name"),
+                    html.Td(company_label(pred.entity_id, entity.entity_name) if entity else "Unknown",
+                            className="cell-name"),
                     html.Td([direction_icon(direction), " ", direction.upper()], className="text-nowrap"),
-                    html.Td(f"{pred.confidence:.1%}" if pred.confidence is not None else "N/A", className=conf_color),
+                    html.Td(f"{pred.confidence:.1%}" if pred.confidence is not None else "N/A",
+                            className=f"{conf_color} cell-number"),
                     decision_display,
                     risk_display,
                     perf_display,  # Live Return
@@ -383,10 +390,10 @@ def get_predictions_table(engine, entity_filter=None, date_range=None, min_confi
                     html.Th("Timestamp"),
                     html.Th("Entity"),
                     html.Th("Direction"),
-                    html.Th("Confidence"),
+                    html.Th("Confidence", className="cell-number"),
                     html.Th("Decision", title="Simulation decision"),
-                    html.Th("Risk", title="Composite risk score (0-1)", className="text-center"),
-                    html.Th("Performance", title="Use the refresh button to load live data"),
+                    html.Th("Risk", title="Composite risk score (0-1)", className="cell-number"),
+                    html.Th("Performance", title="Use the refresh button to load live data", className="cell-number"),
                     html.Th("Result", title="Strategy outcome", className="text-center"),
                     html.Th("24h", title="24h performance", className="text-center"),
                     html.Th("Horizon"),

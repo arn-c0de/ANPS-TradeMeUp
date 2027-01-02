@@ -5,7 +5,7 @@ Portfolio Tab - The user's own holdings, trades and what the news suggest for th
 import base64
 import binascii
 import re
-from datetime import date
+from datetime import date, timedelta
 
 import dash
 import dash_bootstrap_components as dbc
@@ -16,7 +16,8 @@ from sqlalchemy import select
 
 from src.gui.components import metric_card
 from src.gui.utils.callbacks import safe_callback
-from src.gui.utils.icons import direction_icon, icon_text
+from src.gui.utils.company_logos import company_logo
+from src.gui.utils.icons import direction_icon, icon, icon_text
 from src.gui.utils.plot_theme import (
     ACCENT,
     OVERVIEW_CONFIG,
@@ -84,6 +85,15 @@ _ACTIONS = {
     "overweight": ("Overweight", "warning"),
     "hold": ("Hold", "secondary"),
     "unknown": ("No price", "secondary"),
+}
+
+# Days shown in the value chart
+_PERIODS = {"1M": 30, "3M": 91, "1Y": 365, "All": None}
+# Largest first, except for names; holdings without the figure come last
+_SORTINGS = {
+    "value": ("Value", lambda h: h.value), "gain": ("Gain", lambda h: h.gain),
+    "gain_pct": ("Gain in %", lambda h: h.gain_pct), "day": ("Last session", lambda h: h.day_change),
+    "name": ("Name", None),
 }
 
 
@@ -202,40 +212,31 @@ def create_layout():
                     id="portfolio-base", options=list(CURRENCIES), value="EUR", clearable=False, **_saved(),
                 ), width=6, md=2),
             ], className="g-2"), className="filter-bar"), className="mb-3"),
-            html.Div(id="portfolio-metrics", className="metric-grid load-area mb-3"),
+            html.Div(id="portfolio-metrics", className="metric-grid metric-grid-5 load-area mb-3"),
             _card("briefcase", "Holdings",
                   html.Div(id="portfolio-holdings", className="table-responsive load-area"),
-                  html.Div(dbc.Switch(
-                      id="portfolio-combine", label="Combine brokers", value=True, **_saved(),
-                  ), className="card-tools")),
+                  html.Div([
+                      dbc.Switch(id="portfolio-combine", label="Combine brokers", value=True, **_saved()),
+                      html.Div(dcc.Dropdown(
+                          id="portfolio-sort", clearable=False, searchable=False, value="value",
+                          options=[{"label": f"Sort: {label}", "value": key}
+                                   for key, (label, _) in _SORTINGS.items()], **_saved(),
+                      ), className="sort-select"),
+                  ], className="card-tools")),
             dbc.Row([
                 dbc.Col(_card("chart-line", "Value over time", dbc.CardBody([
                     dcc.Graph(id="portfolio-history", figure=loading_figure(),
-                              config=OVERVIEW_CONFIG, style={"height": "260px"}),
+                              config=OVERVIEW_CONFIG, style={"height": "360px"}),
                     html.Small(id="portfolio-history-note", className="text-muted"),
-                ])), width=12, lg=7),
+                ]), html.Div(dbc.RadioItems(
+                    id="portfolio-period", options=list(_PERIODS), value="All", className="btn-group",
+                    inputClassName="btn-check", labelClassName="btn btn-sm btn-outline-secondary",
+                    labelCheckedClassName="active", **_saved(),
+                ), className="card-tools period-select")), width=12, lg=7),
                 dbc.Col(_card("layers", "Allocation", dbc.CardBody(
                     html.Div(id="portfolio-allocation", className="load-area"),
                 )), width=12, lg=5),
             ]),
-            _card("wallet", "Cash", dbc.CardBody([
-                dbc.Row([
-                    _field("Broker", dcc.Input(
-                        id="portfolio-cash-broker", list="portfolio-broker-names",
-                        className="form-control form-control-sm w-100",
-                    ), width=12, md=4),
-                    _field("Balance", _number("portfolio-cash-amount"), width=5, md=3),
-                    _field("Currency", dcc.Dropdown(
-                        id="portfolio-cash-currency", options=list(CURRENCIES), value="EUR", clearable=False,
-                    ), width=4, md=2),
-                    dbc.Col(dbc.Button("Save", id="portfolio-cash-save", color="secondary", size="sm",
-                                       outline=True), width=3, md=2, className="align-self-end"),
-                ], className="g-2"),
-                html.Div(id="portfolio-cash-error", className="mt-2"),
-                html.Div(id="portfolio-cash", className="mt-2"),
-                html.Small("Trades do not change these balances. Enter 0 to remove one.",
-                           className="text-muted"),
-            ])),
             _card("lightbulb", "Suggestions from the news", [
                 dbc.CardBody(dbc.Row([
                     _field("Money to invest", _number("portfolio-budget", value=0, debounce=0.6, **_saved()),
@@ -251,8 +252,30 @@ def create_layout():
                 ], className="g-2"), className="filter-bar"),
                 dbc.CardBody(html.Div(id="portfolio-advice", className="load-area")),
             ]),
-            _card("calendar", "Result by year",
-                  html.Div(id="portfolio-years", className="table-responsive load-area")),
+            dbc.Row([
+                dbc.Col(
+                    _card("calendar", "Result by year",
+                          html.Div(id="portfolio-years", className="table-responsive load-area")), width=12, lg=6),
+                dbc.Col(
+                    _card("wallet", "Cash", dbc.CardBody([
+                        dbc.Row([
+                            _field("Broker", dcc.Input(
+                                id="portfolio-cash-broker", list="portfolio-broker-names",
+                                className="form-control form-control-sm w-100",
+                            ), width=12, md=4),
+                            _field("Balance", _number("portfolio-cash-amount"), width=5, md=3),
+                            _field("Currency", dcc.Dropdown(
+                                id="portfolio-cash-currency", options=list(CURRENCIES), value="EUR", clearable=False,
+                            ), width=4, md=2),
+                            dbc.Col(dbc.Button("Save", id="portfolio-cash-save", color="secondary", size="sm",
+                                               outline=True), width=3, md=2, className="align-self-end"),
+                        ], className="g-2"),
+                        html.Div(id="portfolio-cash-error", className="mt-2"),
+                        html.Div(id="portfolio-cash", className="mt-2"),
+                        html.Small("Trades do not change these balances. Enter 0 to remove one.",
+                                   className="text-muted"),
+                    ])), width=12, lg=6),
+            ]),
             _card("history", "Trades",
                   html.Div(id="portfolio-trades", className="table-responsive load-area",
                            style={"maxHeight": "420px"})),
@@ -275,13 +298,36 @@ def _percent(value: float | None, signed: bool = True) -> str:
     return "N/A" if value is None else f"{value:+.1f}%" if signed else f"{value:.1f}%"
 
 
+# Columns left out on small screens, so that value and gain are visible there
+_SECONDARY = frozenset({"Broker", "Since", "Quantity", "Price", "Share", "Fee", "Note"})
+# Columns whose numbers are compared from row to row
+_NUMERIC = frozenset({
+    "Quantity", "Price", "Value", "Share", "Gain", "Amount", "Fee", "Total", "Realized gain",
+    "Gain from sales", "Dividends after tax",
+})
+
+
 def _table(headers: list[str], rows: list) -> dbc.Table:
-    return dbc.Table([html.Thead(html.Tr([html.Th(text) for text in headers])), html.Tbody(rows)], hover=True)
+    classes = [" ".join(name for name, columns in (("cell-number", _NUMERIC), ("cell-secondary", _SECONDARY))
+                        if text in columns) for text in headers]
+    for row in rows:
+        for cell, extra in zip(row.children, classes, strict=True):
+            if extra:
+                cell.className = f"{getattr(cell, 'className', None) or ''} {extra}".strip()
+    return dbc.Table([
+        html.Thead(html.Tr([html.Th(text, className=extra or None)
+                            for text, extra in zip(headers, classes, strict=True)])),
+        html.Tbody(rows),
+    ], hover=True)
 
 
-def _security(symbol: str, name: str) -> html.Td:
-    return html.Td([html.Div(symbol, className="cell-name"),
-                    html.Small(name, className="text-muted") if name != symbol else None], className="text-nowrap")
+def _security(symbol: str, name: str, *aliases: str) -> html.Td:
+    """Logo, name and symbol; ``aliases`` are other symbols of the same company."""
+    return html.Td(html.Div([
+        company_logo(symbol, name, *aliases),
+        html.Div([html.Div(name, className="cell-name security-name", title=name),
+                  html.Small(symbol, className="text-muted") if name != symbol else None]),
+    ], className="security"))
 
 
 def _sum(values) -> float:
@@ -296,6 +342,13 @@ def _filter(holdings: list[Holding], brokers, sectors, text) -> list[Holding]:
         and (not sectors or h.sector in sectors)
         and (text in h.symbol.lower() or text in h.name.lower())
     ]
+
+
+def _sorted(holdings: list[Holding], by: str | None) -> list[Holding]:
+    figure = _SORTINGS.get(by, _SORTINGS["value"])[1]
+    if figure is None:
+        return sorted(holdings, key=lambda h: h.name.lower())
+    return sorted(holdings, key=lambda h: (figure(h) is None, -(figure(h) or 0)))
 
 
 def _trade_matches(portfolio, item, brokers, sectors, text) -> bool:
@@ -340,25 +393,46 @@ def _trade_button(action: str, holding: Holding) -> dbc.Button:
     })
 
 
-def _holdings_table(holdings: list[Holding], total: float, base: str):
+def _day_change(holding: Holding) -> html.Span | None:
+    """Change of the price since the previous close."""
+    if holding.day_change is None or not (before := holding.value - holding.day_change):
+        return None
+    return html.Span(_percent(holding.day_change / before * 100), className=_tone(holding.day_change),
+                     title="Last session")
+
+
+def _holdings_table(holdings: list[Holding], total: float, base: str, empty: bool = False):
     if not holdings:
-        return html.Div("No holdings. Add your purchases, or change the filter.", className="text-muted p-3")
-    return _table(
-        ["Security", "Broker", "Quantity", "Avg. cost", "Price", "Value", "Share", "Gain", "Since", ""],
-        [html.Tr([
-            _security(h.symbol, h.name),
-            html.Td(", ".join(h.brokers)),
-            html.Td(plain_number(round(h.quantity, 8))),
-            html.Td(format_money(h.cost / h.quantity if h.cost is not None else None, base)),
-            html.Td(format_money(h.price, h.currency) if h.price else "N/A"),
+        if empty:
+            text = "No holdings yet. Add your first purchase, or import a list from your broker."
+            # Opens the form like the button of a holding, without a symbol
+            button = dbc.Button(icon_text("plus", "Add first purchase"), color="primary", size="sm", id={
+                "type": "portfolio-trade", "action": "buy", "symbol": "", "broker": ""})
+        else:
+            text = "No holding matches the filter, or everything was sold."
+            button = dbc.Button("Clear filter", color="secondary", size="sm", outline=True,
+                                id={"type": "portfolio-filter-clear", "index": 0})
+        return html.Div([icon("briefcase"), html.Div(text), button], className="empty-note")
+    rows = []
+    for h in holdings:
+        share = h.value / total * 100 if h.value and total else None
+        average = format_money(h.cost / h.quantity if h.cost is not None else None, base)
+        rows.append(html.Tr([
+            _security(h.symbol, h.name, h.prediction_ticker),
+            html.Td(", ".join(h.brokers), className="text-nowrap"),
+            html.Td([html.Div(plain_number(round(h.quantity, 8))),
+                     html.Small(f"avg. {average}", className="text-muted")]),
+            html.Td([html.Div(format_money(h.price, h.currency) if h.price else "N/A"),
+                     html.Small(_day_change(h))]),
             html.Td(format_money(h.value, base), className="cell-name"),
-            html.Td(_percent(h.value / total * 100, signed=False) if h.value and total else "N/A"),
-            html.Td([format_money(h.gain, base, signed=True), html.Br(),
+            html.Td([html.Div(_percent(share, signed=False)),
+                     dbc.Progress(value=share or 0, className="share-bar")]),
+            html.Td([html.Div(format_money(h.gain, base, signed=True)),
                      html.Small(_percent(h.gain_pct))], className=_tone(h.gain)),
-            html.Td(f"{h.first_bought:%Y-%m-%d}"),
+            html.Td(f"{h.first_bought:%Y-%m-%d}", className="text-muted text-nowrap"),
             html.Td(html.Div([_trade_button("buy", h), _trade_button("sell", h)], className="table-actions")),
-        ]) for h in holdings],
-    )
+        ]))
+    return _table(["Security", "Broker", "Quantity", "Price", "Value", "Share", "Gain", "Since", ""], rows)
 
 
 def _bars(title: str, values: dict[str, float], base: str) -> html.Div:
@@ -390,6 +464,12 @@ def _allocation(holdings: list[Holding], base: str):
     ])
 
 
+def _last_days(frame, period: str | None):
+    """The part of the history that the chart shows."""
+    days = _PERIODS.get(period)
+    return frame if days is None or frame.empty else frame[frame.index >= frame.index[-1] - timedelta(days=days)]
+
+
 def _history_figure(frame, base: str) -> go.Figure:
     if len(frame) < 2:
         return message_figure("The chart starts the day after your first purchase")
@@ -402,7 +482,7 @@ def _history_figure(frame, base: str) -> go.Figure:
         fig.add_scatter(x=frame.index, y=frame["benchmark"], name="Same money in MSCI World",
                         line={"color": "#e5b04a", "width": 1.5})
     fig.update_traces(hovertemplate=f"%{{y:,.2f}} {base}")
-    return apply_dark_theme(fig, hovermode="x unified", legend={"orientation": "h", "y": 1.12},
+    return apply_dark_theme(fig, hovermode="x unified", legend={"orientation": "h", "y": 1.02, "yanchor": "bottom"},
                             yaxis={"tickformat": ",.0f", "ticksuffix": f" {base}"},
                             margin={"l": 80, "r": 20, "t": 16, "b": 40})
 
@@ -433,7 +513,7 @@ def _advice_row(item, headlines: dict, limits: Limits, base: str) -> html.Tr:
                        html.Small(f"above your {limits.position:.0%} limit", className="text-muted")],
     }.get(item.action, "")
     return html.Tr([
-        _security(item.holding.symbol, item.holding.name),
+        _security(item.holding.symbol, item.holding.name, item.holding.prediction_ticker),
         html.Td(dbc.Badge(label, color=color)),
         html.Td(amount, className="text-nowrap"),
         html.Td(f"{item.weight:.1%}"),
@@ -580,7 +660,8 @@ def _trades_table(portfolio, trades: list):
         rows.append(html.Tr([
             html.Td(f"{t.traded_on:%Y-%m-%d}"),
             html.Td(dbc.Badge(label, color=color)),
-            _security(t.symbol, portfolio.assets[t.symbol].name),
+            _security(t.symbol, portfolio.assets[t.symbol].name,
+                      portfolio.assets[t.symbol].prediction_ticker),
             html.Td(t.broker),
             html.Td(quantity),
             html.Td(format_money(float(t.price), t.currency) if t.kind != "split" else ""),
@@ -629,10 +710,10 @@ def register_callbacks(app):
          Output("portfolio-cash", "children"), Output("portfolio-years", "children"),
          Output("portfolio-filter-broker", "options"), Output("portfolio-filter-sector", "options"),
          Output("portfolio-broker-names", "children")],
-        [*refresh, *filters, Input("portfolio-combine", "value")],
+        [*refresh, *filters, Input("portfolio-combine", "value"), Input("portfolio-sort", "value")],
         prevent_initial_call=True,
     )
-    def update_overview(_tick, _changed, base, brokers, sectors, text, combine):
+    def update_overview(_tick, _changed, base, brokers, sectors, text, combine, sort_by):
         portfolio = load_portfolio(base)
         holdings = _filter(portfolio.holdings, brokers, sectors, text)
         selected = (brokers, sectors, text)
@@ -649,8 +730,8 @@ def register_callbacks(app):
             # Cash has no sector or name
             _metrics(holdings, realized, dividends,
                      0.0 if sectors or text else portfolio.cash_value(brokers), base),
-            _holdings_table(combine_brokers(holdings) if combine else holdings,
-                            _sum(h.value for h in holdings), base),
+            _holdings_table(_sorted(combine_brokers(holdings) if combine else holdings, sort_by),
+                            _sum(h.value for h in holdings), base, empty=not portfolio.transactions),
             _allocation(holdings, base),
             _trades_table(portfolio, trades),
             _cash_list(portfolio, brokers),
@@ -661,9 +742,9 @@ def register_callbacks(app):
     @live_callback(
         app, [Output("portfolio-history", "figure"), Output("portfolio-history-note", "children"),
               Output("portfolio-splits", "children")],
-        [*refresh, *filters], prevent_initial_call=True,
+        [*refresh, *filters, Input("portfolio-period", "value")], prevent_initial_call=True,
     )
-    def update_history(_tick, _changed, base, brokers, sectors, text):
+    def update_history(_tick, _changed, base, brokers, sectors, text, period):
         portfolio = load_portfolio(base)
         symbols = None
         if sectors or text:
@@ -681,7 +762,7 @@ def register_callbacks(app):
             "Your purchases look like the numbers from before a stock split. Add a trade of the type Split, "
             "or the value of these holdings is wrong:", html.Ul(splits),
         ], color="warning") if splits else None
-        return _history_figure(frame, base), note, warning
+        return _history_figure(_last_days(frame, period), base), note, warning
 
     @live_callback(
         app, Output("portfolio-advice", "children"),
@@ -691,6 +772,17 @@ def register_callbacks(app):
     )
     def update_advice(_tick, _changed, base, budget, position, sector):
         return _advice(base, max(budget or 0, 0), Limits(_limit(position, 10), _limit(sector, 30)))
+
+    @app.callback(
+        [Output("portfolio-filter-broker", "value"), Output("portfolio-filter-sector", "value"),
+         Output("portfolio-filter-text", "value")],
+        Input({"type": "portfolio-filter-clear", "index": ALL}, "n_clicks"), prevent_initial_call=True,
+    )
+    def clear_filter(clicks):
+        # The button triggers this without a click when it appears
+        if not any(clicks):
+            raise PreventUpdate
+        return None, None, ""
 
     form = ["kind", "date", "symbol", "broker", "quantity", "price", "amount", "trade-currency",
             "fee", "prediction-ticker", "note"]

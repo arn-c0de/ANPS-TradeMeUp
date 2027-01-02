@@ -247,6 +247,7 @@ code { font-size: 0.8em; }
 .metric-label .icon-text > span { overflow: hidden; text-overflow: ellipsis; }
 .metric-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0.5rem; }
 @media (min-width: 1700px) { .metric-grid { grid-template-columns: repeat(10, minmax(0, 1fr)); } }
+.metric-grid-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 @media (max-width: 767.98px) { .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 /* Content that has not arrived yet */
@@ -326,6 +327,25 @@ th .btn-link { font-size: inherit; font-weight: inherit; color: inherit !importa
 .cell-name { color: var(--text-strong); font-weight: 550; }
 /* Takes the free width and cuts the text instead of wrapping it */
 .cell-fill { width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sort-select { width: 170px; }
+.period-select .form-check { min-height: 0; margin: 0; padding: 0; }
+.period-select .btn-group { gap: 0.25rem; }
+.cell-number { text-align: right; white-space: nowrap; }
+.progress.share-bar { --bs-progress-height: 4px; min-width: 64px; margin-top: 0.25rem; }
+.empty-note { display: flex; flex-direction: column; align-items: center; gap: 0.5rem; padding: 2rem 1rem; color: var(--muted); text-align: center; }
+.empty-note > .icon { font-size: 1.6rem; }
+
+/* Security with its logo, see utils/company_logos.py */
+.security { display: flex; align-items: center; gap: 0.6rem; line-height: 1.3; white-space: nowrap; }
+.security-name { max-width: 230px; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 767.98px) { .security-name { max-width: 120px; }
+    .table .cell-secondary { display: none; }
+    /* The pasted list is a form and keeps all columns */
+    #portfolio-paste-preview .cell-secondary { display: table-cell; }
+}
+.company-label { display: inline-flex; align-items: center; gap: 0.45rem; vertical-align: middle; }
+.company-label .company-logo, .chart-facts .company-logo { width: 20px; height: 20px; border-radius: 5px; font-size: 0.55rem; }
+.company-logo { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 7px; object-fit: cover; box-shadow: 0 0 0 1px var(--border-strong); font-size: 0.7rem; font-weight: 650; color: #fff; }
 tr.refreshing-row { opacity: 0.6; cursor: wait; }
 tr.refreshing-row * { pointer-events: none; }
 

@@ -12,8 +12,10 @@ from dash.exceptions import PreventUpdate
 from sqlalchemy import delete, desc, func, select
 from sqlalchemy.orm import Session, joinedload
 
+from src.gui.utils.company_logos import company_label
 from src.gui.utils.icons import icon, icon_text
 from src.gui.utils.options import HORIZON_FILTER_OPTIONS
+from src.gui.utils.price_format import percent_change
 from src.gui.utils.ticks import active_tab_state, live_callback, require_active_tab, tab_tick
 from src.gui.utils.triggers import component_id_of, parse_component_id
 from src.models.database import engine as _engine
@@ -387,14 +389,10 @@ def get_simulation_table(engine, entity_filter=None, date_range=None, decision_f
                 risk_color = "danger" if risk_score and risk_score > 0.7 else "warning" if risk_score and risk_score > 0.4 else "success"
 
                 expected_return = sim.expected_return_pct
-                expected_color = "text-success" if expected_return and expected_return > 0 else "text-danger" if expected_return and expected_return < 0 else "text-muted"
+                expected_text, expected_color = percent_change(expected_return)
 
                 actual_return = sim.actual_return_pct
-                # Use different styling for missing data vs zero returns
-                if actual_return is None:
-                    actual_color = "text-muted fst-italic"
-                else:
-                    actual_color = "text-success" if actual_return > 0 else "text-danger" if actual_return < 0 else "text-muted"
+                actual_text, actual_color = percent_change(actual_return, missing="N/A")
 
                 divergence = sim.divergence_pct
                 # Highlight large divergences, but show missing data differently
@@ -482,7 +480,7 @@ def get_simulation_table(engine, entity_filter=None, date_range=None, decision_f
                             title=sim.created_at.strftime("%Y-%m-%d %H:%M:%S") if sim.created_at else None,
                             className="text-muted text-nowrap"),
                     html.Td([
-                        entity.entity_name if entity else sim.entity_id,
+                        company_label(sim.entity_id, entity.entity_name if entity else None),
                         dbc.Badge(icon("gem"), color="warning", className="ms-1", title=f"Ultra-Penny Stock ({shares_multiplier:.0f}x shares, {cost_method.replace('_', ' ')})") if is_ultra_penny else (
                             dbc.Badge(icon("gem"), color="info", className="ms-1", title=f"Penny Stock ({cost_method.replace('_', ' ')})") if is_penny_stock else ""
                         )
@@ -490,47 +488,48 @@ def get_simulation_table(engine, entity_filter=None, date_range=None, decision_f
                     html.Td(sim.horizon or "N/A"),
                     html.Td(dbc.Badge(decision.upper(), color=decision_color, className="px-2")),
                     html.Td(f"{risk_score:.2f}" if risk_score is not None else "—",
-                            className=f"text-{risk_color} text-center"),
-                    html.Td(f"{expected_return:+.2f}%" if expected_return is not None else "—",
-                            className=expected_color),
+                            className=f"text-{risk_color} cell-number"),
+                    html.Td(expected_text, className=f"{expected_color} cell-number"),
                     html.Td(
-                        f"{actual_return:+.2f}%" if actual_return is not None else "N/A",
-                        className=actual_color,
+                        actual_text,
+                        className=f"{actual_color} cell-number",
                         title="Market data unavailable" if actual_return is None else None
                     ),
                     html.Td(
-                        f"{divergence:+.2f}%" if divergence is not None else "N/A",
-                        className=divergence_color,
+                        percent_change(divergence, missing="N/A")[0],
+                        className=f"{divergence_color} cell-number",
                         title="Requires actual return data" if divergence is None else None
                     ),
                     html.Td(f"{cost_bps:.1f}" if cost_bps is not None else "—",
-                            className="text-muted text-center",
+                            className="text-muted cell-number",
                             title=cost_breakdown_text),
                     html.Td(f"{position_size:.1f}%" if position_size is not None else "—",
-                            className="text-info text-center",
+                            className="cell-number",
                             title="Position size as % of portfolio"),
                     # Stop Loss column
                     html.Td(
                         f"-{stop_loss_pct:.2f}%" if stop_loss_pct is not None else "—",
-                        className="text-danger text-center",
+                        className="text-danger cell-number",
                         title=sl_tooltip
                     ),
                     # Take Profit column
                     html.Td(
                         f"+{take_profit_pct:.2f}%" if take_profit_pct is not None else "—",
-                        className="text-success text-center",
+                        className="text-success cell-number",
                         title=tp_tooltip
                     ),
                     # Risk/Reward ratio column
                     html.Td(
                         f"1:{risk_reward_ratio:.1f}" if risk_reward_ratio is not None else "—",
-                        className="text-info text-center" if risk_reward_ratio and risk_reward_ratio >= 2.0 else "text-warning text-center",
+                        className="text-info cell-number" if risk_reward_ratio and risk_reward_ratio >= 2.0 else "text-warning cell-number",
                         title=f"Risk/Reward Ratio: {risk_reward_ratio:.2f}" if risk_reward_ratio else None
                     ),
                     html.Td(
-                        f"{currency_symbol}{recommended_investment:,.0f}" if recommended_investment is not None else "—",
-                        className="text-success text-end fw-bold",
-                        title=investment_tooltip
+                        f"{currency_symbol}{recommended_investment:,.0f}"
+                        if recommended_investment is not None and decision != "hold" else "—",
+                        className="cell-name cell-number",
+                        title=investment_tooltip if decision != "hold"
+                        else f"Hold: nothing is invested. For a trade it would be:\n{investment_tooltip}"
                     ),
                     html.Td([
                         html.Div([
@@ -566,16 +565,16 @@ def get_simulation_table(engine, entity_filter=None, date_range=None, decision_f
                     html.Th("Entity"),
                     html.Th("Horizon"),
                     html.Th("Decision"),
-                    html.Th("Risk", className="text-center", title="Composite risk score (0-1)"),
-                    html.Th("Expected", title="Expected return %"),
-                    html.Th("Actual", title="Actual return %"),
-                    html.Th("Diff", title="Expected - Actual divergence"),
-                    html.Th("Cost", className="text-center", title="Total transaction costs in basis points (hover for breakdown)"),
-                    html.Th("Size", className="text-center", title="Position size as % of portfolio"),
-                    html.Th("Stop Loss", className="text-center", title="Stop loss distance from entry (hover for price)"),
-                    html.Th("Take Profit", className="text-center", title="Take profit target (hover for price)"),
-                    html.Th("R:R", className="text-center", title="Risk/Reward ratio"),
-                    html.Th("Invest", className="text-end", title="Recommended investment size (risk-adjusted)"),
+                    html.Th("Risk", className="cell-number", title="Composite risk score (0-1)"),
+                    html.Th("Expected", className="cell-number", title="Expected return %"),
+                    html.Th("Actual", className="cell-number", title="Actual return %"),
+                    html.Th("Diff", className="cell-number", title="Expected - Actual divergence"),
+                    html.Th("Cost", className="cell-number", title="Total transaction costs in basis points (hover for breakdown)"),
+                    html.Th("Size", className="cell-number", title="Position size as % of portfolio"),
+                    html.Th("Stop Loss", className="cell-number", title="Stop loss distance from entry (hover for price)"),
+                    html.Th("Take Profit", className="cell-number", title="Take profit target (hover for price)"),
+                    html.Th("R:R", className="cell-number", title="Risk/Reward ratio"),
+                    html.Th("Invest", className="cell-number", title="Recommended investment size (risk-adjusted)"),
                     html.Th("Actions", className="text-center")
                 ])),
                 html.Tbody(rows)

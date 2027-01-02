@@ -113,3 +113,6 @@ Icon
 
 # Locally downloaded wheels
 *.whl
+
+# Own company logos, which may be protected by copyright
+config/logos/

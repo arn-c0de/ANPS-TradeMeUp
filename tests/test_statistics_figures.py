@@ -57,3 +57,13 @@ def test_remaining_distributions():
     assert list(sentiment_figure(1, 2, 3).data[0]["values"]) == [1, 2, 3]
     assert list(impact_figure(0, 0, 0).data[0].y) == [0, 0, 0]
     assert quality_figure([(19, 4)], 20).data[0].customdata[0] == "0.95 to 1.00"
+
+
+def test_sentiment_is_printed_by_python_and_zero_has_no_sign():
+    """Plotly shows 0.09999999999999995 for a format like "+.1f"."""
+    from src.gui.tabs.statistics.figures import entity_sentiment_figure
+
+    fig = entity_sentiment_figure([
+        {"entity": "A", "avg_sentiment": -0.002, "count": 3}, {"entity": "B", "avg_sentiment": 0.134, "count": 2}])
+    assert list(fig.data[0].text) == ["+0.13", "0.00"]
+    assert "+" not in fig.layout.xaxis.tickformat + fig.data[0].hovertemplate

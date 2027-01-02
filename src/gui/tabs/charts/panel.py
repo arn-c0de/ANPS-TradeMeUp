@@ -25,6 +25,7 @@ from src.gui.tabs.charts.price_figure import (
     build_price_figure,
     weekly_bars,
 )
+from src.gui.utils.company_logos import company_logo
 from src.gui.utils.icons import icon, icon_text
 from src.gui.utils.price_format import format_price
 from src.services.market_data import market_data, period_covering
@@ -142,7 +143,7 @@ def _header(tab: dict, period: pd.DataFrame | None, base: tuple[float, str] | No
             shown: set[str], outdated: str | None = None) -> html.Div:
     """Symbol, price and the change over the selected timeframe, above the plot."""
     tab_id, label = tab["id"], TIMEFRAME_LABELS[chart_timeframe(tab)]
-    facts = [html.Span(tab["symbol"], className="chart-symbol"), html.Span(label, className="chart-period")]
+    facts = [company_logo(tab["symbol"]), html.Span(tab["symbol"], className="chart-symbol"), html.Span(label, className="chart-period")]
     last = None
     if period is not None and base is not None:
         last, (first, description) = float(period["Close"].iloc[-1]), base

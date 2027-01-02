@@ -16,8 +16,10 @@ from sqlalchemy.orm import Session
 
 from src.gui.components import metric_card
 from src.gui.error_handling import handle_db_errors
+from src.gui.utils.company_logos import company_label
 from src.gui.utils.icons import icon, icon_text
 from src.gui.utils.plot_theme import message_figure
+from src.gui.utils.price_format import percent_change
 from src.models.analysis import FactVerification, ImpactScore, SurpriseScore
 from src.models.data_quality import DataQualityScore
 from src.models.entities import Entity, NewsEntityMapping
@@ -46,6 +48,8 @@ SENTIMENT_THRESHOLD = 0.3
 # Bars in the quality histogram; scores are 0-1, so each spans 0.05.
 QUALITY_BINS = 20
 
+# Predictions with a known return needed before their average gets a color
+FEW_RETURNS = 30
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -231,16 +235,12 @@ def _build_metrics_row(totals: dict, recent_1h: dict, recent_24h: dict,
                        avg_return_pct: float, tracked_count: int) -> html.Div:
     """Assemble the overview metric cards into a responsive row."""
     if tracked_count > 0:
-        sign = "+" if avg_return_pct >= 0 else ""
-        revenue_value = f"{sign}{avg_return_pct:.2f}%"
-        revenue_meta_left = f"{tracked_count} tracked"
-        revenue_meta_right = "Performance"
-        if avg_return_pct > 0:
-            revenue_class = "text-success"
-        elif avg_return_pct < 0:
-            revenue_class = "text-danger"
-        else:
-            revenue_class = "text-secondary"
+        revenue_value, revenue_class = percent_change(avg_return_pct)
+        if tracked_count < FEW_RETURNS:
+            # A handful of calls, often on one day, says nothing about the model
+            revenue_class = "text-muted"
+        revenue_meta_left = f"{tracked_count} predictions" + (", too few to judge" if tracked_count < FEW_RETURNS else "")
+        revenue_meta_right = None
     else:
         revenue_value = "—"
         revenue_meta_left = "0 tracked"
@@ -264,7 +264,7 @@ def _build_metrics_row(totals: dict, recent_1h: dict, recent_24h: dict,
                     meta_left=f"+{recent_1h[key]} 1h", meta_right=f"+{recent_24h[key]} 24h")
         for icon_name, label, key in count_cards
     ]
-    cards.append(metric_card("coins", "Revenue", revenue_value, revenue_class,
+    cards.append(metric_card("coins", "Average return", revenue_value, revenue_class,
                              revenue_meta_left, revenue_meta_right))
     return html.Div(cards, className="metric-grid")
 
@@ -455,7 +455,7 @@ def get_top_entities_list(engine, date_range=None):
                 html.Div([
                     html.Span(i, className="text-muted small me-2"),
                     dbc.Button(
-                        name,
+                        company_label(entity_id, name),
                         id={"type": "entity-detail-btn", "index": name},
                         color="link",
                         className="text-light p-0 text-start",
@@ -530,7 +530,7 @@ def _rank_entity_row(rank: int, name: str, stats: dict, direction: str) -> html.
 
     return html.Div([
         html.Span(rank, className="text-muted"),
-        dbc.Button(name, id={"type": "entity-detail-btn", "index": name}, color="link",
+        dbc.Button(company_label(name, name), id={"type": "entity-detail-btn", "index": name}, color="link",
                    className="text-light justify-content-start"),
         html.Div([
             *[
@@ -1189,7 +1189,7 @@ def _index_card(index_name: str, change_pct: float, trend_color: str,
     """Build the card for one index with its tracked stock buttons."""
     stock_buttons = [
         dbc.Button(
-            f"{stock['symbol']} ({stock['pred_count']})",
+            company_label(stock["symbol"], f"{stock['symbol']} ({stock['pred_count']})"),
             id={"type": "stock-pred-btn", "index": stock["symbol"]},
             size="sm",
             color="primary",

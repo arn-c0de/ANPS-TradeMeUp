@@ -328,6 +328,26 @@ def test_the_layout_has_no_list_inside_a_list():
     check(create_layout())
 
 
+@pytest.mark.parametrize("period, days", [("1M", 31), ("1Y", 200), ("All", 200), (None, 200)])
+def test_the_chart_can_show_the_last_days_only(period, days):
+    from src.gui.tabs.portfolio import _last_days
+
+    frame = pd.DataFrame({"value": range(200)}, index=pd.date_range("2026-01-01", periods=200))
+    shown = _last_days(frame, period)
+    assert len(shown) == days and shown.index[-1] == frame.index[-1]
+    assert _last_days(pd.DataFrame(columns=["value"]), period).empty
+
+
+@pytest.mark.parametrize("by, expected", [
+    ("value", ["B", "A", "C"]), ("gain", ["A", "B", "C"]), ("name", ["A", "B", "C"]), (None, ["B", "A", "C"]),
+])
+def test_holdings_are_sorted_with_unknown_figures_last(by, expected):
+    from src.gui.tabs.portfolio import _sorted
+
+    holdings = [holding("C", None, cost=5), holding("A", 100, cost=10), holding("B", 200, cost=190)]
+    assert [h.symbol for h in _sorted(holdings, by)] == expected
+
+
 @pytest.mark.requires_database
 def test_cash_is_kept_per_broker_and_currency(db):
     broker = f"Bank {uuid.uuid4().hex[:8]}"

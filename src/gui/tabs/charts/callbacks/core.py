@@ -190,7 +190,7 @@ def register_charts_core(app):
         if tabs_data.get("active_tab") in old_to_new:
             tabs_data["active_tab"] = old_to_new[tabs_data["active_tab"]]
         tabs_data["tabs"] = tabs
-        logger.info("Migrated %d tab IDs: %s", len(old_to_new), old_to_new)
+        logger.debug("Migrated %d tab IDs: %s", len(old_to_new), old_to_new)
         ov = copy.deepcopy(overlays_data) if overlays_data else {"tabs": {}}
         vs = copy.deepcopy(view_state) if view_state else {"tabs": {}}
         changed = False

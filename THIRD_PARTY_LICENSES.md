@@ -198,6 +198,22 @@ This document contains the licenses of all third-party dependencies used in the 
 - **Repository:** https://github.com/lucide-icons/lucide
 - **Purpose:** SVG icons of the dashboard, embedded in `src/gui/assets/icons.css`
 
+### Simple Icons
+- **Version:** 16.42.0
+- **License:** CC0 1.0 for the collection; the brands keep their rights to the icons
+- **Repository:** https://github.com/simple-icons/simple-icons
+- **Purpose:** Company logos in the dashboard, stored in `config/company_logos.json`
+- **Trademarks:** All company names and logos belong to their owners. They only identify
+  the securities shown and do not imply a partnership or endorsement. Icons that
+  Simple Icons lists with a license of their own are not included
+
+### CoreUI Brands
+- **Version:** 2.0.1
+- **License:** CC0 1.0 for the collection; the brands keep their rights to the icons
+- **Repository:** https://github.com/coreui/coreui-icons
+- **Purpose:** Logos missing in Simple Icons, marked `"source": "cib"` in
+  `config/company_logos.json`. The note on trademarks above applies
+
 ---
 
 ## Testing

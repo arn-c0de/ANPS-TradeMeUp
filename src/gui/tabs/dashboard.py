@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from src.gui.components import metric_card
 from src.gui.utils.callbacks import safe_callback
+from src.gui.utils.company_logos import company_label
 from src.gui.utils.icons import icon, icon_text, strip_emoji
 from src.gui.utils.plot_theme import (
     ACCENT,
@@ -465,10 +466,14 @@ def get_live_agent_activity():
                 color = "secondary"
                 icon_name = "circle-dot"
 
+            # "[2027-01-02 02:15:53] INFO: >> PHASE 17" -> 02:15 and "PHASE 17"; the icon shows the level
+            parts = re.fullmatch(r"\[\S+ (\d\d:\d\d)[^\]]*\] \w+:\s*(?:>>\s*)?(.+)", line)
+            time, message = parts.groups() if parts else ("", line)
             activities.append(
                 html.Div([
                     icon(icon_name, f"text-{color}"),
-                    html.Small(strip_emoji(line)[:100])
+                    html.Span(time, className="news-time") if time else None,
+                    html.Small(strip_emoji(message)[:100], title=line)
                 ], className="activity-row")
             )
 
@@ -616,7 +621,7 @@ def get_top_performers(engine, timeframe='24h', limit=10):
                     html.Span(i, className="text-muted"),
                     html.Div([
                         dbc.Button(
-                            entity.entity_name if entity else sim.entity_id,
+                            company_label(sim.entity_id, entity.entity_name if entity else None),
                             id={"type": "top-perf-detail-btn", "index": str(sim.prediction_id)},
                             color="link",
                             title="View prediction details"
