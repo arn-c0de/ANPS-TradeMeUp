@@ -398,10 +398,17 @@ def notify(text: str) -> None:
 
 # ----- Setup and status -----
 
+def is_github(url: str) -> bool:
+    """Whether the host of a Git address, as a URL or as user@host:path, belongs to GitHub."""
+    found = re.match(r"(?:[a-z][a-z0-9+.-]*://)?(?:[^/]*@)?([^/:]*)", url.strip().lower())
+    host = found.group(1).rstrip(".") if found else ""
+    return host == "github.com" or host.endswith(".github.com")
+
+
 def setup(name: str, url: str, timer: bool = True) -> None:
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,30}", name):
         raise SyncError("the name may contain letters, digits, - and _ only")
-    if "github.com" in url.lower():
+    if is_github(url):
         raise SyncError("the dumps contain the portfolio. Use a private repository of your own, not GitHub")
     for directory in (DIR, OUTBOX):
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)

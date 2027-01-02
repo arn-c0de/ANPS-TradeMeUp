@@ -195,6 +195,24 @@ def test_github_is_refused(tmp_path):
     assert result.returncode == 1 and "portfolio" in result.stderr
 
 
+@pytest.mark.parametrize("url, refused", [
+    ("git@github.com:a/b.git", True),
+    ("github.com:a/b.git", True),
+    ("https://GitHub.com/a/b", True),
+    ("https://user:token@www.github.com:443/a/b", True),
+    ("ssh://git@ssh.github.com:443/a/b.git", True),
+    ("https://github.com./a/b", True),
+    ("git@gitlab.home:mirrors/github.com/b.git", False),
+    ("https://gitlab.home/github.com/b.git", False),
+    ("https://notgithub.com/a/b", False),
+    ("https://github.com.home/a/b", False),
+    ("/srv/github.com/b.git", False),
+])
+def test_only_the_host_decides_what_is_github(url, refused):
+    from scripts.sync import is_github
+    assert is_github(url) is refused
+
+
 @pytest.fixture
 def docker(tmp_path):
     """A docker command that notes its calls and answers like a running stack."""
